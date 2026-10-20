@@ -1,9 +1,10 @@
 use crate::display::{self, DisplayTransform};
+use crate::raw_edit::RawEdit;
 use eframe::egui::{ColorImage, Context};
 use stackrr_core::resample::Kernel;
-use stackrr_core::{Frame, FrameSource, Image, Image16, Params, Plane16, Progress, Rect, Stage, Transform, Warning, stack};
+use stackrr_core::{Frame, FrameSource, Image, Image16, Params, Plane16, Prefetch, Progress, Rect, Stage, Transform, Warning, stack};
 use stackrr_io::PathSource;
-use stackrr_raw::{HotPixels, RawFile};
+use stackrr_raw::{CfaCodec, HotPixels, Look, RawFile};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -29,12 +30,16 @@ pub struct Loaded {
     pub thumb: ColorImage,
     pub preview: Arc<Frame>,
     pub icc: Option<Vec<u8>>,
+    pub captured: Option<String>,
 }
 
 pub struct PreviewResult {
+    /// The stacked files, for naming frames in warnings.
+    pub files: Vec<PathBuf>,
     pub image: Image,
     pub crop: Option<Rect>,
     pub levels: Vec<ColorImage>,
+    pub depth: Option<Plane16>,
     pub depth_levels: Option<Vec<ColorImage>>,
     pub elapsed: Duration,
     pub warnings: Vec<Warning>,
@@ -43,6 +48,12 @@ pub struct PreviewResult {
 pub struct RawRender {
     pub stacked: rawler::RawImage,
     pub first: Arc<RawFile>,
+    pub look: Look,
+    pub codec: CfaCodec,
+    /// The merged CFA planes.
+    pub planes: Image16,
+    pub plane_depth: Option<Plane16>,
+    pub hot_pixels: Option<HotPixels>,
 }
 
 pub struct Rendered {
@@ -64,19 +75,51 @@ pub struct AlignedSource {
 }
 
 pub enum Msg {
-    Loaded { session: u64, index: usize, result: Result<Box<Loaded>, String> },
-    Preview { generation: u64, result: Result<Box<PreviewResult>, String> },
-    Progress { id: usize, stage: Stage, fraction: f32 },
-    Rendered { id: usize, result: Result<Box<Rendered>, String>, elapsed: Duration },
-    Aligned { output: usize, frame: usize, result: Result<Box<AlignedSource>, String> },
-    Full { session: u64, index: usize, result: Result<Vec<ColorImage>, String> },
-    Saved { output: Option<usize>, result: Result<PathBuf, String> },
+    Loaded {
+        session: u64,
+        key: usize,
+        result: Result<Box<Loaded>, String>,
+    },
+    /// Rendering of the raws of a session, fitted to the first raw's camera JPEG.
+    Look {
+        session: u64,
+        look: Look,
+    },
+    Preview {
+        generation: u64,
+        result: Result<Box<PreviewResult>, String>,
+    },
+    Progress {
+        id: usize,
+        stage: Stage,
+        fraction: f32,
+    },
+    Rendered {
+        id: usize,
+        result: Result<Box<Rendered>, String>,
+        elapsed: Duration,
+    },
+    Aligned {
+        output: usize,
+        frame: usize,
+        result: Result<Box<AlignedSource>, String>,
+    },
+    Full {
+        session: u64,
+        key: usize,
+        result: Result<Vec<ColorImage>, String>,
+    },
+    Saved {
+        output: Option<usize>,
+        result: Result<PathBuf, String>,
+    },
 }
 
 pub struct RenderJob {
     pub id: usize,
     pub files: Vec<PathBuf>,
     pub raw: bool,
+    pub look: Look,
     pub params: Params,
     pub hot_pixels: Option<HotPixels>,
     pub icc: Option<Vec<u8>>,
@@ -168,22 +211,39 @@ impl Jobs {
             .expect("worker thread");
     }
 
+    /// Load sources in the background; `files` is indexed by source key.
     pub fn load(&self, session: u64, files: Vec<PathBuf>, preview_side: usize, cancel: Cancel) {
         let ctx = self.ctx.clone();
         self.spawn("load", move |tx| {
             use rayon::prelude::*;
-            files.par_iter().enumerate().for_each(|(index, path)| {
+            let look = match files.first().filter(|f| stackrr_io::is_raw_path(f)) {
+                Some(f) => {
+                    let look = stackrr_raw::decode(f).map(|r| stackrr_raw::camera_look(&r)).unwrap_or_default();
+                    let _ = tx.send(Msg::Look { session, look });
+                    look
+                }
+                None => Look::default(),
+            };
+            files.par_iter().enumerate().for_each(|(key, path)| {
                 if cancel.is_cancelled() {
                     return;
                 }
-                let result = load_source(path, preview_side).map(Box::new).map_err(|e| format!("{e:#}"));
-                let _ = tx.send(Msg::Loaded { session, index, result });
+                let result = load_source(path, preview_side, &look).map(Box::new).map_err(|e| format!("{e:#}"));
+                let _ = tx.send(Msg::Loaded { session, key, result });
                 ctx.request_repaint();
             });
         });
     }
 
-    pub fn preview(&self, generation: u64, frames: Vec<Arc<Frame>>, params: Params, transform: DisplayTransform, cancel: Cancel) {
+    pub fn preview(
+        &self,
+        generation: u64,
+        frames: Vec<Arc<Frame>>,
+        files: Vec<PathBuf>,
+        params: Params,
+        transform: DisplayTransform,
+        cancel: Cancel,
+    ) {
         self.spawn("preview", move |tx| {
             let t0 = Instant::now();
             let result = stack(&ArcSource(frames), &params, &cancel);
@@ -194,9 +254,11 @@ impl Jobs {
                     let levels = display::levels(display::color_image(&out.image, &transform), 64);
                     let depth_levels = out.depth.as_ref().map(|d| display::levels(display::depth_image(d), 64));
                     Ok(Box::new(PreviewResult {
+                        files,
                         image: out.image,
                         crop: out.crop,
                         levels,
+                        depth: out.depth,
                         depth_levels,
                         elapsed: t0.elapsed(),
                         warnings: out.warnings,
@@ -211,9 +273,32 @@ impl Jobs {
         let _ = self.renders.send(job);
     }
 
-    pub fn align_source(&self, output: usize, frame: usize, path: PathBuf, transform: Transform, crop: Option<Rect>, display: DisplayTransform) {
+    /// Warp a source frame onto an output: colour frames into its pixels, raws into its CFA
+    /// planes (`raw`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn align_source(
+        &self,
+        output: usize,
+        frame: usize,
+        path: PathBuf,
+        transform: Transform,
+        crop: Option<Rect>,
+        display: DisplayTransform,
+        raw: Option<(Arc<RawEdit>, Option<HotPixels>)>,
+    ) {
         self.spawn("align", move |tx| {
             let result = (|| -> anyhow::Result<Box<AlignedSource>> {
+                if let Some((edit, hot)) = raw {
+                    let mut file = stackrr_raw::decode(&path)?;
+                    if let Some(h) = hot {
+                        stackrr_raw::cfa::fix_hot_pixels(&mut file.image, h)?;
+                    }
+                    let planes = stackrr_raw::cfa_frame(&file.image, &edit.codec)?;
+                    let image = Image16::from_unit(&stackrr_core::stack::aligned(&planes, &transform, Kernel::Lanczos3));
+                    let developed = stackrr_raw::develop(&edit.raw(&image, &[(0, 0, image.w, image.h)])?, &edit.look, None)?;
+                    let levels = display::levels(display::color_image(&developed.oriented(edit.orientation), &DisplayTransform::default()), 64);
+                    return Ok(Box::new(AlignedSource { image, levels }));
+                }
                 let f = stackrr_io::load_frame(&path)?;
                 let warped = stackrr_core::align::warp(&f.image, &transform, Kernel::Cubic);
                 let warped = match crop {
@@ -228,19 +313,19 @@ impl Jobs {
         });
     }
 
-    pub fn load_full(&self, session: u64, index: usize, path: PathBuf, display: DisplayTransform) {
+    pub fn load_full(&self, session: u64, key: usize, path: PathBuf, display: DisplayTransform, look: Look) {
         self.spawn("full", move |tx| {
             let result = (|| -> anyhow::Result<Vec<ColorImage>> {
                 let rgb = if stackrr_io::is_raw_path(&path) {
                     let raw = stackrr_raw::decode(&path)?;
-                    let img = stackrr_raw::develop(&raw.image, None)?.oriented(raw.orientation());
+                    let img = stackrr_raw::develop(&raw.image, &look, None)?.oriented(raw.orientation());
                     display::color_image(&img, &DisplayTransform::default())
                 } else {
                     display::color_image(&stackrr_io::load_frame(&path)?.image, &display)
                 };
                 Ok(display::levels(rgb, 64))
             })();
-            let _ = tx.send(Msg::Full { session, index, result: result.map_err(|e| format!("{e:#}")) });
+            let _ = tx.send(Msg::Full { session, key, result: result.map_err(|e| format!("{e:#}")) });
         });
     }
 
@@ -252,26 +337,28 @@ impl Jobs {
     }
 }
 
-fn load_source(path: &std::path::Path, preview_side: usize) -> anyhow::Result<Loaded> {
+fn load_source(path: &std::path::Path, preview_side: usize, look: &Look) -> anyhow::Result<Loaded> {
     use stackrr_core::resample::{fit_within, resize_to};
     if stackrr_io::is_raw_path(path) {
         let raw = stackrr_raw::decode(path)?;
         let o = raw.orientation();
-        let img = stackrr_raw::develop_binned(&raw.image, Some(preview_side))?.oriented(o);
+        let img = stackrr_raw::develop_binned(&raw.image, look, Some(preview_side))?.oriented(o);
         let full = raw.image.crop_area.map(|r| (r.d.w, r.d.h)).unwrap_or((raw.image.width, raw.image.height));
         let size = o.display_size(full.0, full.1);
         let (tw, th) = fit_within(img.w, img.h, THUMB_SIDE);
         let thumb = display::color_image(&resize_to(&img, tw, th, Kernel::Triangle), &DisplayTransform::default());
-        return Ok(Loaded { size, bits: 16, thumb, preview: Arc::new(Frame::new(img, 16)), icc: None });
+        let captured = stackrr_raw::metadata(&raw).and_then(|m| m.capture_time());
+        return Ok(Loaded { size, bits: 16, thumb, preview: Arc::new(Frame::new(img, 16)), icc: None, captured });
     }
     let frame = stackrr_io::load_frame(path)?;
     let icc = stackrr_io::read_icc(path);
     let (w, h) = (frame.image.w, frame.image.h);
     let (pw, ph) = fit_within(w, h, preview_side);
-    let small = if (pw, ph) == (w, h) { frame.image } else { resize_to(&frame.image, pw, ph, Kernel::Triangle) };
+    let small = if (pw, ph) == (w, h) { frame.image } else { resize_to(&frame.image, pw, ph, Kernel::Lanczos3) };
     let (tw, th) = fit_within(pw, ph, THUMB_SIDE);
     let thumb = display::color_image(&resize_to(&small, tw, th, Kernel::Triangle), &DisplayTransform::from_icc(icc.as_deref()));
-    Ok(Loaded { size: (w, h), bits: frame.bits, thumb, preview: Arc::new(Frame::new(small, frame.bits)), icc })
+    let captured = stackrr_io::read_metadata(path).and_then(|m| m.capture_time());
+    Ok(Loaded { size: (w, h), bits: frame.bits, thumb, preview: Arc::new(Frame::new(small, frame.bits)), icc, captured })
 }
 
 fn render(job: RenderJob, tx: &Sender<Msg>, ctx: &Context) -> Result<Box<Rendered>, String> {
@@ -298,7 +385,7 @@ fn finish(
 fn render_images(job: &RenderJob, progress: &RenderProgress) -> anyhow::Result<Rendered> {
     let mut params = job.params.clone();
     params.depth_map = true;
-    let out = stack(&PathSource(job.files.clone()), &params, progress)?;
+    let out = stack(&Prefetch::new(PathSource(job.files.clone()), 3), &params, progress)?;
     let transform = DisplayTransform::from_icc(job.icc.as_deref());
     let crop = out.crop.filter(|_| params.auto_crop);
     Ok(finish(Image16::from_unit(&out.image), out.depth, out.transforms, crop, out.warnings, None, &transform))
@@ -307,7 +394,15 @@ fn render_images(job: &RenderJob, progress: &RenderProgress) -> anyhow::Result<R
 fn render_raw(job: &RenderJob, progress: &RenderProgress) -> anyhow::Result<Rendered> {
     let params = Params { depth_map: true, warp_kernel: Kernel::Lanczos3, ..job.params.clone() };
     let s = stackrr_raw::stack_raw(job.files.clone(), &params, job.hot_pixels, progress)?;
-    let rgb = stackrr_raw::develop(&s.raw, None)?.oriented(s.first.orientation());
-    let raw = RawRender { stacked: s.raw, first: Arc::new(s.first) };
+    let rgb = stackrr_raw::develop(&s.raw, &job.look, None)?.oriented(s.first.orientation());
+    let raw = RawRender {
+        stacked: s.raw,
+        first: Arc::new(s.first),
+        look: job.look,
+        codec: s.codec,
+        planes: Image16::from_unit(&s.planes),
+        plane_depth: s.plane_depth,
+        hot_pixels: job.hot_pixels,
+    };
     Ok(finish(Image16::from_unit(&rgb), s.depth, s.transforms, None, s.warnings, Some(raw), &DisplayTransform::default()))
 }

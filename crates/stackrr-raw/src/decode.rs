@@ -50,7 +50,8 @@ pub(crate) fn pixels_u16(raw: &RawImage) -> Result<&[u16]> {
     }
 }
 
-pub(crate) fn crop_rect(raw: &RawImage) -> Rect {
+/// The default crop of a raw in mosaic pixels.
+pub fn crop_rect(raw: &RawImage) -> Rect {
     match raw.crop_area {
         Some(r) => Rect { x1: r.p.x as i32, y1: r.p.y as i32, x2: (r.p.x + r.d.w) as i32, y2: (r.p.y + r.d.h) as i32 },
         None => Rect::full(raw.width, raw.height),

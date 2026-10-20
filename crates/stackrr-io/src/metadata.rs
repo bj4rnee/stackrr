@@ -39,6 +39,22 @@ impl Metadata {
         self.fields.iter().find(|f| f.tag == tag).map(|f| f.display_value().to_string())
     }
 
+    /// `DateTimeOriginal` (or `DateTimeDigitized`) with sub-seconds, in a form that sorts
+    /// chronologically.
+    pub fn capture_time(&self) -> Option<String> {
+        let ascii = |tag: Tag| match self.fields.iter().find(|f| f.tag == tag).map(|f| &f.value) {
+            Some(Value::Ascii(v)) => v.first().map(|s| String::from_utf8_lossy(s).trim().to_string()).filter(|s| !s.is_empty()),
+            _ => None,
+        };
+        let (date, sub) = match ascii(Tag::DateTimeOriginal) {
+            Some(d) => (d, ascii(Tag::SubSecTimeOriginal)),
+            None => (ascii(Tag::DateTimeDigitized)?, ascii(Tag::SubSecTimeDigitized)),
+        };
+        let sub = sub.unwrap_or_default();
+        let digits: String = sub.chars().filter(char::is_ascii_digit).chain(std::iter::repeat('0')).take(6).collect();
+        Some(format!("{date}.{digits}"))
+    }
+
     pub(crate) fn ifd0(&self) -> impl Iterator<Item = &Field> {
         self.fields.iter().filter(|f| f.tag.context() == Context::Tiff)
     }

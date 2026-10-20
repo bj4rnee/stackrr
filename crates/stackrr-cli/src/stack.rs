@@ -1,9 +1,13 @@
 use anyhow::{Result, bail};
 use clap::ValueEnum;
+use stackrr_core::depth::{LayerAlpha, layer_alpha};
 use stackrr_core::resample::Kernel;
-use stackrr_core::{Fixes, Limits, Method, Params, Progress, Rect, Stage, Transform, Warning, stack};
+use stackrr_core::resample::resize_to_u16;
+use stackrr_core::{Fixes, Image, Limits, Method, Params, Plane16, Prefetch, Progress, Rect, Stage, Transform, Warning, stack};
+use stackrr_io::export::{write_animation, write_layers};
 use stackrr_io::transforms::{load_transforms, save_transforms};
-use stackrr_io::{PathSource, SaveOptions, collect_inputs, is_raw_path, read_icc, read_metadata, save_gray16, save_rgb};
+use stackrr_io::{PathSource, SaveOptions, collect_inputs, is_raw_path, read_icc, read_metadata, save_gray16, save_image};
+use stackrr_raw::FrameView;
 use stackrr_raw::{DngOut, HotPixels, stack_raw};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -64,6 +68,16 @@ enum KernelArg {
     Lanczos3,
 }
 
+#[derive(Clone, Copy, ValueEnum, PartialEq)]
+enum LayerAlphaArg {
+    /// No transparency
+    Opaque,
+    /// Each layer shows where its frame contributes
+    Regions,
+    /// Stacked in frame order the layers give the Method B legacy result
+    Pyramid,
+}
+
 #[derive(clap::Args)]
 pub struct Args {
     /// Input images or directories, stacked in file name order
@@ -91,7 +105,7 @@ pub struct Args {
     #[arg(long, value_enum, default_value = "gui")]
     align: AlignArg,
     /// Alignment limits: horizontal,vertical,rotation,scale,brightness (e.g. 3,3,0,5,1)
-    #[arg(long, value_delimiter = ',', num_args = 5)]
+    #[arg(long, value_delimiter = ',')]
     align_limits: Option<Vec<f64>>,
     /// Write the depth map (16-bit grey)
     #[arg(long)]
@@ -114,6 +128,20 @@ pub struct Args {
     /// Frame warp kernel (default: cubic, lanczos3 for raw stacks)
     #[arg(long, value_enum)]
     warp_kernel: Option<KernelArg>,
+    /// Write the aligned frames as layers into this folder (TIFF, PNG with --layer-format png)
+    #[arg(long)]
+    layers_out: Option<PathBuf>,
+    #[arg(long, value_enum, default_value = "pyramid")]
+    layer_alpha: LayerAlphaArg,
+    /// tif or png
+    #[arg(long, default_value = "tif")]
+    layer_format: String,
+    /// Write an animated GIF of the aligned frames and the result
+    #[arg(long)]
+    animation_out: Option<PathBuf>,
+    /// Longer side of the animation in pixels
+    #[arg(long, default_value_t = 1080)]
+    animation_side: usize,
 }
 
 struct Report {
@@ -168,7 +196,7 @@ fn params(a: &Args) -> Params {
         smoothing: a.smoothing,
         feathering: a.feathering,
         fixes: fixes(a),
-        depth_map: a.depth_out.is_some(),
+        depth_map: a.depth_out.is_some() || (a.layers_out.is_some() && a.layer_alpha != LayerAlphaArg::Opaque),
         align,
         auto_crop: !a.no_autocrop,
         warp_kernel: match a.warp_kernel {
@@ -179,7 +207,7 @@ fn params(a: &Args) -> Params {
     }
 }
 
-fn report(crop: Option<Rect>, warnings: &[Warning]) {
+fn report(crop: Option<Rect>, warnings: &[Warning], files: &[PathBuf]) {
     eprintln!();
     if let Some(r) = crop {
         eprintln!("  area covered by all frames: ({}, {}) to ({}, {})", r.x1, r.y1, r.x2, r.y2);
@@ -187,7 +215,10 @@ fn report(crop: Option<Rect>, warnings: &[Warning]) {
     for w in warnings {
         match w {
             Warning::BrightnessDeviation(d) => eprintln!("  warning: brightness varies by {:.0} %", d * 100.0),
-            Warning::AbnormalMagnification => eprintln!("  warning: magnification is not monotonic, check the frame order"),
+            Warning::AbnormalMagnification(k) => {
+                let name = files.get(*k).and_then(|f| f.file_name()).map(|n| n.to_string_lossy()).unwrap_or_default();
+                eprintln!("  warning: the magnification jumps at {name}, the frames may be out of focus order")
+            }
             Warning::WrappedWeights(n) => eprintln!("  note: {n} Method C weights wrapped"),
         }
     }
@@ -203,6 +234,9 @@ pub fn run(a: Args) -> Result<()> {
     }
     if a.bits != 8 && a.bits != 16 {
         bail!("--bits must be 8 or 16");
+    }
+    if a.align_limits.as_ref().is_some_and(|v| v.len() != 5) {
+        bail!("--align-limits takes five values: horizontal,vertical,rotation,scale,brightness");
     }
     let mut p = params(&a);
     let files = collect_inputs(&a.inputs)?;
@@ -228,16 +262,18 @@ pub fn run(a: Args) -> Result<()> {
     } else {
         let icc = read_icc(&files[0]);
         let metadata = read_metadata(&files[0]);
-        let out = stack(&PathSource(files.clone()), &p, &progress)?;
-        report(out.crop, &out.warnings);
+        let out = stack(&Prefetch::new(PathSource(files.clone()), 3), &p, &progress)?;
+        report(out.crop, &out.warnings, &files);
         write_transforms(&a, &files, &out.transforms)?;
         let software = software();
         let opts =
             SaveOptions { bits: a.bits, round8: p.fixes.round_8bit, icc: icc.as_deref(), metadata: metadata.as_ref(), software: Some(&software) };
-        save_rgb(&out.image, &a.output, &opts)?;
+        save_image(&out.image, &a.output, &opts)?;
         if let (Some(path), Some(d)) = (&a.depth_out, &out.depth) {
             save_gray16(d, path)?;
         }
+        let view = FrameView::Images { crop: out.crop.filter(|_| p.auto_crop) };
+        export_frames(&a, &files, &view, &out.transforms, out.depth.as_ref(), &out.image, &p, &opts)?;
     }
     eprintln!("done in {:.1} s: {}", t0.elapsed().as_secs_f64(), a.output.display());
     Ok(())
@@ -257,23 +293,59 @@ fn run_raw(a: &Args, files: Vec<PathBuf>, mut p: Params, progress: &Report) -> R
     }
     let desc = format!("Stacked from {} images, method {} R{} S{}", files.len(), p.method.short(), p.radius, p.smoothing);
     let s = stack_raw(files.clone(), &p, hot, progress)?;
-    report(s.crop, &s.warnings);
+    report(s.crop, &s.warnings, &files);
     write_transforms(a, &files, &s.transforms)?;
+    let look = stackrr_raw::camera_look(&s.first);
+    let metadata = stackrr_raw::metadata(&s.first);
+    let software = software();
+    let opts = SaveOptions { bits: a.bits, round8: true, metadata: metadata.as_ref(), software: Some(&software), ..Default::default() };
+    let developed = || -> Result<Image> { Ok(stackrr_raw::develop(&s.raw, &look, None)?.oriented(s.first.orientation())) };
     if is_dng(&a.output) {
-        let dout = DngOut { source: &s.first, software: software(), copy_raw_tags: true, description: Some(desc) };
+        let dout = DngOut { source: &s.first, look, software: software.clone(), copy_raw_tags: true, description: Some(desc) };
         stackrr_raw::write_cfa_dng(&a.output, &s.raw, &dout)?;
     } else {
-        let rgb = stackrr_raw::develop(&s.raw, None)?.oriented(s.first.orientation());
-        let metadata = stackrr_raw::metadata(&s.first);
-        let software = software();
-        save_rgb(
-            &rgb,
-            &a.output,
-            &SaveOptions { bits: a.bits, round8: true, metadata: metadata.as_ref(), software: Some(&software), ..Default::default() },
-        )?;
+        save_image(&developed()?, &a.output, &opts)?;
     }
     if let (Some(path), Some(d)) = (&a.depth_out, &s.depth) {
         save_gray16(d, path)?;
+    }
+    if a.layers_out.is_some() || a.animation_out.is_some() {
+        let view = FrameView::Raw { codec: &s.codec, hot_pixels: hot, stacked: &s.raw, look, orientation: s.first.orientation() };
+        export_frames(a, &files, &view, &s.transforms, s.depth.as_ref(), &developed()?, &p, &opts)?;
+    }
+    Ok(())
+}
+
+/// Layers and animation of the aligned frames, as requested.
+#[allow(clippy::too_many_arguments)]
+fn export_frames(
+    a: &Args,
+    files: &[PathBuf],
+    view: &FrameView,
+    transforms: &[Transform],
+    depth: Option<&Plane16>,
+    result: &Image,
+    p: &Params,
+    opts: &SaveOptions,
+) -> Result<()> {
+    let n = files.len();
+    let frame = |k: usize| view.frame(&files[k], &transforms.get(k).copied().unwrap_or_else(Transform::zero));
+    if let Some(dir) = &a.layers_out {
+        let mode = match a.layer_alpha {
+            LayerAlphaArg::Opaque => LayerAlpha::Opaque,
+            LayerAlphaArg::Regions => LayerAlpha::Regions,
+            LayerAlphaArg::Pyramid => LayerAlpha::Pyramid,
+        };
+        let depth =
+            depth.map(|d| if (d.w, d.h) == (result.w, result.h) { d.clone() } else { resize_to_u16(d, result.w, result.h, Kernel::Triangle) });
+        let alpha = |k: usize| depth.as_ref().and_then(|d| layer_alpha(d, p.method, &p.fixes, k, n, mode));
+        let stem = a.output.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "stack".into());
+        let written = write_layers(dir, &stem, &a.layer_format, n, frame, alpha, opts)?;
+        eprintln!("  {} layers in {}", written.len(), dir.display());
+    }
+    if let Some(path) = &a.animation_out {
+        write_animation(path, n, frame, result, a.animation_side)?;
+        eprintln!("  animation: {}", path.display());
     }
     Ok(())
 }

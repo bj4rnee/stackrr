@@ -1,14 +1,13 @@
 use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Stroke, TextStyle, Visuals, vec2};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
-pub const ACCENT: Color32 = Color32::from_rgb(82, 139, 255);
-pub const ACCENT_SOFT: Color32 = Color32::from_rgb(40, 58, 96);
 pub const CANVAS: Color32 = Color32::from_rgb(22, 22, 25);
 pub const PANEL: Color32 = Color32::from_rgb(31, 31, 35);
 pub const SURFACE: Color32 = Color32::from_rgb(41, 41, 46);
 pub const SURFACE_HOVER: Color32 = Color32::from_rgb(52, 52, 58);
 pub const SURFACE_ACTIVE: Color32 = Color32::from_rgb(62, 62, 70);
 pub const BORDER: Color32 = Color32::from_rgb(48, 48, 54);
+pub const DIVIDER: Color32 = Color32::from_rgb(72, 72, 80);
 pub const TEXT: Color32 = Color32::from_rgb(228, 228, 232);
 pub const TEXT_DIM: Color32 = Color32::from_rgb(146, 146, 156);
 pub const WARN: Color32 = Color32::from_rgb(242, 178, 64);
@@ -16,6 +15,51 @@ pub const ERROR: Color32 = Color32::from_rgb(238, 92, 86);
 pub const SUCCESS: Color32 = Color32::from_rgb(92, 196, 120);
 
 pub const RADIUS: u8 = 6;
+
+static ACCENT: OnceLock<Color32> = OnceLock::new();
+
+/// The system accent colour on macOS and Windows, blue elsewhere.
+pub fn accent() -> Color32 {
+    *ACCENT.get_or_init(|| system_accent().unwrap_or(Color32::from_rgb(82, 139, 255)))
+}
+
+/// The accent blended into the canvas, for selected items.
+pub fn accent_soft() -> Color32 {
+    CANVAS.lerp_to_gamma(accent(), 0.3)
+}
+
+/// Text and marks drawn on the accent colour.
+pub fn on_accent() -> Color32 {
+    let [r, g, b, _] = accent().to_array();
+    let luma = 0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32;
+    if luma > 170.0 { Color32::from_rgb(24, 24, 28) } else { Color32::WHITE }
+}
+
+#[cfg(target_os = "macos")]
+fn system_accent() -> Option<Color32> {
+    use objc2_app_kit::{NSColor, NSColorSpace};
+    let c = NSColor::controlAccentColor().colorUsingColorSpace(&NSColorSpace::sRGBColorSpace())?;
+    let channel = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    Some(Color32::from_rgb(channel(c.redComponent()), channel(c.greenComponent()), channel(c.blueComponent())))
+}
+
+#[cfg(windows)]
+fn system_accent() -> Option<Color32> {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (key, name) = (wide("Software\\Microsoft\\Windows\\DWM"), wide("AccentColor"));
+    let (mut abgr, mut size) = (0u32, 4u32);
+    // SAFETY: valid NUL-terminated strings and a 4-byte buffer for a REG_DWORD.
+    let status = unsafe {
+        RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), (&raw mut abgr).cast(), &mut size)
+    };
+    (status == 0).then(|| Color32::from_rgb(abgr as u8, (abgr >> 8) as u8, (abgr >> 16) as u8))
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn system_accent() -> Option<Color32> {
+    None
+}
 
 const UI_FONTS: &[&str] = &[
     "/System/Library/Fonts/SFNS.ttf",
@@ -48,9 +92,9 @@ pub fn install(ctx: &egui::Context) {
     v.extreme_bg_color = CANVAS;
     v.faint_bg_color = SURFACE;
     v.override_text_color = None;
-    v.selection.bg_fill = ACCENT_SOFT;
-    v.selection.stroke = Stroke::new(1.0, ACCENT);
-    v.hyperlink_color = ACCENT;
+    v.selection.bg_fill = accent_soft();
+    v.selection.stroke = Stroke::new(1.0, accent());
+    v.hyperlink_color = accent();
     v.warn_fg_color = WARN;
     v.error_fg_color = ERROR;
     v.slider_trailing_fill = true;

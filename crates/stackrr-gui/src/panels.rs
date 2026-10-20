@@ -1,5 +1,7 @@
 use crate::app::{App, Mode};
+use crate::dialogs::{Purpose, Request};
 use crate::icons::{self, Icon};
+use crate::menu::Command;
 use crate::outputs::{Output, Shown};
 use crate::retouch::Tool;
 use crate::session::SourceState;
@@ -7,6 +9,7 @@ use crate::settings::{ExportFormat, StackSettings};
 use crate::theme;
 use crate::viewer::FULL_UV;
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, Sense, Slider, Ui, vec2};
+use stackrr_core::depth::LayerAlpha;
 use stackrr_core::{Fixes, Method};
 use std::path::PathBuf;
 
@@ -62,9 +65,9 @@ fn check(ui: &mut Ui, checked: &mut bool, enabled: bool, name: &str) -> egui::Re
     let r = rect.shrink(1.0);
     let p = ui.painter();
     if *checked {
-        p.rect_filled(r, 4.0, if enabled { theme::ACCENT } else { theme::SURFACE_ACTIVE });
+        p.rect_filled(r, 4.0, if enabled { theme::accent() } else { theme::SURFACE_ACTIVE });
         let pts = vec![r.left_center() + vec2(3.5, 0.5), r.center_bottom() + vec2(-1.5, -4.0), r.right_top() + vec2(-3.5, 4.5)];
-        p.line(pts, egui::Stroke::new(1.8, Color32::WHITE));
+        p.line(pts, egui::Stroke::new(1.8, theme::on_accent()));
     } else {
         let stroke = if response.hovered() { theme::TEXT_DIM } else { theme::SURFACE_ACTIVE };
         p.rect_stroke(r, 4.0, egui::Stroke::new(1.5, stroke), egui::StrokeKind::Inside);
@@ -93,89 +96,91 @@ pub fn section(ui: &mut Ui, title: &str) {
 }
 
 fn sources(app: &mut App, ui: &mut Ui) {
-    let Some(s) = &mut app.session else { return no_sources(app, ui) };
+    if app.session.is_none() {
+        return no_sources(app, ui);
+    }
+    let ctx = ui.ctx().clone();
+    let mut command = None;
     ui.horizontal(|ui| {
-        let enabled = s.sources.iter().filter(|x| x.enabled).count();
-        ui.label(RichText::new(format!("SOURCES  {enabled}/{}", s.sources.len())).size(11.0).strong().color(theme::TEXT_DIM));
+        let (enabled, total) = app.session.as_ref().map(|s| (s.sources.iter().filter(|x| x.enabled).count(), s.sources.len())).unwrap_or_default();
+        ui.label(RichText::new(format!("SOURCES  {enabled}/{total}")).size(11.0).strong().color(theme::TEXT_DIM));
         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
             let menu = icons::small_button(ui, Icon::Ellipsis, "Selection");
             egui::Popup::menu(&menu).show(|ui| {
-                if ui.button("Check all").clicked() {
-                    s.sources.iter_mut().filter(|x| !matches!(x.state, SourceState::Failed(_))).for_each(|x| x.enabled = true);
+                for c in [Command::CheckAll, Command::CheckEverySecond, Command::CheckEveryThird, Command::UncheckAll] {
+                    if ui.button(c.label()).clicked() {
+                        command = Some(c);
+                    }
                 }
-                if ui.button("Check every second").clicked() {
-                    s.sources.iter_mut().enumerate().for_each(|(i, x)| x.enabled = i % 2 == 0 && !matches!(x.state, SourceState::Failed(_)));
-                }
-                if ui.button("Check every third").clicked() {
-                    s.sources.iter_mut().enumerate().for_each(|(i, x)| x.enabled = i % 3 == 0 && !matches!(x.state, SourceState::Failed(_)));
-                }
-                if ui.button("Uncheck all").clicked() {
-                    s.sources.iter_mut().for_each(|x| x.enabled = false);
+            });
+            let sort = icons::small_button(ui, Icon::ArrowDownWideNarrow, "Sort");
+            egui::Popup::menu(&sort).show(|ui| {
+                for c in [Command::SortByName, Command::SortByCaptureTime] {
+                    if ui.radio(app.command_state(c).1, c.label()).clicked() {
+                        command = Some(c);
+                    }
                 }
                 ui.separator();
-                if ui.button("Reverse order").clicked() {
-                    s.sources.reverse();
-                    s.selected = s.sources.len() - 1 - s.selected.min(s.sources.len() - 1);
+                let mut reversed = app.command_state(Command::ReverseOrder).1;
+                if ui.checkbox(&mut reversed, Command::ReverseOrder.label()).clicked() {
+                    command = Some(Command::ReverseOrder);
                 }
             });
         });
     });
+    if let Some(c) = command {
+        app.run(&ctx, c);
+    }
+    let Some(s) = &mut app.session else { return };
     ui.add_space(2.0);
     let selected = s.selected;
     let scroll = s.scrolled_to != Some(selected);
     let mut clicked = None;
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         for (i, src) in s.sources.iter_mut().enumerate() {
-            let row_h = 44.0;
-            let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
+            let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
             let response = match &src.state {
                 SourceState::Failed(e) => response.on_hover_text(e),
                 _ => response,
             };
             let fill = if i == selected {
-                theme::ACCENT_SOFT
+                theme::accent_soft()
             } else if response.hovered() {
                 theme::SURFACE
             } else {
                 Color32::TRANSPARENT
             };
             ui.painter().rect_filled(rect, 6.0, fill);
-            let mut child =
-                ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(6.0, 4.0))).layout(egui::Layout::left_to_right(Align::Center)));
+            let inner = rect.shrink2(vec2(6.0, 4.0));
             let failed = matches!(src.state, SourceState::Failed(_));
+            let check_rect = egui::Rect::from_min_size(inner.min, vec2(18.0, inner.height()));
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(check_rect).layout(egui::Layout::left_to_right(Align::Center)));
             check(&mut child, &mut src.enabled, !failed, &src.name);
-            let thumb_rect = child.allocate_exact_size(vec2(48.0, 36.0), Sense::hover()).0;
+            let thumb_rect = egui::Rect::from_min_size(egui::pos2(check_rect.max.x + 8.0, inner.center().y - 18.0), vec2(48.0, 36.0));
+            let painter = ui.painter().with_clip_rect(rect);
             match &src.state {
                 SourceState::Ready(r) => {
                     let size = r.thumb.size_vec2();
                     let sc = (thumb_rect.width() / size.x).min(thumb_rect.height() / size.y);
-                    let tr = egui::Rect::from_center_size(thumb_rect.center(), size * sc);
-                    child.painter().image(r.thumb.id(), tr, FULL_UV, Color32::WHITE);
+                    painter.image(r.thumb.id(), egui::Rect::from_center_size(thumb_rect.center(), size * sc), FULL_UV, Color32::WHITE);
                 }
                 SourceState::Loading => {
-                    child.painter().rect_filled(thumb_rect, 4.0, theme::SURFACE);
+                    painter.rect_filled(thumb_rect, 4.0, theme::SURFACE);
                 }
                 SourceState::Failed(_) => {
-                    child.painter().text(
-                        thumb_rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        icons::glyph(Icon::TriangleAlert),
-                        egui::FontId::proportional(16.0),
-                        theme::ERROR,
-                    );
+                    let font = egui::FontId::proportional(16.0);
+                    painter.text(thumb_rect.center(), egui::Align2::CENTER_CENTER, icons::glyph(Icon::TriangleAlert), font, theme::ERROR);
                 }
             }
-            child.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 1.0;
-                let color = if src.enabled { theme::TEXT } else { theme::TEXT_DIM };
-                ui.label(RichText::new(&src.name).color(color));
-                let info = match &src.state {
-                    SourceState::Ready(r) => format!("{} | {}×{} | {}-bit", i + 1, r.size.0, r.size.1, r.bits),
-                    SourceState::Loading => format!("{} | loading", i + 1),
-                    SourceState::Failed(_) => format!("{} | cannot be read", i + 1),
-                };
-                ui.label(RichText::new(info).size(11.0).color(theme::TEXT_DIM));
-            });
+            let info = match &src.state {
+                SourceState::Ready(r) => format!("{} | {}×{} | {}-bit", i + 1, r.size.0, r.size.1, r.bits),
+                SourceState::Loading => format!("{} | loading", i + 1),
+                SourceState::Failed(_) => format!("{} | cannot be read", i + 1),
+            };
+            let x = thumb_rect.max.x + 10.0;
+            let color = if src.enabled { theme::TEXT } else { theme::TEXT_DIM };
+            painter.text(egui::pos2(x, inner.center().y - 8.0), egui::Align2::LEFT_CENTER, &src.name, egui::FontId::proportional(13.5), color);
+            painter.text(egui::pos2(x, inner.center().y + 9.0), egui::Align2::LEFT_CENTER, info, egui::FontId::proportional(11.0), theme::TEXT_DIM);
             if response.clicked() {
                 clicked = Some(i);
             }
@@ -349,7 +354,7 @@ fn stack_settings(app: &mut App, ui: &mut Ui) {
                     if ui.selectable_value(&mut app.prefs.preview_side, side, format!("{name} ({side} px)")).changed()
                         && let Some(s) = &app.session
                     {
-                        let files = s.files();
+                        let files = s.files_by_key();
                         app.open(files);
                     }
                 }
@@ -363,8 +368,8 @@ fn stack_settings(app: &mut App, ui: &mut Ui) {
         }
         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
             let can = app.session.as_ref().is_some_and(|s| s.enabled().len() >= 2 && !s.is_loading());
-            let b = egui::Button::new(RichText::new(icons::with_label(Icon::Play, "Render")).color(Color32::WHITE))
-                .fill(theme::ACCENT)
+            let b = egui::Button::new(RichText::new(icons::with_label(Icon::Play, "Render")).color(theme::on_accent()))
+                .fill(theme::accent())
                 .min_size(vec2(110.0, 30.0));
             if ui.add_enabled(can, b).clicked() {
                 app.render();
@@ -375,13 +380,8 @@ fn stack_settings(app: &mut App, ui: &mut Ui) {
 
 fn retouch(app: &mut App, ui: &mut Ui) {
     section(ui, "Brush");
-    let usable = app.shown_output().and_then(Output::done).is_some_and(|d| d.result.raw.is_none());
-    if !usable {
-        let text = match app.shown_output().and_then(Output::done) {
-            Some(_) => "Retouching raw stacks is not available yet.",
-            None => "Render the stack and select an output below to retouch it.",
-        };
-        ui.label(RichText::new(text).color(theme::TEXT_DIM));
+    if app.shown_output().and_then(Output::done).is_none() {
+        ui.label(RichText::new("Render the stack and select an output below to retouch it.").color(theme::TEXT_DIM));
         return;
     }
     let b = &mut app.brush;
@@ -433,24 +433,27 @@ fn retouch(app: &mut App, ui: &mut Ui) {
         Shown::Output(id) => id,
         Shown::Live => return,
     };
-    let Some(d) = app.outputs.iter_mut().find(|o| o.id == id).and_then(Output::done_mut) else { return };
-    let display = app.session.as_ref().map(|s| s.display.clone()).unwrap_or_default();
+    let ctx = ui.ctx().clone();
+    let mut command = None;
     ui.horizontal(|ui| {
-        if ui.add_enabled(d.edits.can_undo(), egui::Button::new(icons::with_label(Icon::Undo2, "Undo"))).on_hover_text("⌘Z").clicked()
-            && let Some(r) = d.edits.undo()
-        {
-            d.refresh(&display, r);
+        for (c, icon, label) in [(Command::Undo, Icon::Undo2, "Undo"), (Command::Redo, Icon::Redo2, "Redo")] {
+            let shortcut = c.shortcut().map(|sc| ctx.format_shortcut(&sc)).unwrap_or_default();
+            if ui.add_enabled(app.command_state(c).0, egui::Button::new(icons::with_label(icon, label))).on_hover_text(shortcut).clicked() {
+                command = Some(c);
+            }
         }
-        if ui.add_enabled(d.edits.can_redo(), egui::Button::new(icons::with_label(Icon::Redo2, "Redo"))).on_hover_text("⇧⌘Z").clicked()
-            && let Some(r) = d.edits.redo()
+        if let Some(d) = app.outputs.iter_mut().find(|o| o.id == id).and_then(Output::done_mut)
+            && ui.add_enabled(d.edits.is_edited(), egui::Button::new(icons::with_label(Icon::RotateCcw, "Revert"))).clicked()
         {
-            d.refresh(&display, r);
-        }
-        if ui.add_enabled(d.edits.is_edited(), egui::Button::new(icons::with_label(Icon::RotateCcw, "Revert"))).clicked() {
+            let display = app.session.as_ref().map(|s| s.display.clone()).unwrap_or_default();
             d.edits.revert_all();
             d.refresh_all(&display);
         }
     });
+    if let Some(c) = command {
+        app.run(&ctx, c);
+    }
+    let Some(d) = app.outputs.iter().find(|o| o.id == id).and_then(Output::done) else { return };
     let n = d.edits.strokes.len();
     ui.label(RichText::new(format!("{n} stroke{}", if n == 1 { "" } else { "s" })).size(12.0).color(theme::TEXT_DIM));
 }
@@ -482,7 +485,7 @@ fn export(app: &mut App, ui: &mut Ui) {
             ui.label(RichText::new(format!("Retouched, {} strokes", d.edits.strokes.len())).size(12.0).color(theme::TEXT_DIM));
         }
         for w in &d.result.warnings {
-            ui.label(RichText::new(icons::with_label(Icon::TriangleAlert, &crate::outputs::warning_text(w))).size(12.0).color(theme::WARN));
+            ui.label(RichText::new(icons::with_label(Icon::TriangleAlert, &crate::outputs::warning_text(w, &o.files))).size(12.0).color(theme::WARN));
         }
     });
     ui.add_space(10.0);
@@ -518,7 +521,8 @@ fn export(app: &mut App, ui: &mut Ui) {
     }
     ui.add_space(8.0);
     let full = vec2(ui.available_width(), 30.0);
-    let save = egui::Button::new(RichText::new(icons::with_label(Icon::Save, "Save…")).color(Color32::WHITE)).fill(theme::ACCENT).min_size(full);
+    let save =
+        egui::Button::new(RichText::new(icons::with_label(Icon::Save, "Save…")).color(theme::on_accent())).fill(theme::accent()).min_size(full);
     if ui.add(save).on_hover_text("⌘S").clicked() {
         save_dialog(app, id);
     }
@@ -532,6 +536,93 @@ fn export(app: &mut App, ui: &mut Ui) {
     {
         save_transforms_dialog(app, id);
     }
+    ui.add_space(10.0);
+    section(ui, "Frames");
+    ui.horizontal(|ui| {
+        ui.add_sized(vec2(76.0, 20.0), egui::Label::new("Layers"));
+        let modes = [(LayerAlpha::Pyramid, "Blend pyramid"), (LayerAlpha::Regions, "Effective regions"), (LayerAlpha::Opaque, "Opaque")];
+        let current = modes.iter().find(|m| m.0 == app.prefs.layer_alpha).map(|m| m.1).unwrap_or_default();
+        ui.name_inputs("Layers", |ui| {
+            egui::ComboBox::from_id_salt("layer-alpha").selected_text(current).width(ui.available_width()).show_ui(ui, |ui| {
+                for (m, label) in modes {
+                    ui.selectable_value(&mut app.prefs.layer_alpha, m, label);
+                }
+            })
+        });
+    });
+    let hint = match app.prefs.layer_alpha {
+        LayerAlpha::Pyramid => "Stacked in frame order the layers give the result; the first frame is opaque.",
+        LayerAlpha::Regions => "Each layer is transparent where its frame does not contribute.",
+        LayerAlpha::Opaque => "The aligned frames without transparency.",
+    };
+    ui.label(RichText::new(hint).size(12.0).color(theme::TEXT_DIM));
+    if ui
+        .add(egui::Button::new(icons::with_label(Icon::Layers, "Save layers…")).min_size(full))
+        .on_hover_text("One TIFF per frame, aligned and cropped like the output")
+        .clicked()
+    {
+        app.dialogs.request(Request::open(Purpose::SaveLayers(id)));
+    }
+    if ui
+        .add(egui::Button::new(icons::with_label(Icon::Film, "Save animation…")).min_size(full))
+        .on_hover_text("Animated GIF of the aligned frames and the result")
+        .clicked()
+    {
+        let Some(o) = app.outputs.iter().find(|o| o.id == id) else { return };
+        app.dialogs.request(Request::save(Purpose::SaveAnimation(id), default_name(o, "gif", "_animation"), ("GIF", &["gif"])));
+    }
+}
+
+/// Write the aligned frames of an output as layers into `layers`, or as an animation to
+/// `animation`.
+pub fn save_frames(app: &mut App, id: usize, layers: Option<PathBuf>, animation: Option<PathBuf>) {
+    let Some(o) = app.outputs.iter().find(|o| o.id == id) else { return };
+    let Some(d) = o.done() else { return };
+    let (files, transforms, crop) = (o.files.clone(), d.result.transforms.clone(), d.result.crop);
+    let (method, fixes, mode) = (o.settings.method, o.settings.fixes, app.prefs.layer_alpha);
+    let raw = d.result.raw.as_ref().zip(d.raw.clone()).map(|(r, edit)| (r.stacked.clone(), r.first.orientation(), r.hot_pixels, edit));
+    let edited = d.edits.is_edited().then(|| (d.edits.current.clone(), d.edits.edited_rects()));
+    let shown = match (&d.raw, &edited) {
+        (Some(_), Some(_)) => None,
+        (Some(_), None) => Some(d.result.image.to_unit()),
+        (None, _) => Some(d.edits.current.to_unit()),
+    };
+    let depth = d.shown_depth().map(|(dm, _)| dm);
+    let icc = app.session.as_ref().and_then(|s| s.icc.clone()).filter(|_| raw.is_none());
+    let stem = default_name(o, "tif", "").trim_end_matches(".tif").to_string();
+    app.jobs.save(None, move || {
+        let view = match &raw {
+            Some((stacked, orientation, hot_pixels, edit)) => {
+                stackrr_raw::FrameView::Raw { codec: &edit.codec, hot_pixels: *hot_pixels, stacked, look: edit.look, orientation: *orientation }
+            }
+            None => stackrr_raw::FrameView::Images { crop },
+        };
+        let result = match (shown, &raw, edited) {
+            (Some(img), ..) => img,
+            (None, Some((_, orientation, _, edit)), Some((planes, rects))) => {
+                stackrr_raw::develop(&edit.raw(&planes, &rects)?, &edit.look, None)?.oriented(*orientation)
+            }
+            _ => anyhow::bail!("no image to export"),
+        };
+        let n = files.len();
+        let frame = |k: usize| view.frame(&files[k], &transforms.get(k).copied().unwrap_or_else(stackrr_core::Transform::zero));
+        if let Some(dir) = layers {
+            let depth = depth.map(|dm| {
+                if (dm.w, dm.h) == (result.w, result.h) {
+                    dm
+                } else {
+                    stackrr_core::resample::resize_to_u16(&dm, result.w, result.h, stackrr_core::resample::Kernel::Triangle)
+                }
+            });
+            let alpha = |k: usize| depth.as_ref().and_then(|dm| stackrr_core::depth::layer_alpha(dm, method, &fixes, k, n, mode));
+            let opts = stackrr_io::SaveOptions { bits: 16, icc: icc.as_deref(), ..Default::default() };
+            stackrr_io::export::write_layers(&dir, &stem, "tif", n, frame, alpha, &opts)?;
+            return Ok(dir);
+        }
+        let path = animation.ok_or_else(|| anyhow::anyhow!("nothing to save"))?;
+        stackrr_io::export::write_animation(&path, n, frame, &result, 1080)?;
+        Ok(path)
+    });
 }
 
 fn default_name(o: &Output, ext: &str, suffix: &str) -> String {
@@ -539,68 +630,86 @@ fn default_name(o: &Output, ext: &str, suffix: &str) -> String {
     format!("{stem}_{}{suffix}.{ext}", o.settings.label().replace(' ', "-"))
 }
 
-fn ask_path(app: &App, name: &str, filter: (&str, &[&str])) -> Option<PathBuf> {
-    let mut d = rfd::FileDialog::new().set_file_name(name).add_filter(filter.0, filter.1);
-    if let Some(dir) = &app.prefs.last_dir {
-        d = d.set_directory(dir);
-    }
-    d.save_file()
+pub fn save_dialog(app: &mut App, id: usize) {
+    let Some(o) = app.outputs.iter().find(|o| o.id == id) else { return };
+    let Some(d) = o.done() else { return };
+    let format = if d.result.raw.is_some() { app.prefs.raw_format } else { app.prefs.format };
+    let request = Request::save(Purpose::SaveOutput(id), default_name(o, format.extension(), ""), (format.label(), &[format.extension()]));
+    app.dialogs.request(request);
 }
 
-pub fn save_dialog(app: &mut App, id: usize) {
+pub fn save_output(app: &mut App, id: usize, path: PathBuf) {
     let Some(o) = app.outputs.iter().find(|o| o.id == id) else { return };
     let Some(d) = o.done() else { return };
     let raw = d.result.raw.is_some();
     let format = if raw { app.prefs.raw_format } else { app.prefs.format };
-    let Some(path) = ask_path(app, &default_name(o, format.extension(), ""), (format.label(), &[format.extension()])) else { return };
     let icc = app.session.as_ref().and_then(|s| s.icc.clone()).filter(|_| !raw);
     let metadata = match &d.result.raw {
         Some(r) => stackrr_raw::metadata(&r.first),
         None => o.files.first().and_then(|f| stackrr_io::read_metadata(f)),
     };
     let round8 = o.settings.fixes.round_8bit;
-    let image = d.edits.current.to_unit();
-    let raw_data = d.result.raw.as_ref().map(|r| (r.stacked.clone(), r.first.clone()));
+    let edited = d.edits.is_edited().then(|| (d.edits.current.clone(), d.edits.edited_rects()));
+    let image = match (&d.raw, &edited) {
+        (Some(_), Some(_)) => None,
+        (Some(_), None) => Some(d.result.image.to_unit()),
+        (None, _) => Some(d.edits.current.to_unit()),
+    };
+    let raw_data = d.result.raw.as_ref().zip(d.raw.clone()).map(|(r, edit)| (r.stacked.clone(), r.first.clone(), r.look, edit));
     let description = format!("Stacked from {} images, method {}", o.files.len(), o.settings.label());
     let software = format!("stackrr {}", env!("CARGO_PKG_VERSION"));
     app.jobs.save(Some(id), move || {
-        match (format, raw_data) {
-            (ExportFormat::Dng, Some((stacked, first))) => {
-                let out = stackrr_raw::DngOut { source: &first, software, copy_raw_tags: true, description: Some(description) };
+        let opts =
+            stackrr_io::SaveOptions { bits: format.bits(), round8, icc: icc.as_deref(), metadata: metadata.as_ref(), software: Some(&software) };
+        if let Some((stacked, first, look, edit)) = raw_data {
+            let stacked = match edited {
+                Some((planes, rects)) => edit.raw(&planes, &rects)?,
+                None => stacked,
+            };
+            if format == ExportFormat::Dng {
+                let out =
+                    stackrr_raw::DngOut { source: &first, look, software: software.clone(), copy_raw_tags: true, description: Some(description) };
                 stackrr_raw::write_cfa_dng(&path, &stacked, &out)?;
+                return Ok(path);
             }
-            _ => {
-                let opts = stackrr_io::SaveOptions {
-                    bits: format.bits(),
-                    round8,
-                    icc: icc.as_deref(),
-                    metadata: metadata.as_ref(),
-                    software: Some(&software),
-                };
-                stackrr_io::save_rgb(&image, &path, &opts)?
-            }
+            let rgb = match image {
+                Some(i) => i,
+                None => stackrr_raw::develop(&stacked, &look, None)?.oriented(first.orientation()),
+            };
+            stackrr_io::save_image(&rgb, &path, &opts)?;
+        } else if let Some(image) = image {
+            stackrr_io::save_image(&image, &path, &opts)?;
         }
         Ok(path)
     });
 }
 
-fn save_depth_dialog(app: &mut App, id: usize) {
+pub fn save_depth_dialog(app: &mut App, id: usize) {
     let Some(o) = app.outputs.iter().find(|o| o.id == id) else { return };
-    let Some(depth) = o.done().and_then(|d| d.edits.depth.clone().or_else(|| d.result.depth.clone())) else { return };
-    let Some(path) = ask_path(app, &default_name(o, "tif", "_depth"), ("16-bit TIFF or PNG", &["tif", "tiff", "png"])) else { return };
+    let request = Request::save(Purpose::SaveDepth(id), default_name(o, "tif", "_depth"), ("16-bit TIFF or PNG", &["tif", "tiff", "png"]));
+    app.dialogs.request(request);
+}
+
+pub fn save_depth(app: &mut App, id: usize, path: PathBuf) {
+    let Some(o) = app.outputs.iter().find(|o| o.id == id) else { return };
+    let Some(depth) = o.done().and_then(|d| d.shown_depth().map(|(d, _)| d).or_else(|| d.result.depth.clone())) else { return };
     app.jobs.save(None, move || {
         stackrr_io::save_gray16(&depth, &path)?;
         Ok(path)
     });
 }
 
-fn save_transforms_dialog(app: &mut App, id: usize) {
+pub fn save_transforms_dialog(app: &mut App, id: usize) {
     let Some(o) = app.outputs.iter().find(|o| o.id == id) else { return };
-    let Some(d) = o.done() else { return };
-    if d.result.transforms.is_empty() {
+    if o.done().is_some_and(|d| d.result.transforms.is_empty()) {
         return app.notify("This output was not aligned", true);
     }
-    let Some(path) = ask_path(app, &default_name(o, "json", "_transforms"), ("JSON", &["json"])) else { return };
+    app.dialogs.request(Request::save(Purpose::SaveTransforms(id), default_name(o, "json", "_transforms"), ("JSON", &["json"])));
+}
+
+pub fn save_transforms(app: &mut App, id: usize, path: PathBuf) {
+    let Some(o) = app.outputs.iter().find(|o| o.id == id) else { return };
+    let Some(d) = o.done() else { return };
     let (files, transforms) = (o.files.clone(), d.result.transforms.clone());
     app.jobs.save(None, move || {
         stackrr_io::transforms::save_transforms(&path, &files, &transforms)?;

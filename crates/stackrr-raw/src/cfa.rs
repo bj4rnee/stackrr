@@ -7,7 +7,8 @@ use anyhow::{Result, bail};
 use rawler::rawimage::RawPhotometricInterpretation;
 use rawler::{RawImage, RawImageData};
 use rayon::prelude::*;
-use stackrr_core::{Encoding, Error, Frame, FrameSource, Image, Plane16};
+use stackrr_core::{Encoding, Error, Frame, FrameSource, Image, Image16, Plane16};
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -192,6 +193,27 @@ pub fn cfa_mosaic(planes: &Image, codec: &CfaCodec, template: &RawImage, scale: 
             let pos = dy * 2 + x % 2;
             let v = codec.decode(planes.px(qx, qy)[pos], pos);
             *o = (v * scale).round().clamp(0.0, 65535.0) as u16;
+        }
+    });
+    Ok(out)
+}
+
+/// The mosaic samples `x0..x1` × `y0..y1` of 16-bit stacked planes in raw units × `scale`;
+/// samples the planes do not cover come from `template`.
+pub fn cfa_mosaic_region(planes: &Image16, codec: &CfaCodec, template: &RawImage, scale: f32, x: Range<usize>, y: Range<usize>) -> Result<Vec<u16>> {
+    let tpl = pixels_u16(template)?;
+    let rw = template.width;
+    let mut out = vec![0u16; x.len() * y.len()];
+    out.par_chunks_mut(x.len().max(1)).zip(y).for_each(|(row, my)| {
+        for (o, mx) in row.iter_mut().zip(x.clone()) {
+            let (qx, qy) = (mx / 2, my / 2);
+            *o = if qx < planes.w && qy < planes.h {
+                let pos = (my % 2) * 2 + mx % 2;
+                let z = planes.data[(qy * planes.w + qx) * 4 + pos] as f32 / 65535.0;
+                (codec.decode(z, pos) * scale).round().clamp(0.0, 65535.0) as u16
+            } else {
+                tpl[my * rw + mx]
+            };
         }
     });
     Ok(out)

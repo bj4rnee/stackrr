@@ -256,8 +256,8 @@ pub struct Aligner {
     /// Largest brightness deviation, reported only from 0.15 on.
     pub max_brightness_deviation: f32,
     mag_hist: [f32; 2],
-    /// The magnification sequence is not monotonic.
-    pub abnormal_magnification: bool,
+    /// First frame whose magnification breaks the trend of its neighbours.
+    pub abnormal_magnification: Option<usize>,
     /// Area covered by all frames so far, canvas coordinates at detection scale.
     pub valid: Rect,
 }
@@ -274,7 +274,7 @@ impl Aligner {
             relative: Vec::new(),
             max_brightness_deviation: 0.0,
             mag_hist: [0.0, 0.0],
-            abnormal_magnification: false,
+            abnormal_magnification: None,
             valid: Rect { x1: 0, y1: 0, x2: 0, y2: 0 },
         }
     }
@@ -342,10 +342,14 @@ impl Aligner {
         acc
     }
 
+    /// Shrink the valid area to the part of the canvas the current frame covers; a rotated frame
+    /// contributes the inner box of its corners.
     fn update_valid(&mut self, w: usize, h: usize) {
         let d = self.acc.mapping();
-        let (x1, y1) = d.inverse(0.0, 0.0);
-        let (x2, y2) = d.inverse(w as f32, h as f32);
+        let (fw, fh) = (w as f32, h as f32);
+        let (tl, tr, bl, br) = (d.inverse(0.0, 0.0), d.inverse(fw, 0.0), d.inverse(0.0, fh), d.inverse(fw, fh));
+        let (x1, y1) = (tl.0.max(bl.0), tl.1.max(tr.1));
+        let (x2, y2) = (tr.0.min(br.0), bl.1.min(br.1));
         let (cx1, cy1, fx2, fy2) = (x1.ceil() as i32, y1.ceil() as i32, x2.floor() as i32, y2.floor() as i32);
         let v = &mut self.valid;
         if !v.is_valid() {
@@ -373,8 +377,8 @@ impl Aligner {
             let lo = if m < m2 { m } else { m2 } as f64;
             let mid = m1 as f64;
             let d = (mid - lo).min(hi - mid);
-            if d < 0.0 && ((hi + lo) * 0.5 - mid).abs() > 0.005 {
-                self.abnormal_magnification = true;
+            if d < 0.0 && ((hi + lo) * 0.5 - mid).abs() > 0.005 && self.abnormal_magnification.is_none() {
+                self.abnormal_magnification = self.results.len().checked_sub(1);
             }
         }
         self.mag_hist = [m1, m];

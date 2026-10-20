@@ -1,6 +1,6 @@
 use anyhow::{Result, bail};
 use stackrr_core::Image;
-use stackrr_io::{SaveOptions, load_frame, save_rgb};
+use stackrr_io::{SaveOptions, load_frame, save_image};
 use std::path::PathBuf;
 
 #[derive(clap::Args)]
@@ -49,7 +49,7 @@ pub fn run(a: Args) -> Result<()> {
     let psnr = if rmse > 0.0 { 20.0 * (255.0 / rmse).log10() } else { f64::INFINITY };
     println!("MAE {:.3} | RMSE {rmse:.3} | PSNR {psnr:.2} dB | max {max:.1} (8-bit units, {n} samples)", sum / n as f64);
     if let Some(p) = a.diff {
-        save_rgb(&d, &p, &SaveOptions { bits: 8, round8: true, ..Default::default() })?;
+        save_image(&d, &p, &SaveOptions { bits: 8, round8: true, ..Default::default() })?;
     }
     Ok(())
 }

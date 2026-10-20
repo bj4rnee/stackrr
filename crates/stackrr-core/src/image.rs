@@ -239,6 +239,27 @@ impl Orientation {
         if self.swaps_axes() { (h, w) } else { (w, h) }
     }
 
+    /// Stored position of display position `(x, y)` in continuous coordinates; `w`, `h` =
+    /// stored size.
+    pub fn stored_point(self, x: f32, y: f32, w: f32, h: f32) -> (f32, f32) {
+        match self {
+            Self::Normal => (x, y),
+            Self::FlipH => (w - x, y),
+            Self::Rot180 => (w - x, h - y),
+            Self::FlipV => (x, h - y),
+            Self::Transpose => (y, x),
+            Self::Rot90Cw => (y, h - x),
+            Self::Transverse => (w - y, h - x),
+            Self::Rot270Cw => (w - y, x),
+        }
+    }
+
+    /// Display position of stored position `(x, y)`; `w`, `h` = stored size.
+    pub fn display_point(self, x: f32, y: f32, w: f32, h: f32) -> (f32, f32) {
+        let (dw, dh) = if self.swaps_axes() { (h, w) } else { (w, h) };
+        self.inverse().stored_point(x, y, dw, dh)
+    }
+
     /// Stored pixel shown at display position `(x, y)`; `w`, `h` = stored size.
     #[inline]
     pub fn source(self, x: usize, y: usize, w: usize, h: usize) -> (usize, usize) {
@@ -271,6 +292,24 @@ mod tests {
         assert_eq!(&r.data[0..2], &[3.0, 0.0]);
         let r = img.oriented(Orientation::Rot270Cw);
         assert_eq!(&r.data[0..2], &[2.0, 5.0]);
+    }
+
+    #[test]
+    fn continuous_mapping_matches_pixel_mapping() {
+        let (w, h) = (5usize, 3usize);
+        for v in 1..=8 {
+            let o = Orientation::from_exif(v);
+            let (dw, dh) = o.display_size(w, h);
+            for y in 0..dh {
+                for x in 0..dw {
+                    let (sx, sy) = o.source(x, y, w, h);
+                    let (cx, cy) = o.stored_point(x as f32 + 0.5, y as f32 + 0.5, w as f32, h as f32);
+                    assert_eq!(((cx - 0.5) as usize, (cy - 0.5) as usize), (sx, sy), "orientation {v} at {x},{y}");
+                    let (bx, by) = o.display_point(cx, cy, w as f32, h as f32);
+                    assert!((bx - x as f32 - 0.5).abs() < 1e-5 && (by - y as f32 - 0.5).abs() < 1e-5, "orientation {v}");
+                }
+            }
+        }
     }
 
     #[test]

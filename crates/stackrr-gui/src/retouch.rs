@@ -5,7 +5,7 @@ use stackrr_core::retouch::{Point, Stroker, clone_dab, copy_from_source_dab, era
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Tool {
     CopySource,
     Clone,
@@ -57,10 +57,11 @@ struct Patch {
 
 impl Patch {
     fn take(img: &Image16, depth: Option<&Plane16>, b: Bounds) -> Self {
-        let mut image = Vec::with_capacity((b.x1 - b.x0) * (b.y1 - b.y0) * 3);
+        let c = img.c;
+        let mut image = Vec::with_capacity((b.x1 - b.x0) * (b.y1 - b.y0) * c);
         let mut dv = Vec::new();
         for y in b.y0..b.y1 {
-            image.extend_from_slice(&img.data[(y * img.w + b.x0) * 3..(y * img.w + b.x1) * 3]);
+            image.extend_from_slice(&img.data[(y * img.w + b.x0) * c..(y * img.w + b.x1) * c]);
             if let Some(d) = depth {
                 dv.extend_from_slice(&d.data[y * d.w + b.x0..y * d.w + b.x1]);
             }
@@ -70,9 +71,9 @@ impl Patch {
 
     fn restore(&self, img: &mut Image16, depth: Option<&mut Plane16>) {
         let b = self.bounds;
-        let w = b.x1 - b.x0;
+        let (w, c) = (b.x1 - b.x0, img.c);
         for (k, y) in (b.y0..b.y1).enumerate() {
-            img.data[(y * img.w + b.x0) * 3..(y * img.w + b.x1) * 3].copy_from_slice(&self.image[k * w * 3..(k + 1) * w * 3]);
+            img.data[(y * img.w + b.x0) * c..(y * img.w + b.x1) * c].copy_from_slice(&self.image[k * w * c..(k + 1) * w * c]);
         }
         if let Some(d) = depth
             && !self.depth.is_empty()
@@ -82,6 +83,15 @@ impl Patch {
             }
         }
     }
+}
+
+/// A stroke as stored in a project.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct StrokeRecord {
+    pub tool: Tool,
+    pub frame: Option<usize>,
+    pub offset: (i32, i32),
+    pub points: Vec<Point>,
 }
 
 pub struct Stroke {
@@ -98,6 +108,8 @@ struct Active {
     stroker: Stroker,
     snapshot: Image16,
     snapshot_depth: Option<Plane16>,
+    /// RGB for the colour tolerance when the image is not RGB itself.
+    reference: Option<Image16>,
     bounds: Option<Bounds>,
 }
 
@@ -159,20 +171,44 @@ impl Edits {
         self.active.is_some()
     }
 
-    pub fn begin(&mut self, tool: Tool, frame: Option<usize>, offset: (i32, i32)) {
+    /// Start a stroke; `reference` replaces the image as colour reference.
+    pub fn begin(&mut self, tool: Tool, frame: Option<usize>, offset: (i32, i32), reference: Option<Image16>) {
         self.active = Some(Active {
             stroke: Stroke { tool, frame, offset, points: Vec::new(), before: None, after: None },
             stroker: Stroker::new(),
             snapshot: self.current.clone(),
             snapshot_depth: self.depth.clone(),
+            reference,
             bounds: None,
         });
+    }
+
+    pub fn records(&self) -> Vec<StrokeRecord> {
+        self.strokes.iter().map(|s| StrokeRecord { tool: s.tool, frame: s.frame, offset: s.offset, points: s.points.clone() }).collect()
+    }
+
+    /// Paint recorded strokes; `code` gives a frame's depth code, `reference` the colour
+    /// reference of an image that is not RGB.
+    pub fn replay(&mut self, records: &[StrokeRecord], code: impl Fn(usize) -> u16, reference: impl Fn(&Image16) -> Option<Image16>) {
+        for r in records {
+            let colour = r.points.iter().any(|p| p.inv_tolerance != 0).then(|| reference(&self.current)).flatten();
+            self.begin(r.tool, r.frame, r.offset, colour);
+            for p in &r.points {
+                self.add_point(*p, r.frame.map(&code).unwrap_or(0));
+            }
+            self.end();
+        }
+    }
+
+    /// Bounding boxes of the strokes, `(x0, y0, x1, y1)`.
+    pub fn edited_rects(&self) -> Vec<(usize, usize, usize, usize)> {
+        self.strokes.iter().filter_map(|s| s.after.as_ref()).map(|p| (p.bounds.x0, p.bounds.y0, p.bounds.x1, p.bounds.y1)).collect()
     }
 
     /// Apply one point of the active stroke; returns the dirty rectangle.
     pub fn add_point(&mut self, p: Point, frame_code: u16) -> Option<(usize, usize, usize, usize)> {
         let a = self.active.as_mut()?;
-        let reference = Some(&a.snapshot);
+        let reference = Some(a.reference.as_ref().unwrap_or(&a.snapshot));
         let bbox = match a.stroke.tool {
             Tool::CopySource => {
                 let src = a.stroke.frame.and_then(|f| self.sources.get(&f))?.clone();

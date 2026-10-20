@@ -333,6 +333,7 @@ pub fn brightness_gain_q10(b: i32) -> i32 {
 
 /// One copy-from-source dab: `src` is the aligned source frame; the depth map, if given, is
 /// blended toward the frame's depth code. Black source pixels (outside the frame) are never copied.
+/// `reference` is an RGB image for the colour tolerance.
 pub fn copy_from_source_dab(
     stroker: &mut Stroker,
     dst: &mut Image16,
@@ -341,22 +342,23 @@ pub fn copy_from_source_dab(
     reference: Option<&Image16>,
     p: &Point,
 ) -> (i32, i32, i32, i32) {
-    assert_eq!((dst.w, dst.h, dst.c), (src.w, src.h, 3));
+    assert_eq!((dst.w, dst.h, dst.c), (src.w, src.h, src.c));
     let gain = brightness_gain_q10(p.brightness);
-    let w = dst.w;
+    let (w, c) = (dst.w, dst.c);
+    let mut s = vec![0i32; c];
     stroker.dab(p, dst.w, dst.h, reference, |x, y, a| {
-        let i = (y as usize * w + x as usize) * 3;
-        let mut s = [src.data[i] as i32, src.data[i + 1] as i32, src.data[i + 2] as i32];
+        let i = (y as usize * w + x as usize) * c;
+        s.iter_mut().zip(&src.data[i..i + c]).for_each(|(o, &v)| *o = v as i32);
         if gain != 1024 {
-            s.iter_mut().for_each(|c| *c = ((*c * gain) >> 10).min(65535));
+            s.iter_mut().for_each(|v| *v = ((*v * gain) >> 10).min(65535));
         }
-        if s[0] < 1 && s[1] < 1 && s[2] <= 0 {
+        if s.iter().all(|&v| v <= 0) {
             return;
         }
         if p.brightness == 100 {
-            s = [65535; 3];
+            s.fill(65535);
         }
-        for (d, &v) in dst.data[i..i + 3].iter_mut().zip(&s) {
+        for (d, &v) in dst.data[i..i + c].iter_mut().zip(&s) {
             *d = blend(*d, v, a);
         }
         if let Some((dm, code)) = depth.as_mut().filter(|_| !p.preview) {
@@ -375,11 +377,11 @@ pub fn erase_dab(
     reference: Option<&Image16>,
     p: &Point,
 ) -> (i32, i32, i32, i32) {
-    let w = dst.w;
+    let (w, c) = (dst.w, dst.c);
     stroker.dab(p, dst.w, dst.h, reference, |x, y, a| {
-        let i = (y as usize * w + x as usize) * 3;
-        for c in 0..3 {
-            dst.data[i + c] = blend(dst.data[i + c], original.data[i + c] as i32, a);
+        let i = (y as usize * w + x as usize) * c;
+        for ch in i..i + c {
+            dst.data[ch] = blend(dst.data[ch], original.data[ch] as i32, a);
         }
         if let Some((dm, orig)) = depth.as_mut().filter(|_| !p.preview) {
             let j = y as usize * dm.w + x as usize;
@@ -398,16 +400,16 @@ pub fn clone_dab(
     reference: Option<&Image16>,
     p: &Point,
 ) -> (i32, i32, i32, i32) {
-    let (w, h) = (dst.w, dst.h);
+    let (w, h, c) = (dst.w, dst.h, dst.c);
     stroker.dab(p, w, h, reference, |x, y, a| {
         let (sx, sy) = (x + offset.0, y + offset.1);
         if sx < 0 || sy < 0 || sx >= src.w as i32 || sy >= src.h as i32 {
             return;
         }
-        let i = (y as usize * w + x as usize) * 3;
-        let j = (sy as usize * src.w + sx as usize) * 3;
-        for c in 0..3 {
-            dst.data[i + c] = blend(dst.data[i + c], src.data[j + c] as i32, a);
+        let i = (y as usize * w + x as usize) * c;
+        let j = (sy as usize * src.w + sx as usize) * c;
+        for ch in 0..c {
+            dst.data[i + ch] = blend(dst.data[i + ch], src.data[j + ch] as i32, a);
         }
     })
 }

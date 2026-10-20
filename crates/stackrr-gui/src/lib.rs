@@ -1,12 +1,19 @@
 //! The stackrr desktop app.
 
 mod app;
+mod assembly;
 mod canvas;
+mod dialogs;
 mod display;
 mod icons;
 mod jobs;
+mod menu;
+#[cfg(target_os = "macos")]
+mod menubar;
 mod outputs;
 mod panels;
+mod project;
+mod raw_edit;
 mod retouch;
 mod session;
 mod settings;

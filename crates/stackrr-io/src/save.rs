@@ -18,19 +18,27 @@ pub struct SaveOptions<'a> {
     pub software: Option<&'a str>,
 }
 
-/// Save as 8- or 16-bit RGB (TIFF, PNG or JPEG by extension) with ICC profile and metadata.
-pub fn save_rgb(img: &Image, path: &Path, opts: &SaveOptions) -> Result<()> {
-    assert_eq!(img.c, 3);
+/// Save RGB or RGBA as 8 or 16 bit (TIFF, PNG or JPEG by extension) with ICC profile and
+/// metadata.
+pub fn save_image(img: &Image, path: &Path, opts: &SaveOptions) -> Result<()> {
+    assert!(img.c == 3 || img.c == 4);
+    let alpha = img.c == 4;
     let (w, h) = (img.w as u32, img.h as u32);
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    if alpha && !matches!(ext.as_str(), "tif" | "tiff" | "png") {
+        bail!("{} cannot store transparency", path.display());
+    }
     let file = BufWriter::new(std::fs::File::create(path).with_context(|| format!("creating {}", path.display()))?);
+    let png = |file| image::codecs::png::PngEncoder::new(file);
     match (ext.as_str(), opts.bits) {
-        ("tif" | "tiff", 8) => write_tiff::<colortype::RGB8, _>(file, w, h, &to_rgb8(img, opts.round8), opts),
-        ("tif" | "tiff", 16) => write_tiff::<colortype::RGB16, _>(file, w, h, &to_rgb16(img), opts),
-        ("png", 8) => put(image::codecs::png::PngEncoder::new(file), &to_rgb8(img, opts.round8), w, h, ExtendedColorType::Rgb8, opts, false),
+        ("tif" | "tiff", 8) => write_tiff::<colortype::RGB8, _>(file, w, h, &to_rgb8(img, opts.round8), alpha, opts),
+        ("tif" | "tiff", 16) => write_tiff::<colortype::RGB16, _>(file, w, h, &to_rgb16(img), alpha, opts),
+        ("png", 8) => {
+            put(png(file), &to_rgb8(img, opts.round8), w, h, if alpha { ExtendedColorType::Rgba8 } else { ExtendedColorType::Rgb8 }, opts, false)
+        }
         ("png", 16) => {
             let bytes: Vec<u8> = to_rgb16(img).iter().flat_map(|v| v.to_ne_bytes()).collect();
-            put(image::codecs::png::PngEncoder::new(file), &bytes, w, h, ExtendedColorType::Rgb16, opts, false)
+            put(png(file), &bytes, w, h, if alpha { ExtendedColorType::Rgba16 } else { ExtendedColorType::Rgb16 }, opts, false)
         }
         ("jpg" | "jpeg", _) => {
             put(image::codecs::jpeg::JpegEncoder::new_with_quality(file, 95), &to_rgb8(img, opts.round8), w, h, ExtendedColorType::Rgb8, opts, true)
@@ -38,6 +46,21 @@ pub fn save_rgb(img: &Image, path: &Path, opts: &SaveOptions) -> Result<()> {
         (_, 8 | 16) => bail!("unsupported output format: {}", path.display()),
         (_, b) => bail!("unsupported bit depth {b}"),
     }
+}
+
+/// An animated GIF that loops forever; frames are RGB with their delay in milliseconds.
+pub fn save_gif(frames: &[(Image, u32)], path: &Path) -> Result<()> {
+    use image::codecs::gif::{GifEncoder, Repeat};
+    let file = BufWriter::new(std::fs::File::create(path).with_context(|| format!("creating {}", path.display()))?);
+    let mut enc = GifEncoder::new_with_speed(file, 10);
+    enc.set_repeat(Repeat::Infinite)?;
+    for (img, ms) in frames {
+        assert_eq!(img.c, 3);
+        let rgba: Vec<u8> = img.data.chunks(3).flat_map(|p| [to_u8(p[0], true), to_u8(p[1], true), to_u8(p[2], true), 255]).collect();
+        let buf = image::RgbaImage::from_raw(img.w as u32, img.h as u32, rgba).context("frame size")?;
+        enc.encode_frame(image::Frame::from_parts(buf, 0, 0, image::Delay::from_numer_denom_ms(*ms, 1)))?;
+    }
+    Ok(())
 }
 
 #[inline]
@@ -84,7 +107,7 @@ fn fields<'a>(fields: impl Iterator<Item = &'a exif::Field>) -> impl Iterator<It
     fields.filter_map(|f| encode(&f.value).map(|(ty, bytes)| (f.tag.number(), ty, bytes)))
 }
 
-fn write_tiff<C, W>(out: W, w: u32, h: u32, data: &[C::Inner], opts: &SaveOptions) -> Result<()>
+fn write_tiff<C, W>(out: W, w: u32, h: u32, data: &[C::Inner], alpha: bool, opts: &SaveOptions) -> Result<()>
 where
     C: colortype::ColorType,
     [C::Inner]: tiff::encoder::TiffValue,
@@ -100,6 +123,9 @@ where
         None => None,
     };
     let mut image = enc.new_image::<C>(w, h)?;
+    if alpha {
+        image.extra_samples(&[tiff::tags::ExtraSamples::UnassociatedAlpha])?;
+    }
     let dir = image.encoder();
     if let Some(p) = opts.icc {
         write_raw(dir, std::iter::once((Tag::IccProfile.to_u16(), Type::UNDEFINED, p.to_vec())))?;

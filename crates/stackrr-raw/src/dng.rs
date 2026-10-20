@@ -1,5 +1,6 @@
 use crate::decode::{RawFile, crop_rect};
-use crate::develop::develop;
+use crate::develop::develop_binned;
+use crate::look::Look;
 use anyhow::{Context, Result};
 use rawler::RawImage;
 use rawler::RawImageData;
@@ -27,6 +28,8 @@ const NOISE_PROFILE: u16 = 0xc761;
 
 pub struct DngOut<'a> {
     pub source: &'a RawFile,
+    /// Rendering of the embedded previews.
+    pub look: Look,
     pub software: String,
     /// Copy the source's raw IFD tags (valid while the output keeps the raw geometry).
     pub copy_raw_tags: bool,
@@ -46,7 +49,7 @@ fn to_rgb8(img: &Image) -> image::DynamicImage {
 pub fn write_cfa_dng(path: &Path, image: &RawImage, out: &DngOut) -> Result<()> {
     let file = std::io::BufWriter::new(std::fs::File::create(path).with_context(|| format!("creating {}", path.display()))?);
     let mut dng = DngWriter::new(file, DNG_VERSION_V1_4)?;
-    let preview = develop(image, Some(1024)).map(|p| to_rgb8(&p));
+    let preview = develop_binned(image, &out.look, Some(1024)).map(|p| to_rgb8(&p));
     match &preview {
         Ok(p) => dng.thumbnail(p)?,
         Err(_) => dng.thumbnail(&image::DynamicImage::new_rgb8(240, 120))?,

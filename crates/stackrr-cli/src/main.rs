@@ -17,7 +17,7 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Stack images or camera raws
-    Stack(stack::Args),
+    Stack(Box<stack::Args>),
     /// Compare two images: MAE, RMSE, PSNR and an optional difference image
     Compare(compare::Args),
 }
@@ -28,7 +28,7 @@ fn main() -> Result<()> {
         rayon::ThreadPoolBuilder::new().num_threads(t).build_global()?;
     }
     match cli.command {
-        Command::Stack(a) => stack::run(a),
+        Command::Stack(a) => stack::run(*a),
         Command::Compare(a) => compare::run(a),
     }
 }

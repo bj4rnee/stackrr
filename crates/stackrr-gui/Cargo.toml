@@ -22,7 +22,17 @@ eframe = { version = "0.37", features = ["persistence"] }
 image.workspace = true
 lucide-icons = "1.59"
 moxcms = "0.9"
+pollster = "1"
+raw-window-handle = "0.6"
 rawler.workspace = true
 rayon.workspace = true
 rfd = "0.17"
 serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+muda = { version = "0.21", default-features = false }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSColor", "NSColorSpace", "objc2-core-foundation"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Registry"] }

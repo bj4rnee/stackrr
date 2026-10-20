@@ -9,12 +9,15 @@ Focus stacking for macro and product photography: a desktop app and a command li
 - Alignment of shift, scale, rotation and brightness between neighbouring frames, auto crop,
   transforms saved as JSON and reusable
 - Camera raws stacked in the sensor's colour mosaic and saved as DNG, so demosaicing, denoising and
-  lens corrections stay in the raw editor; hot-pixel correction
+  lens corrections stay in the raw editor; hot-pixel correction. Raws are shown, previewed in the
+  DNG and exported as TIFF with a tone curve fitted to the camera's own JPEG rendering
 - TIFF, PNG and JPEG in and out, 8 or 16 bit, with ICC profile and camera EXIF carried over
-- 16-bit depth maps
-- Desktop app: live preview while adjusting parameters, background renders at full resolution,
-  source and result side by side, retouching (copy from source, clone, erase) with colour
-  tolerance, undo and a source map
+- 16-bit depth maps, aligned frames as layers (opaque, effective regions or a blend pyramid) and
+  animated GIFs of the frames
+- Desktop app: live preview while adjusting parameters, background renders at full resolution that
+  build up on screen, source and result side by side, retouching of colour and raw outputs (copy
+  from source, clone, erase) with colour tolerance, undo and a source map, projects that keep
+  sources, parameters, alignment and strokes
 
 ## Build
 
@@ -27,11 +30,12 @@ cargo build --release
 ## Desktop app
 
 ```sh
-cargo run --release -p stackrr-gui -- [folder or images]
+cargo run --release -p stackrr-gui -- [folder, images or project]
 ```
 
-Folders and images can also be dropped onto the window. The keyboard icon in the top bar lists the
-shortcuts.
+Folders, images and `.stackrr` projects can also be dropped onto the window. Sources are sorted by
+name or capture time. On macOS the commands are in the menu bar, elsewhere in the menus of the top
+bar; Help | Keyboard Shortcuts lists the shortcuts.
 
 ## Command line
 
@@ -39,18 +43,31 @@ shortcuts.
 stackrr stack photos/ -o stacked.tif -m b -r 8 -s 4
 stackrr stack raws/ -o stacked.dng
 stackrr stack photos/ -o stacked.tif --depth-out depth.png --transforms-out transforms.json
+stackrr stack photos/ -o stacked.tif --layers-out layers/ --layer-alpha regions --animation-out stack.gif
 stackrr compare a.tif b.tif --diff diff.png
 ```
 
 `stackrr stack --help` lists all options.
+
+## Tests
+
+```sh
+cargo test --release
+STACKRR_CORPUS=path/to/corpus cargo test --release -p stackrr-cli --test corpus
+```
+
+`stackrr-core/tests/golden.rs` checks every method on a synthetic stack against recorded result
+hashes (`STACKRR_BLESS=1` records them anew). The corpus tests compare stacks of 24 TIFF frames
+with renders of Helicon Focus 9 and run when `STACKRR_CORPUS` names a folder with the frames in
+`samples24tif/` and the renders in `ref/`.
 
 ## Crates
 
 | Crate          | Contents                                                           |
 | -------------- | ------------------------------------------------------------------ |
 | `stackrr-core` | Alignment, focus measures, depth maps, methods, retouching; no I/O |
-| `stackrr-io`   | Image files, ICC profiles, EXIF, transform files                   |
-| `stackrr-raw`  | Raw decoding, CFA stacking, DNG output, basic development          |
+| `stackrr-io`   | Image files, ICC profiles, EXIF, transform files, layer export     |
+| `stackrr-raw`  | Raw decoding, CFA stacking, DNG output, development                |
 | `stackrr-cli`  | The `stackrr` command                                              |
 | `stackrr-gui`  | The desktop app (egui)                                             |
 
@@ -58,4 +75,4 @@ stackrr compare a.tif b.tif --diff diff.png
 
 MIT, see [LICENSE](LICENSE). Notable dependency licences: [rawler](https://github.com/dnglab/dnglab)
 LGPL-2.1, [Lucide](https://lucide.dev) icons ISC, kamadak-exif BSD-2-Clause, moxcms BSD-3-Clause or
-Apache-2.0.
+Apache-2.0, [muda](https://github.com/tauri-apps/muda) (macOS menu bar) MIT or Apache-2.0.

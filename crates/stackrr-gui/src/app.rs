@@ -1,13 +1,22 @@
+use crate::assembly::Assembly;
+use crate::dialogs::{Dialogs, Purpose, Request};
 use crate::icons::{self, Icon};
 use crate::jobs::{Cancel, Jobs, Msg, PreviewResult, RenderJob};
+use crate::menu::{Command, Entry, MENUS};
 use crate::outputs::{self, Action, Done, LiveCard, Output, OutputState, Shown};
-use crate::retouch::{Brush, Edits};
-use crate::session::Session;
-use crate::settings::{Layout, Prefs, StackSettings};
+use crate::project::{PendingOutput, Project, ProjectOutput, ProjectSource};
+use crate::raw_edit::RawEdit;
+use crate::retouch::{Brush, Edits, Tool};
+use crate::session::{Session, Source};
+use crate::settings::{Layout, Prefs, SortOrder, StackSettings};
 use crate::theme;
 use crate::viewer::{Layer, View};
-use eframe::egui::{self, Align, Color32, Frame, Key, KeyboardShortcut, Margin, Modifiers, RichText, TextureHandle, TextureOptions, Ui, vec2};
-use std::path::PathBuf;
+use eframe::egui::{self, Align, Frame, Key, Margin, RichText, TextureHandle, TextureOptions, Ui, vec2};
+use stackrr_core::Transform;
+use stackrr_core::depth::frame_code;
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,6 +35,8 @@ pub struct Live {
 }
 
 pub struct LiveResult {
+    /// Generation of the request this result answers.
+    pub generation: u64,
     pub result: PreviewResult,
     pub layer: Layer,
     pub depth_layer: Option<Layer>,
@@ -41,6 +52,7 @@ pub struct Status {
 pub struct App {
     pub prefs: Prefs,
     pub jobs: Jobs,
+    pub dialogs: Dialogs,
     pub mode: Mode,
     pub session: Option<Session>,
     sessions: u64,
@@ -52,9 +64,14 @@ pub struct App {
     pub brush: Brush,
     pub show_depth: bool,
     pub show_source_map: bool,
+    pub show_shortcuts: bool,
     pub status: Option<Status>,
     pub hover: Option<egui::Pos2>,
+    /// Outputs of an opened project, rendered once its sources are loaded.
+    pending_project: Vec<PendingOutput>,
     title: Option<String>,
+    #[cfg(target_os = "macos")]
+    native_menu: Option<crate::menubar::NativeMenu>,
 }
 
 fn window_title(s: &Session) -> Option<String> {
@@ -69,6 +86,7 @@ impl App {
         let mut app = Self {
             prefs,
             jobs: Jobs::new(cc.egui_ctx.clone()),
+            dialogs: Dialogs::default(),
             mode: Mode::Stack,
             session: None,
             sessions: 0,
@@ -80,9 +98,13 @@ impl App {
             brush: Brush::default(),
             show_depth: false,
             show_source_map: false,
+            show_shortcuts: false,
             status: None,
             hover: None,
+            pending_project: Vec::new(),
             title: None,
+            #[cfg(target_os = "macos")]
+            native_menu: None,
         };
         if !open.is_empty() {
             app.open(open);
@@ -95,6 +117,11 @@ impl App {
     }
 
     pub fn open(&mut self, paths: Vec<PathBuf>) {
+        if let [p] = paths.as_slice()
+            && p.extension().is_some_and(|e| e.eq_ignore_ascii_case(crate::project::EXTENSION))
+        {
+            return self.open_project(p.clone());
+        }
         let files = match stackrr_io::collect_inputs(&paths) {
             Ok(f) => f,
             Err(e) => return self.notify(format!("{e:#}"), true),
@@ -110,8 +137,8 @@ impl App {
             self.prefs.last_dir = Some(dir.to_path_buf());
         }
         self.sessions += 1;
-        let session = Session::new(self.sessions, files);
-        self.jobs.load(session.id, session.files(), self.prefs.preview_side, session.cancel.clone());
+        let session = Session::new(self.sessions, files, self.prefs.sort);
+        self.jobs.load(session.id, session.files_by_key(), self.prefs.preview_side, session.cancel.clone());
         self.title = window_title(&session);
         self.session = Some(session);
         self.live.result = None;
@@ -122,44 +149,168 @@ impl App {
     }
 
     pub fn open_dialog(&mut self, folder: bool) {
-        let mut d = rfd::FileDialog::new();
-        if let Some(dir) = &self.prefs.last_dir {
-            d = d.set_directory(dir);
-        }
-        let picked = if folder {
-            d.pick_folder().map(|p| vec![p])
-        } else {
-            let mut exts: Vec<&str> = stackrr_io::load::IMAGE_EXTENSIONS.to_vec();
-            exts.extend_from_slice(stackrr_io::load::RAW_EXTENSIONS);
-            d.add_filter("Images and raws", &exts).pick_files()
-        };
-        if let Some(p) = picked.filter(|p| !p.is_empty()) {
-            self.open(p);
+        self.dialogs.request(Request::open(if folder { Purpose::OpenFolder } else { Purpose::OpenImages }));
+    }
+
+    fn dialog_done(&mut self, purpose: Purpose, paths: Vec<PathBuf>) {
+        match purpose {
+            Purpose::OpenFolder | Purpose::OpenImages => self.open(paths),
+            Purpose::OpenProject => self.open_project(paths[0].clone()),
+            Purpose::SaveProject => self.save_project(paths[0].clone()),
+            Purpose::SaveOutput(id) => crate::panels::save_output(self, id, paths[0].clone()),
+            Purpose::SaveDepth(id) => crate::panels::save_depth(self, id, paths[0].clone()),
+            Purpose::SaveTransforms(id) => crate::panels::save_transforms(self, id, paths[0].clone()),
+            Purpose::SaveLayers(id) => crate::panels::save_frames(self, id, Some(paths[0].clone()), None),
+            Purpose::SaveAnimation(id) => crate::panels::save_frames(self, id, None, Some(paths[0].clone())),
         }
     }
 
     pub fn render(&mut self) {
         let Some(s) = &self.session else { return };
-        let frames = s.enabled();
-        if frames.len() < 2 {
+        if s.enabled().len() < 2 {
             return self.notify("Select at least two sources", true);
         }
-        let settings = self.prefs.stack.clone();
-        let files: Vec<PathBuf> = frames.iter().map(|&i| s.sources[i].path.clone()).collect();
+        let keys = s.enabled_keys();
+        self.render_frames(self.prefs.stack.clone(), keys, None);
+    }
+
+    /// Queue a render of the sources `keys`, with known transforms if given.
+    fn render_frames(&mut self, settings: StackSettings, keys: Vec<usize>, transforms: Option<Vec<Transform>>) -> Option<usize> {
+        let s = self.session.as_ref()?;
+        let files: Vec<PathBuf> = keys.iter().filter_map(|&k| s.position(k)).map(|i| s.sources[i].path.clone()).collect();
+        if files.len() != keys.len() || files.len() < 2 {
+            return None;
+        }
         let id = self.next_output;
         self.next_output += 1;
         let cancel = Cancel::default();
+        let live = (settings.clone(), keys.clone(), self.prefs.preview_side);
+        let assembly = self
+            .live
+            .result
+            .as_ref()
+            .filter(|l| l.generation == self.live.generation && self.live.due.is_none() && self.live.requested.as_ref() == Some(&live))
+            .and_then(|l| Assembly::new(Arc::new(l.result.levels[0].clone()), l.result.depth.as_ref()?, keys.len(), l.layer.scale, l.layer.offset));
+        let mut params = settings.params();
+        params.transforms = transforms;
         self.jobs.render(RenderJob {
             id,
             files: files.clone(),
             raw: s.raw,
-            params: settings.params(),
+            look: s.look,
+            params,
             hot_pixels: settings.hot_pixels().filter(|_| s.raw),
             icc: s.icc.clone(),
             cancel: cancel.clone(),
         });
-        self.outputs.push(Output { id, session: s.id, settings, files, frames, state: OutputState::Queued, saved: false, cancel });
+        let (session, state) = (s.id, OutputState::Queued);
+        self.outputs.push(Output { id, session, settings, files, frames: keys, state, saved: false, cancel, assembly, restore: None });
         self.shown = Shown::Output(id);
+        Some(id)
+    }
+
+    pub fn save_project(&mut self, path: PathBuf) {
+        let Some(s) = &self.session else { return };
+        let outputs = self
+            .outputs
+            .iter()
+            .filter(|o| o.session == s.id)
+            .filter_map(|o| {
+                let d = o.done()?;
+                let frames = o.frames.iter().filter_map(|&k| s.position(k)).collect();
+                Some(ProjectOutput { settings: o.settings.clone(), frames, transforms: d.result.transforms.clone(), strokes: d.edits.records() })
+            })
+            .collect();
+        let project = Project {
+            version: 1,
+            sources: s.sources.iter().map(|x| ProjectSource { path: x.path.clone(), enabled: x.enabled }).collect(),
+            order: s.order,
+            reversed: s.reversed,
+            selected: s.selected,
+            settings: self.prefs.stack.clone(),
+            outputs,
+        };
+        match project.save(&path) {
+            Ok(()) => self.notify(format!("Saved {}", path.display()), false),
+            Err(e) => self.notify(format!("Saving the project failed: {e:#}"), true),
+        }
+    }
+
+    pub fn open_project(&mut self, path: PathBuf) {
+        let project = match Project::load(&path) {
+            Ok(p) => p,
+            Err(e) => return self.notify(format!("{e:#}"), true),
+        };
+        let before = self.sessions;
+        self.open(project.sources.iter().map(|x| x.path.clone()).collect());
+        if self.sessions == before {
+            return;
+        }
+        let Some(s) = &mut self.session else { return };
+        let canonical = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let position: HashMap<PathBuf, usize> = project.sources.iter().enumerate().map(|(i, x)| (canonical(&x.path), i)).collect();
+        let mut ranked: Vec<(usize, Source)> =
+            s.sources.drain(..).map(|src| (position.get(&canonical(&src.path)).copied().unwrap_or(usize::MAX), src)).collect();
+        ranked.sort_by_key(|(i, _)| *i);
+        s.sources = ranked.into_iter().map(|(_, src)| src).collect();
+        for (src, saved) in s.sources.iter_mut().zip(&project.sources) {
+            src.enabled = saved.enabled;
+        }
+        s.order = project.order;
+        s.reversed = project.reversed;
+        s.selected = project.selected.min(s.sources.len().saturating_sub(1));
+        let keys: Vec<usize> = s.sources.iter().map(|x| x.key).collect();
+        self.prefs.stack = project.settings;
+        self.pending_project = project
+            .outputs
+            .into_iter()
+            .map(|o| PendingOutput {
+                keys: o.frames.iter().filter_map(|&i| keys.get(i).copied()).collect(),
+                transforms: Some(o.transforms).filter(|t| !t.is_empty()),
+                settings: o.settings,
+                strokes: o.strokes,
+            })
+            .collect();
+    }
+
+    /// Render the outputs of an opened project once its sources are loaded.
+    fn resume_project(&mut self) {
+        if self.pending_project.is_empty() || self.session.as_ref().is_none_or(|s| s.is_loading()) {
+            return;
+        }
+        for p in std::mem::take(&mut self.pending_project) {
+            if let Some(id) = self.render_frames(p.settings, p.keys, p.transforms)
+                && let Some(o) = self.outputs.iter_mut().find(|o| o.id == id)
+            {
+                o.restore = Some(p.strokes).filter(|s| !s.is_empty());
+            }
+        }
+    }
+
+    /// Paint the strokes of a project output once the sources they copy from are aligned.
+    fn restore_strokes(&mut self, id: usize) {
+        let display = self.session.as_ref().map(|s| s.display.clone()).unwrap_or_default();
+        let Some(o) = self.outputs.iter_mut().find(|o| o.id == id) else { return };
+        let Some(records) = o.restore.clone() else { return };
+        let (method, fixes, n, files) = (o.settings.method, o.settings.fixes, o.frames.len(), o.files.clone());
+        let Some(d) = o.done_mut() else { return };
+        let needed: BTreeSet<usize> = records.iter().filter(|r| r.tool == Tool::CopySource).filter_map(|r| r.frame).collect();
+        let missing: Vec<usize> = needed.into_iter().filter(|k| !d.edits.sources.contains_key(k)).collect();
+        if missing.is_empty() {
+            let raw = d.raw.clone();
+            d.edits.replay(&records, |k| frame_code(method, &fixes, k, n), |img| raw.as_ref().map(|r| r.rgb(img)));
+            d.refresh_all(&display);
+            o.restore = None;
+            return;
+        }
+        for k in missing {
+            if !d.edits.requested.insert(k) {
+                continue;
+            }
+            let (Some(path), Some(t)) = (files.get(k).cloned(), d.result.transforms.get(k).copied()) else { continue };
+            let raw = d.raw.clone().map(|r| (r, d.result.raw.as_ref().and_then(|x| x.hot_pixels)));
+            self.jobs.align_source(id, k, path, t, d.result.crop, display.clone(), raw);
+        }
     }
 
     pub fn shown_output(&self) -> Option<&Output> {
@@ -171,15 +322,20 @@ impl App {
 
     fn handle(&mut self, ctx: &egui::Context, msg: Msg) {
         match msg {
-            Msg::Loaded { session, index, result } => {
+            Msg::Loaded { session, key, result } => {
                 if let Some(s) = self.session.as_mut().filter(|s| s.id == session) {
-                    if let Err(e) = &result {
-                        self.status = Some(Status { text: format!("{}: {e}", s.sources[index].name), error: true, at: Instant::now() });
+                    if let (Err(e), Some(i)) = (&result, s.position(key)) {
+                        self.status = Some(Status { text: format!("{}: {e}", s.sources[i].name), error: true, at: Instant::now() });
                     }
-                    s.install(ctx, index, result);
+                    s.install(ctx, key, result);
                     if !s.is_loading() {
                         self.view.fit = true;
                     }
+                }
+            }
+            Msg::Look { session, look } => {
+                if let Some(s) = self.session.as_mut().filter(|s| s.id == session) {
+                    s.look = look;
                 }
             }
             Msg::Preview { generation, result } => {
@@ -199,10 +355,14 @@ impl App {
                     && o.is_active()
                 {
                     o.state = OutputState::Running { stage, fraction };
+                    if let Some(a) = &mut o.assembly {
+                        a.set_progress(fraction);
+                    }
                 }
             }
             Msg::Rendered { id, result, elapsed } => {
                 let Some(o) = self.outputs.iter_mut().find(|o| o.id == id) else { return };
+                o.assembly = None;
                 o.state = match result {
                     Ok(r) => {
                         let r = *r;
@@ -213,12 +373,19 @@ impl App {
                             Layer::new(format!("depth:{id}"), l, scale, offset)
                         });
                         let thumb = ctx.load_texture(format!("othumb:{id}"), r.thumb.clone(), TextureOptions::LINEAR);
-                        let edits = Edits::new(r.image.clone(), r.depth.clone().filter(|d| (d.w, d.h) == (r.image.w, r.image.h)));
-                        OutputState::Done(Box::new(Done { result: r, layer, depth_layer, thumb, elapsed, edits, stroke_last: None }))
+                        let (edits, raw) = match &r.raw {
+                            Some(raw) => {
+                                let edit = RawEdit::new(&raw.stacked, raw.codec.clone(), raw.look, raw.first.orientation());
+                                (Edits::new(raw.planes.clone(), raw.plane_depth.clone()), Some(Arc::new(edit)))
+                            }
+                            None => (Edits::new(r.image.clone(), r.depth.clone().filter(|d| (d.w, d.h) == (r.image.w, r.image.h))), None),
+                        };
+                        OutputState::Done(Box::new(Done { result: r, layer, depth_layer, thumb, elapsed, edits, raw, stroke_last: None }))
                     }
                     Err(_) if o.cancel.is_cancelled() => OutputState::Cancelled,
                     Err(e) => OutputState::Failed(e),
                 };
+                self.restore_strokes(id);
             }
             Msg::Aligned { output, frame, result } => {
                 let Some(o) = self.outputs.iter_mut().find(|o| o.id == output) else { return };
@@ -228,16 +395,20 @@ impl App {
                         let offset = d.layer.offset;
                         d.edits.source_layers.insert(frame, Layer::new(format!("aligned:{output}:{frame}"), a.levels, 1.0, offset));
                         d.edits.sources.insert(frame, std::sync::Arc::new(a.image));
+                        self.restore_strokes(output);
                     }
                     Err(e) => self.notify(format!("Aligning the source failed: {e}"), true),
                 }
             }
-            Msg::Full { session, index, result } => {
+            Msg::Full { session, key, result } => {
                 if let Some(s) = self.session.as_mut().filter(|s| s.id == session) {
                     match result {
-                        Ok(levels) if index == s.selected => s.install_full(index, levels),
-                        Ok(_) => s.forget_full(index),
-                        Err(e) => self.status = Some(Status { text: format!("{}: {e}", s.sources[index].name), error: true, at: Instant::now() }),
+                        Ok(levels) if s.selected_key() == Some(key) => s.install_full(key, levels),
+                        Ok(_) => s.forget_full(key),
+                        Err(e) => {
+                            let name = s.position(key).map(|i| s.sources[i].name.clone()).unwrap_or_default();
+                            self.status = Some(Status { text: format!("{name}: {e}"), error: true, at: Instant::now() });
+                        }
                     }
                 }
             }
@@ -264,7 +435,7 @@ impl App {
             Layer::new(format!("livedepth:{}", self.live.generation), l, ds, offset)
         });
         let thumb = ctx.load_texture("live-thumb", crate::display::level_at_most(&r.levels, 320).clone(), TextureOptions::LINEAR);
-        self.live.result = Some(LiveResult { result: r, layer, depth_layer, thumb });
+        self.live.result = Some(LiveResult { generation: self.live.generation, result: r, layer, depth_layer, thumb });
     }
 
     fn schedule_live(&mut self, ctx: &egui::Context) {
@@ -272,7 +443,7 @@ impl App {
         if !self.prefs.live || s.is_loading() {
             return;
         }
-        let key = (self.prefs.stack.clone(), s.enabled(), self.prefs.preview_side);
+        let key = (self.prefs.stack.clone(), s.enabled_keys(), self.prefs.preview_side);
         if self.live.requested.as_ref() != Some(&key) {
             if self.live.requested.is_some() && self.mode == Mode::Stack {
                 self.shown = Shown::Live;
@@ -299,7 +470,8 @@ impl App {
         let cancel = Cancel::default();
         let mut params = self.prefs.stack.params();
         params.depth_map = true;
-        self.jobs.preview(self.live.generation, frames, params, s.display.clone(), cancel.clone());
+        let files = s.enabled().into_iter().map(|i| s.sources[i].path.clone()).collect();
+        self.jobs.preview(self.live.generation, frames, files, params, s.display.clone(), cancel.clone());
         self.live.running = Some((self.live.generation, cancel));
     }
 
@@ -307,22 +479,162 @@ impl App {
         self.live.running.is_some() || self.live.due.is_some()
     }
 
+    /// Use the native menu bar instead of the menu row in the top bar.
+    #[cfg(target_os = "macos")]
+    pub fn install_menu(&mut self, ctx: &egui::Context) {
+        self.native_menu = Some(crate::menubar::NativeMenu::install(ctx));
+    }
+
+    fn has_menu_row(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        return self.native_menu.is_none();
+        #[cfg(not(target_os = "macos"))]
+        return true;
+    }
+
+    pub fn can_render(&self) -> bool {
+        self.session.as_ref().is_some_and(|s| s.enabled().len() >= 2 && !s.is_loading())
+    }
+
+    /// Whether a command is enabled, and whether it shows a check mark.
+    pub fn command_state(&self, c: Command) -> (bool, bool) {
+        let session = self.session.as_ref();
+        let sources = session.is_some_and(|s| !s.sources.is_empty());
+        let order = session.map(|s| s.order).unwrap_or(self.prefs.sort);
+        let done = self.shown_output().and_then(Output::done);
+        let shown = self.session.is_some() || !self.outputs.is_empty();
+        match c {
+            Command::OpenFolder | Command::OpenImages | Command::OpenProject => (!self.dialogs.is_open(), false),
+            Command::SaveProject => (self.session.is_some() && !self.dialogs.is_open(), false),
+            Command::Render => (self.can_render(), false),
+            Command::Save | Command::SaveDepth => (done.is_some(), false),
+            Command::SaveTransforms => (done.is_some_and(|d| !d.result.transforms.is_empty()), false),
+            Command::Undo => (done.is_some_and(|d| d.edits.can_undo()), false),
+            Command::Redo => (done.is_some_and(|d| d.edits.can_redo()), false),
+            Command::CheckAll | Command::CheckEverySecond | Command::CheckEveryThird | Command::UncheckAll => (sources, false),
+            Command::PreviousSource | Command::NextSource => (sources, false),
+            Command::SortByName => (true, order == SortOrder::Name),
+            Command::SortByCaptureTime => (true, order == SortOrder::CaptureTime),
+            Command::ReverseOrder => (sources, session.is_some_and(|s| s.reversed)),
+            Command::Stack => (true, self.mode == Mode::Stack),
+            Command::Retouch => (true, self.mode == Mode::Retouch),
+            Command::Export => (true, self.mode == Mode::Export),
+            Command::SideBySide => (true, self.prefs.layout == Layout::SideBySide),
+            Command::Stacked => (true, self.prefs.layout == Layout::Stacked),
+            Command::ResultOnly => (true, self.prefs.layout == Layout::Single),
+            Command::DepthMap => (true, self.show_depth),
+            Command::SourceMap => (true, self.show_source_map),
+            Command::LivePreview => (true, self.prefs.live),
+            Command::ZoomIn | Command::ZoomOut | Command::Fit | Command::ActualPixels => (shown, false),
+            Command::Shortcuts => (true, self.show_shortcuts),
+        }
+    }
+
+    pub fn run(&mut self, ctx: &egui::Context, c: Command) {
+        if !self.command_state(c).0 {
+            return;
+        }
+        let shown = self.shown;
+        match c {
+            Command::OpenFolder => self.open_dialog(true),
+            Command::OpenImages => self.open_dialog(false),
+            Command::OpenProject => self.dialogs.request(Request::open(Purpose::OpenProject)),
+            Command::SaveProject => {
+                let folder =
+                    self.session.as_ref().and_then(|s| s.sources.first()?.path.parent()?.file_name().map(|n| n.to_string_lossy().into_owned()));
+                let file = format!("{}.{}", folder.unwrap_or_else(|| "stack".into()), crate::project::EXTENSION);
+                self.dialogs.request(Request::save(Purpose::SaveProject, file, ("stackrr project", &[crate::project::EXTENSION])));
+            }
+            Command::Render => self.render(),
+            Command::Save | Command::SaveDepth | Command::SaveTransforms => {
+                let Shown::Output(id) = shown else { return };
+                match c {
+                    Command::Save => crate::panels::save_dialog(self, id),
+                    Command::SaveDepth => crate::panels::save_depth_dialog(self, id),
+                    _ => crate::panels::save_transforms_dialog(self, id),
+                }
+            }
+            Command::Undo | Command::Redo => self.undo(c == Command::Redo),
+            Command::CheckAll | Command::CheckEverySecond | Command::CheckEveryThird | Command::UncheckAll => {
+                if let Some(s) = &mut self.session {
+                    match c {
+                        Command::CheckAll => s.check_every(1),
+                        Command::CheckEverySecond => s.check_every(2),
+                        Command::CheckEveryThird => s.check_every(3),
+                        _ => s.uncheck_all(),
+                    }
+                }
+            }
+            Command::SortByName | Command::SortByCaptureTime => {
+                let order = if c == Command::SortByName { SortOrder::Name } else { SortOrder::CaptureTime };
+                self.prefs.sort = order;
+                if let Some(s) = &mut self.session {
+                    s.order = order;
+                    s.apply_order();
+                }
+            }
+            Command::ReverseOrder => {
+                if let Some(s) = &mut self.session {
+                    s.reversed = !s.reversed;
+                    s.apply_order();
+                }
+            }
+            Command::PreviousSource | Command::NextSource => {
+                if let Some(s) = &mut self.session {
+                    s.step(if c == Command::NextSource { 1 } else { -1 });
+                }
+            }
+            Command::Stack => self.mode = Mode::Stack,
+            Command::Retouch => self.mode = Mode::Retouch,
+            Command::Export => self.mode = Mode::Export,
+            Command::SideBySide | Command::Stacked | Command::ResultOnly => {
+                self.prefs.layout = match c {
+                    Command::SideBySide => Layout::SideBySide,
+                    Command::Stacked => Layout::Stacked,
+                    _ => Layout::Single,
+                };
+                self.view.fit = true;
+            }
+            Command::DepthMap => self.show_depth = !self.show_depth,
+            Command::SourceMap => self.show_source_map = !self.show_source_map,
+            Command::LivePreview => self.prefs.live = !self.prefs.live,
+            Command::ZoomIn => {
+                self.view.zoom = (self.view.zoom * 1.25).min(32.0);
+                self.view.fit = false;
+            }
+            Command::ZoomOut => {
+                self.view.zoom = (self.view.zoom / 1.25).max(0.01);
+                self.view.fit = false;
+            }
+            Command::Fit => self.view.fit = true,
+            Command::ActualPixels => {
+                self.view.fit = false;
+                self.view.zoom = 1.0 / ctx.pixels_per_point();
+            }
+            Command::Shortcuts => self.show_shortcuts = !self.show_shortcuts,
+        }
+    }
+
+    fn undo(&mut self, redo: bool) {
+        let display = self.session.as_ref().map(|s| s.display.clone()).unwrap_or_default();
+        let Shown::Output(id) = self.shown else { return };
+        let Some(d) = self.outputs.iter_mut().find(|o| o.id == id).and_then(Output::done_mut) else { return };
+        if let Some(r) = if redo { d.edits.redo() } else { d.edits.undo() } {
+            d.refresh(&display, r);
+        }
+    }
+
     fn shortcuts(&mut self, ui: &mut Ui) {
-        let cmd = |k| KeyboardShortcut::new(Modifiers::COMMAND, k);
-        let shift_cmd = |k| KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, k);
-        if ui.input_mut(|i| i.consume_shortcut(&cmd(Key::O))) {
-            self.open_dialog(true);
-        }
-        if ui.input_mut(|i| i.consume_shortcut(&shift_cmd(Key::O))) {
-            self.open_dialog(false);
-        }
-        if ui.input_mut(|i| i.consume_shortcut(&cmd(Key::R)) || i.consume_shortcut(&cmd(Key::Enter))) {
-            self.render();
-        }
-        if ui.input_mut(|i| i.consume_shortcut(&cmd(Key::S)))
-            && let Shown::Output(id) = self.shown
-        {
-            crate::panels::save_dialog(self, id);
+        let ctx = ui.ctx().clone();
+        for (_, entries) in MENUS {
+            for e in entries.iter() {
+                if let Entry::Item(c) = e
+                    && let Some(sc) = c.shortcut()
+                    && ui.input_mut(|i| i.consume_shortcut(&sc))
+                {
+                    self.run(&ctx, *c);
+                }
+            }
         }
         if ui.memory(|m| m.focused().is_some()) {
             return;
@@ -334,37 +646,74 @@ impl App {
                 i.key_pressed(Key::D),
             )
         });
-        if let Some(s) = &mut self.session {
-            if prev {
-                s.step(-1);
-            }
-            if next {
-                s.step(1);
+        for (pressed, c) in [(prev, Command::PreviousSource), (next, Command::NextSource), (depth, Command::DepthMap)] {
+            if pressed {
+                self.run(&ctx, c);
             }
         }
-        if depth {
-            self.show_depth = !self.show_depth;
+    }
+
+    fn menu_row(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        let mut chosen = None;
+        egui::containers::menu::menu_style(ui.style_mut());
+        ui.spacing_mut().button_padding = vec2(8.0, 4.0);
+        for (title, entries) in MENUS {
+            ui.menu_button(*title, |ui| {
+                ui.set_min_width(220.0);
+                for e in entries.iter() {
+                    let Entry::Item(c) = e else {
+                        ui.separator();
+                        continue;
+                    };
+                    let (enabled, checked) = self.command_state(*c);
+                    let font = egui::TextStyle::Button.resolve(ui.style());
+                    let mut label = egui::text::LayoutJob::default();
+                    let mark = if checked { theme::TEXT } else { egui::Color32::TRANSPARENT };
+                    label.append(&icons::glyph(Icon::Check), 0.0, egui::TextFormat::simple(font.clone(), mark));
+                    label.append(c.label(), 8.0, egui::TextFormat::simple(font, theme::TEXT));
+                    let shortcut = c.shortcut().map(|sc| ctx.format_shortcut(&sc)).or(c.hint().map(String::from)).unwrap_or_default();
+                    if ui.add_enabled(enabled, egui::Button::new(label).shortcut_text(shortcut)).clicked() {
+                        chosen = Some(*c);
+                    }
+                }
+            });
+        }
+        if let Some(c) = chosen {
+            self.run(&ctx, c);
+        }
+    }
+
+    /// Tooltip text with the shortcut of `c`.
+    fn tip(ctx: &egui::Context, text: &str, c: Command) -> String {
+        match c.shortcut() {
+            Some(sc) => format!("{text} ({})", ctx.format_shortcut(&sc)),
+            None => text.to_string(),
         }
     }
 
     fn top_bar(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
         ui.horizontal_centered(|ui| {
             ui.add_space(4.0);
-            ui.label(RichText::new("stackrr").strong().size(15.0).color(theme::TEXT));
-            ui.add_space(10.0);
-            if icons::button(ui, Icon::FolderOpen, "Open a folder (⌘O)").clicked() {
-                self.open_dialog(true);
+            if self.has_menu_row() {
+                ui.scope(|ui| self.menu_row(ui));
+            } else {
+                ui.label(RichText::new("stackrr").strong().size(15.0).color(theme::TEXT));
             }
-            if icons::button(ui, Icon::ImagePlus, "Open images (⇧⌘O)").clicked() {
-                self.open_dialog(false);
+            ui.add_space(10.0);
+            if icons::button(ui, Icon::FolderOpen, &Self::tip(&ctx, "Open a folder", Command::OpenFolder)).clicked() {
+                self.run(&ctx, Command::OpenFolder);
+            }
+            if icons::button(ui, Icon::ImagePlus, &Self::tip(&ctx, "Open images", Command::OpenImages)).clicked() {
+                self.run(&ctx, Command::OpenImages);
             }
             ui.add_space(6.0);
-            let can_render = self.session.as_ref().is_some_and(|s| s.enabled().len() >= 2 && !s.is_loading());
-            let render = egui::Button::new(RichText::new(icons::with_label(Icon::Play, "Render")).color(Color32::WHITE))
-                .fill(theme::ACCENT)
+            let render = egui::Button::new(RichText::new(icons::with_label(Icon::Play, "Render")).color(theme::on_accent()))
+                .fill(theme::accent())
                 .min_size(vec2(84.0, 28.0));
-            if ui.add_enabled(can_render, render).on_hover_text("Stack at full resolution (⌘R)").clicked() {
-                self.render();
+            if ui.add_enabled(self.can_render(), render).on_hover_text(Self::tip(&ctx, "Stack at full resolution", Command::Render)).clicked() {
+                self.run(&ctx, Command::Render);
             }
 
             let width = 300.0;
@@ -374,22 +723,21 @@ impl App {
             }
             Frame::new().fill(theme::CANVAS).corner_radius(8.0).inner_margin(Margin::same(3)).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
-                for (mode, icon, label) in
-                    [(Mode::Stack, Icon::Layers, "Stack"), (Mode::Retouch, Icon::Brush, "Retouch"), (Mode::Export, Icon::Download, "Export")]
-                {
-                    let selected = self.mode == mode;
-                    let text = RichText::new(icons::with_label(icon, label)).color(if selected { theme::TEXT } else { theme::TEXT_DIM });
+                for (c, icon) in [(Command::Stack, Icon::Layers), (Command::Retouch, Icon::Brush), (Command::Export, Icon::Download)] {
+                    let selected = self.command_state(c).1;
+                    let text = RichText::new(icons::with_label(icon, c.label())).color(if selected { theme::TEXT } else { theme::TEXT_DIM });
                     let b = egui::Button::selectable(selected, text).min_size(vec2(94.0, 26.0)).corner_radius(6.0);
-                    if ui.add(b).clicked() {
-                        self.mode = mode;
+                    if ui.add(b).on_hover_text(Self::tip(&ctx, c.label(), c)).clicked() {
+                        self.run(&ctx, c);
                     }
                 }
             });
 
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(4.0);
-                let help = icons::button(ui, Icon::Keyboard, "Keyboard shortcuts");
-                egui::Popup::menu(&help).show(shortcut_help);
+                if icons::toggle(ui, self.show_shortcuts, Icon::Keyboard, "Keyboard shortcuts").clicked() {
+                    self.run(&ctx, Command::Shortcuts);
+                }
                 let prefs = icons::button(ui, Icon::Settings, "Preferences");
                 egui::Popup::menu(&prefs).show(|ui| {
                     ui.set_min_width(220.0);
@@ -399,19 +747,14 @@ impl App {
                     ui.label(RichText::new(format!("stackrr {}", env!("CARGO_PKG_VERSION"))).size(12.0).color(theme::TEXT_DIM));
                 });
                 ui.add_space(6.0);
-                for (layout, icon, tip) in [
-                    (Layout::Stacked, Icon::Rows2, "Source above result"),
-                    (Layout::SideBySide, Icon::Columns2, "Source beside result"),
-                    (Layout::Single, Icon::Square, "Result only"),
-                ] {
-                    if icons::toggle(ui, self.prefs.layout == layout, icon, tip).clicked() {
-                        self.prefs.layout = layout;
-                        self.view.fit = true;
+                for (c, icon) in [(Command::Stacked, Icon::Rows2), (Command::SideBySide, Icon::Columns2), (Command::ResultOnly, Icon::Square)] {
+                    if icons::toggle(ui, self.command_state(c).1, icon, c.label()).clicked() {
+                        self.run(&ctx, c);
                     }
                 }
                 ui.add_space(6.0);
                 if icons::toggle(ui, self.show_depth, Icon::Mountain, "Show the depth map (D)").clicked() {
-                    self.show_depth = !self.show_depth;
+                    self.run(&ctx, Command::DepthMap);
                 }
             });
         });
@@ -430,24 +773,26 @@ impl App {
                 ui.label(RichText::new(&st.text).size(12.0).color(color));
                 ui.ctx().request_repaint_after(Duration::from_secs(1));
             }
+            if self.session.is_none() && self.outputs.is_empty() {
+                return;
+            }
+            let ctx = ui.ctx().clone();
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(4.0);
-                if icons::small_button(ui, Icon::Scan, "Actual pixels (double-click)").clicked() {
-                    self.view.fit = false;
-                    self.view.zoom = 1.0 / ui.pixels_per_point();
+                let one = egui::Button::new(RichText::new("1:1").size(12.0)).frame_when_inactive(false).min_size(vec2(28.0, 22.0));
+                if ui.add(one).on_hover_text(Self::tip(&ctx, "Actual pixels, or double-click", Command::ActualPixels)).clicked() {
+                    self.run(&ctx, Command::ActualPixels);
                 }
-                if icons::small_button(ui, Icon::Maximize, "Fit to window").clicked() {
-                    self.view.fit = true;
+                if icons::small_button(ui, Icon::Maximize, &Self::tip(&ctx, "Fit to window", Command::Fit)).clicked() {
+                    self.run(&ctx, Command::Fit);
                 }
-                if icons::small_button(ui, Icon::ZoomIn, "Zoom in").clicked() {
-                    self.view.zoom = (self.view.zoom * 1.25).min(32.0);
-                    self.view.fit = false;
+                if icons::small_button(ui, Icon::ZoomIn, &Self::tip(&ctx, "Zoom in", Command::ZoomIn)).clicked() {
+                    self.run(&ctx, Command::ZoomIn);
                 }
                 let pct = self.view.zoom * ui.pixels_per_point() * 100.0;
                 ui.label(RichText::new(format!("{pct:.0} %")).size(12.0).monospace().color(theme::TEXT));
-                if icons::small_button(ui, Icon::ZoomOut, "Zoom out").clicked() {
-                    self.view.zoom = (self.view.zoom / 1.25).max(0.01);
-                    self.view.fit = false;
+                if icons::small_button(ui, Icon::ZoomOut, &Self::tip(&ctx, "Zoom out", Command::ZoomOut)).clicked() {
+                    self.run(&ctx, Command::ZoomOut);
                 }
             });
         });
@@ -493,7 +838,12 @@ impl App {
             thumb: self.live.result.as_ref().map(|l| &l.thumb),
             busy: self.live_busy(),
             label: self.prefs.stack.label(),
-            warnings: self.live.result.as_ref().map(|r| r.result.warnings.iter().map(outputs::warning_text).collect()).unwrap_or_default(),
+            warnings: self
+                .live
+                .result
+                .as_ref()
+                .map(|r| r.result.warnings.iter().map(|w| outputs::warning_text(w, &r.result.files)).collect())
+                .unwrap_or_default(),
         });
         match outputs::strip(ui, &self.outputs, self.shown, live) {
             Some(Action::Show(s)) => {
@@ -535,20 +885,25 @@ impl App {
 
 fn shortcut_help(ui: &mut Ui) {
     ui.set_min_width(300.0);
+    let ctx = ui.ctx().clone();
+    let key = |c: Command| c.shortcut().map(|sc| ctx.format_shortcut(&sc)).unwrap_or_default();
+    let clone_click = if ctx.os().is_mac() { "⌥-click" } else { "Alt-click" };
     let rows = [
-        ("⌘O", "Open a folder"),
-        ("⇧⌘O", "Open images"),
-        ("⌘R", "Render"),
-        ("⌘S", "Save the selected output"),
-        ("↑ ↓ | Page Up/Down", "Previous or next source"),
-        ("D", "Depth map"),
-        ("Double-click", "Fit or actual pixels"),
-        ("Wheel | pinch", "Zoom"),
-        ("Trackpad | right drag", "Pan"),
-        ("[ ]", "Brush size"),
-        ("F9", "Pick the sharpest frame under the cursor"),
-        ("⌥-click", "Clone source"),
-        ("⌘Z | ⇧⌘Z", "Undo or redo a stroke"),
+        (key(Command::OpenFolder), "Open a folder"),
+        (key(Command::OpenImages), "Open images"),
+        (key(Command::Render), "Render"),
+        (key(Command::Save), "Save the selected output"),
+        (format!("{} | {}", key(Command::Stack), key(Command::Export)), "Stack, retouch or export"),
+        ("↑ ↓ | Page Up/Down".into(), "Previous or next source"),
+        ("D".into(), "Depth map"),
+        ("Double-click".into(), "Fit or actual pixels"),
+        (format!("{} | {}", key(Command::ZoomIn), key(Command::ZoomOut)), "Zoom in or out"),
+        ("Wheel | pinch".into(), "Zoom"),
+        ("Trackpad | right drag".into(), "Pan"),
+        ("[ ]".into(), "Brush size"),
+        ("F9".into(), "Pick the sharpest frame under the cursor"),
+        (clone_click.into(), "Clone source"),
+        (format!("{} | {}", key(Command::Undo), key(Command::Redo)), "Undo or redo a stroke"),
     ];
     egui::Grid::new("shortcuts").num_columns(2).spacing(vec2(16.0, 6.0)).show(ui, |ui| {
         for (keys, what) in rows {
@@ -565,10 +920,20 @@ fn output_offset(r: &crate::jobs::Rendered) -> egui::Vec2 {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         for msg in self.jobs.poll() {
             self.handle(&ctx, msg);
+        }
+        if let Some((purpose, paths)) = self.dialogs.poll() {
+            self.dialog_done(purpose, paths);
+        }
+        self.resume_project();
+        #[cfg(target_os = "macos")]
+        if let Some(m) = &self.native_menu {
+            for c in m.poll() {
+                self.run(&ctx, c);
+            }
         }
         self.dropped_files(ui);
         if let Some(t) = self.title.take() {
@@ -579,7 +944,8 @@ impl eframe::App for App {
 
         let bar = Frame::new().fill(theme::PANEL).inner_margin(Margin::symmetric(8, 6));
         egui::Panel::top("top").frame(bar).exact_size(44.0).show(ui, |ui| self.top_bar(ui));
-        egui::Panel::bottom("status").frame(bar).exact_size(30.0).show(ui, |ui| self.status_bar(ui));
+        let status = Frame::new().fill(theme::PANEL).inner_margin(Margin::symmetric(8, 2));
+        egui::Panel::bottom("status").frame(status).exact_size(32.0).show(ui, |ui| self.status_bar(ui));
         if self.session.is_some() || !self.outputs.is_empty() {
             let strip = Frame::new().fill(theme::PANEL).inner_margin(Margin::symmetric(10, 8));
             egui::Panel::bottom("outputs").frame(strip).exact_size(118.0).show(ui, |ui| self.outputs_strip(ui));
@@ -592,6 +958,24 @@ impl eframe::App for App {
             .size_range(280.0..=480.0)
             .show(ui, |ui| crate::panels::side(self, ui));
         egui::CentralPanel::no_frame().show(ui, |ui| crate::canvas::show(self, ui));
+        egui::Window::new("Keyboard shortcuts")
+            .open(&mut self.show_shortcuts)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::RIGHT_TOP, vec2(-16.0, 56.0))
+            .show(&ctx, shortcut_help);
+        self.dialogs.show(&ctx, frame, self.prefs.last_dir.as_deref());
+        #[cfg(target_os = "macos")]
+        if self.native_menu.is_some() {
+            let states: Vec<(Command, (bool, bool))> = MENUS
+                .iter()
+                .flat_map(|(_, e)| e.iter())
+                .filter_map(|e| if let Entry::Item(c) = e { Some((*c, self.command_state(*c))) } else { None })
+                .collect();
+            if let Some(m) = &mut self.native_menu {
+                m.sync(|c| states.iter().find(|(x, _)| *x == c).map(|(_, s)| *s).unwrap_or((true, false)));
+            }
+        }
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {

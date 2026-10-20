@@ -1,5 +1,9 @@
 use crate::error::Result;
 use crate::image::{Image, Plane16};
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex};
 
 /// A decoded source frame.
 #[derive(Clone, Debug)]
@@ -58,6 +62,60 @@ pub trait FrameSource: Sync {
 
 pub struct MemSource(pub Vec<Frame>);
 
+/// Loads the frames that follow a request, in the direction of the last two requests, on
+/// background threads.
+pub struct Prefetch<S> {
+    src: Arc<S>,
+    ahead: usize,
+    state: Mutex<PrefetchState>,
+}
+
+#[derive(Default)]
+struct PrefetchState {
+    last: Option<usize>,
+    pending: HashMap<usize, Receiver<Result<Frame>>>,
+}
+
+impl<S: FrameSource + Send + 'static> Prefetch<S> {
+    pub fn new(src: S, ahead: usize) -> Self {
+        Self { src: Arc::new(src), ahead, state: Mutex::default() }
+    }
+
+    pub fn inner(&self) -> &S {
+        &self.src
+    }
+}
+
+impl<S: FrameSource + Send + 'static> FrameSource for Prefetch<S> {
+    fn len(&self) -> usize {
+        self.src.len()
+    }
+
+    fn load(&self, index: usize) -> Result<Frame> {
+        let ready = {
+            let mut st = self.state.lock().unwrap();
+            let forward = st.last.is_none_or(|l| index >= l);
+            st.last = Some(index);
+            for i in 1..=self.ahead {
+                let Some(j) = (if forward { index.checked_add(i) } else { index.checked_sub(i) }).filter(|&j| j < self.src.len()) else { break };
+                if let Entry::Vacant(e) = st.pending.entry(j) {
+                    let (tx, rx) = channel();
+                    let src = self.src.clone();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(src.load(j));
+                    });
+                    e.insert(rx);
+                }
+            }
+            st.pending.remove(&index)
+        };
+        match ready.and_then(|rx| rx.recv().ok()) {
+            Some(frame) => frame,
+            None => self.src.load(index),
+        }
+    }
+}
+
 impl FrameSource for MemSource {
     fn len(&self) -> usize {
         self.0.len()
@@ -71,6 +129,15 @@ impl FrameSource for MemSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prefetch_returns_the_requested_frames_in_both_directions() {
+        let frames = (0..6).map(|k| Frame::new(Image { w: 1, h: 1, c: 3, data: vec![k as f32; 3] }, 8)).collect();
+        let p = Prefetch::new(MemSource(frames), 2);
+        for k in (0..6).chain((0..6).rev()) {
+            assert_eq!(p.load(k).unwrap().image.data[0], k as f32);
+        }
+    }
 
     #[test]
     fn pedestal_gain_matches_linear_gain() {

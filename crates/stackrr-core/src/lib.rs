@@ -17,7 +17,7 @@ pub mod stack;
 
 pub use align::{Limits, Rect, Transform};
 pub use error::{Error, Result};
-pub use frame::{Encoding, Frame, FrameSource, MemSource};
+pub use frame::{Encoding, Frame, FrameSource, MemSource, Prefetch};
 pub use image::{Image, Image16, Orientation, Plane16};
 pub use params::{Fixes, Method, Params};
 pub use progress::{Progress, Stage};

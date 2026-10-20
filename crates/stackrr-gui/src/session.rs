@@ -1,8 +1,10 @@
 use crate::display::{self, DisplayTransform};
 use crate::jobs::{Cancel, Loaded};
+use crate::settings::SortOrder;
 use crate::viewer::Layer;
 use eframe::egui::{ColorImage, Context, TextureHandle, TextureOptions, Vec2};
 use stackrr_core::Frame;
+use std::cmp::Ordering;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -12,6 +14,8 @@ pub struct Ready {
     pub bits: u8,
     pub thumb: TextureHandle,
     pub preview: Arc<Frame>,
+    /// Sortable capture time from the EXIF data.
+    pub captured: Option<String>,
     layer: Option<Layer>,
     full: Option<Layer>,
     full_requested: bool,
@@ -24,6 +28,8 @@ pub enum SourceState {
 }
 
 pub struct Source {
+    /// Position in the list the session was opened with; stays fixed when the list is sorted.
+    pub key: usize,
     pub path: PathBuf,
     pub name: String,
     pub enabled: bool,
@@ -37,6 +43,13 @@ impl Source {
             _ => None,
         }
     }
+
+    fn ready_mut(&mut self) -> Option<&mut Ready> {
+        match &mut self.state {
+            SourceState::Ready(r) => Some(r),
+            _ => None,
+        }
+    }
 }
 
 pub struct Session {
@@ -46,26 +59,126 @@ pub struct Session {
     pub icc: Option<Vec<u8>>,
     pub display: DisplayTransform,
     pub cancel: Cancel,
+    /// Position of the selected source in `sources`.
     pub selected: usize,
     /// Selection the sources list last scrolled to.
     pub scrolled_to: Option<usize>,
+    pub order: SortOrder,
+    pub reversed: bool,
+    /// Rendering of raw sources and outputs.
+    pub look: stackrr_raw::Look,
+}
+
+/// Compares names with digit runs as numbers, so `img2` sorts before `img10`.
+pub fn natural_cmp(a: &str, b: &str) -> Ordering {
+    let (mut x, mut y) = (a.as_bytes(), b.as_bytes());
+    while let (Some(&p), Some(&q)) = (x.first(), y.first()) {
+        if p.is_ascii_digit() && q.is_ascii_digit() {
+            let digits = |s: &[u8]| s.iter().take_while(|c| c.is_ascii_digit()).count();
+            let (dx, dy) = (digits(x), digits(y));
+            let value = |s: &[u8]| {
+                let zeros = s.iter().take_while(|&&c| c == b'0').count();
+                s[zeros..].to_vec()
+            };
+            let (vx, vy) = (value(&x[..dx]), value(&y[..dy]));
+            let o = vx.len().cmp(&vy.len()).then_with(|| vx.cmp(&vy));
+            if o != Ordering::Equal {
+                return o;
+            }
+            (x, y) = (&x[dx..], &y[dy..]);
+        } else {
+            let o = p.to_ascii_lowercase().cmp(&q.to_ascii_lowercase());
+            if o != Ordering::Equal {
+                return o;
+            }
+            (x, y) = (&x[1..], &y[1..]);
+        }
+    }
+    x.len().cmp(&y.len()).then_with(|| a.cmp(b))
 }
 
 impl Session {
-    pub fn new(id: u64, files: Vec<PathBuf>) -> Self {
+    pub fn new(id: u64, mut files: Vec<PathBuf>, order: SortOrder) -> Self {
         let raw = files.first().is_some_and(|f| stackrr_io::is_raw_path(f));
+        let name = |p: &PathBuf| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        files.sort_by(|a, b| natural_cmp(&name(a), &name(b)));
         let sources = files
             .into_iter()
-            .map(|path| {
-                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                Source { path, name, enabled: true, state: SourceState::Loading }
-            })
+            .enumerate()
+            .map(|(key, path)| Source { key, name: name(&path), path, enabled: true, state: SourceState::Loading })
             .collect();
-        Self { id, raw, sources, icc: None, display: DisplayTransform::default(), cancel: Cancel::default(), selected: 0, scrolled_to: None }
+        Self {
+            id,
+            raw,
+            sources,
+            icc: None,
+            display: DisplayTransform::default(),
+            cancel: Cancel::default(),
+            selected: 0,
+            scrolled_to: None,
+            order,
+            reversed: false,
+            look: stackrr_raw::Look::default(),
+        }
     }
 
-    pub fn files(&self) -> Vec<PathBuf> {
-        self.sources.iter().map(|s| s.path.clone()).collect()
+    /// Paths in load order, indexed by source key.
+    pub fn files_by_key(&self) -> Vec<PathBuf> {
+        let mut v: Vec<&Source> = self.sources.iter().collect();
+        v.sort_by_key(|s| s.key);
+        v.into_iter().map(|s| s.path.clone()).collect()
+    }
+
+    pub fn position(&self, key: usize) -> Option<usize> {
+        self.sources.iter().position(|s| s.key == key)
+    }
+
+    pub fn selected_key(&self) -> Option<usize> {
+        self.sources.get(self.selected).map(|s| s.key)
+    }
+
+    pub fn select_key(&mut self, key: usize) {
+        if let Some(i) = self.position(key) {
+            self.selected = i;
+        }
+    }
+
+    /// Sort the list; `CaptureTime` falls back to the name for sources without a capture time.
+    pub fn apply_order(&mut self) {
+        let selected = self.selected_key();
+        let order = self.order;
+        self.sources.sort_by(|a, b| {
+            let by_name = || natural_cmp(&a.name, &b.name);
+            match order {
+                SortOrder::Name => by_name(),
+                SortOrder::CaptureTime => {
+                    let (ta, tb) = (a.ready().and_then(|r| r.captured.as_ref()), b.ready().and_then(|r| r.captured.as_ref()));
+                    match (ta, tb) {
+                        (Some(x), Some(y)) => x.cmp(y).then_with(by_name),
+                        (Some(_), None) => Ordering::Less,
+                        (None, Some(_)) => Ordering::Greater,
+                        (None, None) => by_name(),
+                    }
+                }
+            }
+        });
+        if self.reversed {
+            self.sources.reverse();
+        }
+        if let Some(k) = selected {
+            self.select_key(k);
+        }
+    }
+
+    /// Check every `n`-th source and uncheck the others.
+    pub fn check_every(&mut self, n: usize) {
+        for (i, s) in self.sources.iter_mut().enumerate() {
+            s.enabled = i % n == 0 && !matches!(s.state, SourceState::Failed(_));
+        }
+    }
+
+    pub fn uncheck_all(&mut self) {
+        self.sources.iter_mut().for_each(|s| s.enabled = false);
     }
 
     pub fn loaded(&self) -> usize {
@@ -76,8 +189,13 @@ impl Session {
         self.sources.iter().any(|s| matches!(s.state, SourceState::Loading))
     }
 
+    /// Positions of the enabled, loaded sources in list order.
     pub fn enabled(&self) -> Vec<usize> {
         self.sources.iter().enumerate().filter(|(_, s)| s.enabled && s.ready().is_some()).map(|(i, _)| i).collect()
+    }
+
+    pub fn enabled_keys(&self) -> Vec<usize> {
+        self.enabled().into_iter().map(|i| self.sources[i].key).collect()
     }
 
     pub fn full_size(&self) -> Option<(usize, usize)> {
@@ -88,20 +206,21 @@ impl Session {
         self.enabled().into_iter().filter_map(|i| self.sources[i].ready().map(|r| r.preview.clone())).collect()
     }
 
-    pub fn install(&mut self, ctx: &Context, index: usize, result: Result<Box<Loaded>, String>) {
-        let Some(src) = self.sources.get_mut(index) else { return };
+    pub fn install(&mut self, ctx: &Context, key: usize, result: Result<Box<Loaded>, String>) {
+        let Some(src) = self.sources.iter_mut().find(|s| s.key == key) else { return };
         src.state = match result {
             Ok(l) => {
-                if index == 0 {
+                if key == 0 {
                     self.icc = l.icc.clone();
                     self.display = DisplayTransform::from_icc(self.icc.as_deref());
                 }
-                let thumb = ctx.load_texture(format!("thumb:{}:{index}", self.id), l.thumb, TextureOptions::LINEAR);
+                let thumb = ctx.load_texture(format!("thumb:{}:{key}", self.id), l.thumb, TextureOptions::LINEAR);
                 SourceState::Ready(Box::new(Ready {
                     size: l.size,
                     bits: l.bits,
                     thumb,
                     preview: l.preview,
+                    captured: l.captured,
                     layer: None,
                     full: None,
                     full_requested: false,
@@ -112,18 +231,23 @@ impl Session {
                 SourceState::Failed(e)
             }
         };
+        if !self.is_loading() && self.order != SortOrder::Name {
+            self.apply_order();
+        }
     }
 
     /// Display layer of a source at preview resolution, scaled to full-resolution canvas pixels.
     pub fn layer(&mut self, index: usize) -> Option<&mut Layer> {
         let display = self.display.clone();
         let id = self.id;
-        let SourceState::Ready(r) = &mut self.sources.get_mut(index)?.state else { return None };
+        let src = self.sources.get_mut(index)?;
+        let key = src.key;
+        let r = src.ready_mut()?;
         if r.layer.is_none() {
             let img = &r.preview.image;
             let scale = r.size.0 as f32 / img.w as f32;
             let levels = display::levels(display::color_image(img, &display), 64);
-            r.layer = Some(Layer::new(format!("src:{id}:{index}"), levels, scale, Vec2::ZERO));
+            r.layer = Some(Layer::new(format!("src:{id}:{key}"), levels, scale, Vec2::ZERO));
         }
         r.layer.as_mut()
     }
@@ -131,29 +255,33 @@ impl Session {
     /// Full-resolution layer of a source if loaded; `true` in the second value if it still has to
     /// be requested.
     pub fn full_layer(&mut self, index: usize) -> (Option<&mut Layer>, bool) {
-        let Some(SourceState::Ready(r)) = self.sources.get_mut(index).map(|s| &mut s.state) else { return (None, false) };
+        let Some(r) = self.sources.get_mut(index).and_then(Source::ready_mut) else { return (None, false) };
         let request = !r.full_requested;
         r.full_requested = true;
         (r.full.as_mut(), request)
     }
 
-    pub fn forget_full(&mut self, index: usize) {
-        if let Some(SourceState::Ready(r)) = self.sources.get_mut(index).map(|s| &mut s.state) {
+    pub fn forget_full(&mut self, key: usize) {
+        if let Some(r) = self.sources.iter_mut().find(|s| s.key == key).and_then(Source::ready_mut) {
             r.full = None;
             r.full_requested = false;
         }
     }
 
     /// Keep the full-resolution layer of one source only.
-    pub fn install_full(&mut self, index: usize, levels: Vec<ColorImage>) {
-        for i in 0..self.sources.len() {
-            if i != index {
-                self.forget_full(i);
-            }
-        }
+    pub fn install_full(&mut self, key: usize, levels: Vec<ColorImage>) {
         let id = self.id;
-        if let Some(SourceState::Ready(r)) = self.sources.get_mut(index).map(|s| &mut s.state) {
-            r.full = Some(Layer::new(format!("full:{id}:{index}"), levels, 1.0, Vec2::ZERO));
+        let mut levels = Some(levels);
+        for s in &mut self.sources {
+            let k = s.key;
+            let Some(r) = s.ready_mut() else { continue };
+            match levels.take_if(|_| k == key) {
+                Some(l) => r.full = Some(Layer::new(format!("full:{id}:{key}"), l, 1.0, Vec2::ZERO)),
+                None => {
+                    r.full = None;
+                    r.full_requested = false;
+                }
+            }
         }
     }
 
@@ -162,5 +290,19 @@ impl Session {
         if n > 0 {
             self.selected = (self.selected as i32 + delta).rem_euclid(n) as usize;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn natural_order() {
+        let mut v = vec!["img10.tif", "img2.tif", "img1.tif", "a.tif"];
+        v.sort_by(|a, b| natural_cmp(a, b));
+        assert_eq!(v, ["a.tif", "img1.tif", "img2.tif", "img10.tif"]);
+        assert_eq!(natural_cmp("IMG3.tif", "img20.tif"), Ordering::Less);
+        assert_eq!(natural_cmp("PA110152.ORF", "PA110153.ORF"), Ordering::Less);
     }
 }

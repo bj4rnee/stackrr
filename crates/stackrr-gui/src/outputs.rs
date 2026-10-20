@@ -1,13 +1,15 @@
 use crate::display::DisplayTransform;
 use crate::icons::{self, Icon};
 use crate::jobs::{Cancel, Rendered};
+use crate::raw_edit::RawEdit;
 use crate::retouch::Edits;
 use crate::settings::StackSettings;
 use crate::theme;
 use crate::viewer::{FULL_UV, Layer};
 use eframe::egui::{self, Align2, Color32, FontId, Rect, Response, Sense, Stroke, StrokeKind, TextureHandle, Ui, pos2, vec2};
-use stackrr_core::{Stage, Warning};
+use stackrr_core::{Plane16, Stage, Warning};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 pub struct Done {
@@ -16,7 +18,9 @@ pub struct Done {
     pub depth_layer: Option<Layer>,
     pub thumb: TextureHandle,
     pub elapsed: Duration,
+    /// Edits of the image, or of the CFA planes of a raw output.
     pub edits: Edits,
+    pub raw: Option<Arc<RawEdit>>,
     pub stroke_last: Option<egui::Pos2>,
 }
 
@@ -34,21 +38,75 @@ pub struct Output {
     pub session: u64,
     pub settings: StackSettings,
     pub files: Vec<PathBuf>,
+    /// Keys of the sources, in stack order.
     pub frames: Vec<usize>,
     pub state: OutputState,
     pub saved: bool,
     pub cancel: Cancel,
+    /// Shown while the render runs.
+    pub assembly: Option<crate::assembly::Assembly>,
+    /// Strokes from a project, painted once the render and its sources are ready.
+    pub restore: Option<Vec<crate::retouch::StrokeRecord>>,
 }
 
 impl Done {
     /// Re-display a rectangle of the edited image and depth map.
     pub fn refresh(&mut self, display: &DisplayTransform, r: (usize, usize, usize, usize)) {
+        if let Some(raw) = &self.raw {
+            if let Some(((x, y), patch)) = raw.develop(&self.edits.current, r) {
+                self.layer.update_region(x, y, &patch);
+            }
+            if let (Some(layer), Some(depth)) = (self.depth_layer.as_mut(), self.edits.depth.as_ref())
+                && let Some(((x, y), patch)) = raw.depth(depth, r)
+            {
+                layer.update_region(x, y, &patch);
+            }
+            return;
+        }
         crate::retouch::refresh(&mut self.layer, &self.edits.current, display, r);
         if let (Some(layer), Some(depth)) = (self.depth_layer.as_mut(), self.edits.depth.as_ref())
             && (layer.size[0], layer.size[1]) == (depth.w, depth.h)
         {
             crate::retouch::refresh_depth(layer, depth, r);
         }
+    }
+
+    /// Image pixel (CFA plane pixel for raws) under a canvas position.
+    pub fn pixel_at(&self, p: egui::Pos2) -> Option<(i32, i32)> {
+        let (x, y) = match &self.raw {
+            Some(raw) => raw.to_plane(p),
+            None => {
+                let q = (p - self.layer.offset.to_pos2()) / self.layer.scale;
+                (q.x, q.y)
+            }
+        };
+        Some((x.round() as i32, y.round() as i32))
+    }
+
+    /// Canvas position of an image pixel.
+    pub fn canvas_at(&self, x: f32, y: f32) -> egui::Pos2 {
+        match &self.raw {
+            Some(raw) => raw.to_canvas(x, y),
+            None => self.layer.offset.to_pos2() + egui::vec2(x, y) * self.layer.scale,
+        }
+    }
+
+    /// Canvas pixels per image pixel.
+    pub fn image_scale(&self) -> f32 {
+        if self.raw.is_some() { 2.0 } else { self.layer.scale }
+    }
+
+    /// The depth map as shown on the canvas and its canvas pixels per depth pixel.
+    pub fn shown_depth(&self) -> Option<(Plane16, f32)> {
+        let depth = self.edits.depth.as_ref()?;
+        Some(match &self.raw {
+            Some(raw) => {
+                let d = raw.display_depth(depth);
+                let scale = self.layer.size[0] as f32 * self.layer.scale / d.w as f32;
+                (d, scale)
+            }
+            None => (depth.clone(), self.layer.scale),
+        })
     }
 
     pub fn refresh_all(&mut self, display: &DisplayTransform) {
@@ -80,12 +138,12 @@ impl Output {
         }
     }
 
-    /// Position of a source of `session` among this output's frames.
-    pub fn frame_index(&self, session: u64, source: usize) -> Option<usize> {
+    /// Position of the source with `key` of `session` among this output's frames.
+    pub fn frame_index(&self, session: u64, key: usize) -> Option<usize> {
         if self.session != session {
             return None;
         }
-        self.frames.iter().position(|&f| f == source)
+        self.frames.iter().position(|&f| f == key)
     }
 
     pub fn is_active(&self) -> bool {
@@ -111,10 +169,15 @@ pub enum Action {
     RemoveAll,
 }
 
-pub fn warning_text(w: &Warning) -> String {
+/// Text of a warning; `files` are the stacked frames.
+pub fn warning_text(w: &Warning, files: &[PathBuf]) -> String {
     match w {
         Warning::BrightnessDeviation(d) => format!("Brightness varies by {:.0} % across the stack", d * 100.0),
-        Warning::AbnormalMagnification => "Magnification is not monotonic, check the frame order".into(),
+        Warning::AbnormalMagnification(k) => {
+            let name =
+                files.get(*k).and_then(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| format!("frame {}", k + 1));
+            format!("Magnification jumps at {name}; the frames may be out of focus order")
+        }
         Warning::WrappedWeights(n) => format!("{n} Method C weights wrapped"),
     }
 }
@@ -126,7 +189,7 @@ fn card(ui: &mut Ui, selected: bool) -> (Rect, Response) {
     let fill = if response.hovered() { theme::SURFACE_HOVER } else { theme::SURFACE };
     ui.painter().rect_filled(rect, 8.0, fill);
     if selected {
-        ui.painter().rect_stroke(rect, 8.0, Stroke::new(2.0, theme::ACCENT), StrokeKind::Inside);
+        ui.painter().rect_stroke(rect, 8.0, Stroke::new(2.0, theme::accent()), StrokeKind::Inside);
     }
     (rect, response)
 }
@@ -199,7 +262,7 @@ pub fn strip(ui: &mut Ui, outputs: &[Output], shown: Shown, live: Option<LiveCar
                         if !d.result.warnings.is_empty() {
                             warning_badge(ui, rect);
                             for w in &d.result.warnings {
-                                tooltip += &format!("\n{}", warning_text(w));
+                                tooltip += &format!("\n{}", warning_text(w, &o.files));
                             }
                         }
                     }
@@ -211,7 +274,7 @@ pub fn strip(ui: &mut Ui, outputs: &[Output], shown: Shown, live: Option<LiveCar
                         let bar = Rect::from_min_max(pos2(rect.min.x + 10.0, rect.center().y - 4.0), pos2(rect.max.x - 10.0, rect.center().y + 2.0));
                         ui.painter().rect_filled(bar, 3.0, theme::CANVAS);
                         let fill = Rect::from_min_max(bar.min, pos2(bar.min.x + bar.width() * f, bar.max.y));
-                        ui.painter().rect_filled(fill, 3.0, theme::ACCENT);
+                        ui.painter().rect_filled(fill, 3.0, theme::accent());
                         let text = if matches!(o.state, OutputState::Queued) { "Queued".to_string() } else { format!("{:.0} %", f * 100.0) };
                         ui.painter().text(
                             pos2(rect.center().x, rect.center().y - 18.0),

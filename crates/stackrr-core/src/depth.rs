@@ -28,6 +28,33 @@ pub fn frame_code(method: Method, fixes: &Fixes, k: usize, n_frames: usize) -> u
     }
 }
 
+/// Transparency of exported layers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum LayerAlpha {
+    Opaque,
+    /// Where the frame contributes: `max(0, 1 - |t|)` with `t` the depth distance in frames.
+    Regions,
+    /// `clamp(1 + t, 0, 1)`: the first frame is opaque and the layers stacked in frame order
+    /// give the Method B legacy result.
+    Pyramid,
+}
+
+/// Alpha `0..=65535` of layer `k` from a depth map, `None` for opaque layers.
+pub fn layer_alpha(depth: &Plane16, method: Method, fixes: &Fixes, k: usize, n_frames: usize, mode: LayerAlpha) -> Option<Plane16> {
+    let code = frame_code(method, fixes, k, n_frames) as f32;
+    let step = match method {
+        Method::B | Method::BLegacy if !fixes.depth_full_range => depth_step(n_frames) as f32,
+        _ => 65535.0 / (n_frames.max(2) - 1) as f32,
+    };
+    let curve: fn(f32) -> f32 = match mode {
+        LayerAlpha::Opaque => return None,
+        LayerAlpha::Regions => |t| (1.0 - t.abs()).max(0.0),
+        LayerAlpha::Pyramid => |t| (1.0 + t).clamp(0.0, 1.0),
+    };
+    let data = depth.data.par_iter().map(|&d| (curve((d as f32 - code) / step) * 65535.0 + 0.5) as u16).collect();
+    Some(Plane16 { w: depth.w, h: depth.h, data })
+}
+
 /// The frame whose depth code is nearest to `code`.
 pub fn frame_at(method: Method, fixes: &Fixes, code: u16, n_frames: usize) -> usize {
     let last = n_frames.max(2) - 1;
@@ -258,6 +285,19 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn pyramid_layers_cover_their_depth_and_above() {
+        let n = 5;
+        let step = depth_step(n);
+        let d = Plane16 { w: 3, h: 1, data: vec![0, (2 * step) as u16, (2 * step + step / 2) as u16] };
+        let a = layer_alpha(&d, Method::B, &Fixes::default(), 2, n, LayerAlpha::Pyramid).unwrap();
+        assert_eq!(a.data, vec![0, 65535, 65535]);
+        let r = layer_alpha(&d, Method::B, &Fixes::default(), 2, n, LayerAlpha::Regions).unwrap();
+        assert_eq!(r.data[1], 65535);
+        assert!((r.data[2] as i32 - 32768).abs() < 50);
+        assert!(layer_alpha(&d, Method::B, &Fixes::default(), 0, n, LayerAlpha::Opaque).is_none());
     }
 
     #[test]

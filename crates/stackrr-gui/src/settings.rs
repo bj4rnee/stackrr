@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use stackrr_core::depth::LayerAlpha;
 use stackrr_core::{Fixes, Limits, Method, Params};
 use stackrr_raw::HotPixels;
 
@@ -63,6 +64,13 @@ impl StackSettings {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SortOrder {
+    #[default]
+    Name,
+    CaptureTime,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Layout {
     Single,
@@ -118,6 +126,8 @@ pub struct Prefs {
     pub format: ExportFormat,
     pub raw_format: ExportFormat,
     pub sources_height: f32,
+    pub sort: SortOrder,
+    pub layer_alpha: LayerAlpha,
     pub stack: StackSettings,
 }
 
@@ -132,6 +142,8 @@ impl Default for Prefs {
             format: ExportFormat::Tiff16,
             raw_format: ExportFormat::Dng,
             sources_height: 300.0,
+            sort: SortOrder::Name,
+            layer_alpha: LayerAlpha::Pyramid,
             stack: StackSettings::default(),
         }
     }

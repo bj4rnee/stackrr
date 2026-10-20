@@ -14,7 +14,7 @@ stackrr-io = { path = "crates/stackrr-io" }
 stackrr-raw = { path = "crates/stackrr-raw" }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "tiff"] }
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "tiff"] }
 kamadak-exif = "0.6"
 rawler = "0.8"
 rayon = "1.11"

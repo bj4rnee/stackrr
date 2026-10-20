@@ -1,11 +1,11 @@
-use crate::decode::pixels_u16;
+use crate::decode::{RawFile, pixels_u16};
+use crate::look::Look;
 use anyhow::{Result, anyhow};
 use rawler::RawImage;
 use rawler::imgop::chromatic_adaption::adapt_bradford;
-use rawler::imgop::develop::RawDevelop;
+use rawler::imgop::develop::{Intermediate, ProcessingStep, RawDevelop};
 use rawler::imgop::matrix::{multiply, normalize, pseudo_inverse, transform_1d};
 use rawler::imgop::raw::clip_euclidean_norm_avg;
-use rawler::imgop::srgb::srgb_apply_gamma;
 use rawler::imgop::xyz::{Illuminant, SRGB_TO_XYZ_D65};
 use rawler::rawimage::RawPhotometricInterpretation;
 use rayon::prelude::*;
@@ -16,19 +16,35 @@ fn fit(img: Image, max_side: Option<usize>) -> Image {
     match max_side {
         Some(m) if img.w.max(img.h) > m => {
             let (w, h) = fit_within(img.w, img.h, m);
-            resize_to(&img, w, h, Kernel::Triangle)
+            resize_to(&img, w, h, Kernel::Lanczos3)
         }
         _ => img,
     }
 }
 
-/// Default development (PPG demosaic, white balance, camera matrix, sRGB curve, default crop):
-/// sRGB-encoded RGB in sensor orientation, downscaled to `max_side` if given.
-pub fn develop(raw: &RawImage, max_side: Option<usize>) -> Result<Image> {
-    let dev = RawDevelop::default().develop_intermediate(raw)?;
-    let rgb = dev.to_dynamic_image().ok_or_else(|| anyhow!("unsupported raw layout"))?.into_rgb32f();
-    let (w, h) = (rgb.width() as usize, rgb.height() as usize);
-    Ok(fit(Image { w, h, c: 3, data: rgb.into_raw() }, max_side))
+/// Default development (PPG demosaic, white balance, camera matrix, default crop) in linear
+/// sRGB, sensor orientation, downscaled to `max_side` if given.
+pub fn develop_linear(raw: &RawImage, max_side: Option<usize>) -> Result<Image> {
+    use ProcessingStep::*;
+    let steps = [Rescale, Demosaic, FujiRotate, CropActiveArea, WhiteBalance, Calibrate, CropDefault];
+    let img = match RawDevelop::new_with(&steps).develop_intermediate(raw)? {
+        Intermediate::ThreeColor(px) => Image { w: px.dim().w, h: px.dim().h, c: 3, data: px.flatten() },
+        Intermediate::Monochrome(px) => Image { w: px.dim().w, h: px.dim().h, c: 3, data: px.data.iter().flat_map(|&v| [v; 3]).collect() },
+        Intermediate::FourColor(_) => return Err(anyhow!("unsupported raw layout")),
+    };
+    Ok(fit(img, max_side))
+}
+
+/// [`develop_linear`] rendered with `look`: sRGB-encoded.
+pub fn develop(raw: &RawImage, look: &Look, max_side: Option<usize>) -> Result<Image> {
+    let mut img = develop_linear(raw, max_side)?;
+    look.apply(&mut img);
+    Ok(img)
+}
+
+/// The look fitted to the camera's JPEG embedded in `raw`'s file, else the default.
+pub fn camera_look(raw: &RawFile) -> Look {
+    develop_binned_linear(&raw.image, Some(1024)).ok().and_then(|lin| Look::from_camera(&raw.path, &lin)).unwrap_or_default()
 }
 
 /// Camera RGB to linear sRGB, as in the default development.
@@ -49,14 +65,21 @@ fn camera_to_srgb(raw: &RawImage) -> [[f32; 4]; 3] {
     pseudo_inverse(normalize(multiply(&xyz2cam, &SRGB_TO_XYZ_D65)))
 }
 
-/// Fast development at half resolution: every 2×2 quad becomes one pixel, no demosaicing.
-/// Falls back to [`develop`] for non-Bayer data.
-pub fn develop_binned(raw: &RawImage, max_side: Option<usize>) -> Result<Image> {
+/// [`develop_binned_linear`] rendered with `look`: sRGB-encoded.
+pub fn develop_binned(raw: &RawImage, look: &Look, max_side: Option<usize>) -> Result<Image> {
+    let mut img = develop_binned_linear(raw, max_side)?;
+    look.apply(&mut img);
+    Ok(img)
+}
+
+/// Fast linear development at half resolution: every 2×2 quad becomes one pixel, no
+/// demosaicing. Falls back to [`develop_linear`] for non-Bayer data.
+pub fn develop_binned_linear(raw: &RawImage, max_side: Option<usize>) -> Result<Image> {
     let RawPhotometricInterpretation::Cfa(cfg) = &raw.photometric else {
-        return develop(raw, max_side);
+        return develop_linear(raw, max_side);
     };
     if cfg.cfa.width != 2 || cfg.cfa.height != 2 || (0..4).any(|i| cfg.cfa.color_at(i / 2, i % 2) > 2) {
-        return develop(raw, max_side);
+        return develop_linear(raw, max_side);
     }
     let px = pixels_u16(raw)?;
     let color: [usize; 4] = std::array::from_fn(|i| cfg.cfa.color_at(i / 2, i % 2));
@@ -85,10 +108,7 @@ pub fn develop_binned(raw: &RawImage, max_side: Option<usize>) -> Result<Image> 
             }
             let cam: [f32; 3] = std::array::from_fn(|c| sum[c] / cnt[c].max(1.0) * wb[c]);
             let rgb: [f32; 3] = std::array::from_fn(|i| m[i][0] * cam[0] + m[i][1] * cam[1] + m[i][2] * cam[2]);
-            let rgb = clip_euclidean_norm_avg(&rgb);
-            for c in 0..3 {
-                row[x * 3 + c] = srgb_apply_gamma(rgb[c].clamp(0.0, 1.0));
-            }
+            row[x * 3..x * 3 + 3].copy_from_slice(&clip_euclidean_norm_avg(&rgb));
         }
     });
     Ok(fit(out, max_side))

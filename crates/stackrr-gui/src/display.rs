@@ -120,3 +120,71 @@ fn halve(src: &ColorImage) -> ColorImage {
     });
     ColorImage::new([w2, h2], pixels)
 }
+
+fn lanczos3(x: f32) -> f32 {
+    if x.abs() < 1e-6 {
+        return 1.0;
+    }
+    if x.abs() >= 3.0 {
+        return 0.0;
+    }
+    let px = std::f32::consts::PI * x;
+    3.0 * px.sin() * (px / 3.0).sin() / (px * px)
+}
+
+/// Lanczos-3 taps per output pixel: output pixel `i` is centred at source position
+/// `origin + (i + 0.5) / scale`.
+fn taps(n_src: usize, out: std::ops::Range<usize>, scale: f32, origin: f32) -> Vec<(usize, Vec<f32>)> {
+    let f = scale.min(1.0);
+    let support = 3.0 / f;
+    out.map(|i| {
+        let u = origin + (i as f32 + 0.5) / scale;
+        let lo = (u - support - 0.5).ceil().max(0.0) as usize;
+        let hi = ((u + support - 0.5).floor().max(0.0) as usize).min(n_src - 1);
+        let mut w: Vec<f32> = (lo..=hi.max(lo)).map(|k| lanczos3(f * (u - (k as f32 + 0.5)))).collect();
+        let sum: f32 = w.iter().sum();
+        if sum.abs() > 1e-6 {
+            w.iter_mut().for_each(|v| *v /= sum);
+        }
+        (lo.min(n_src - 1), w)
+    })
+    .collect()
+}
+
+/// Lanczos-3 resample of the output pixels `xs` × `ys`, output pixel `(i, j)` being centred at
+/// source position `origin + (i + 0.5, j + 0.5) / scale`.
+pub fn resample(src: &ColorImage, scale: f32, origin: [f32; 2], xs: std::ops::Range<usize>, ys: std::ops::Range<usize>) -> ColorImage {
+    let [sw, sh] = src.size;
+    let (w, h) = (xs.len(), ys.len());
+    let tx = taps(sw, xs, scale, origin[0]);
+    let ty = taps(sh, ys, scale, origin[1]);
+    let r0 = ty.iter().map(|t| t.0).min().unwrap_or(0);
+    let r1 = ty.iter().map(|t| t.0 + t.1.len()).max().unwrap_or(0).min(sh);
+    let mut tmp = vec![[0f32; 4]; (r1 - r0) * w];
+    tmp.par_chunks_mut(w).enumerate().for_each(|(r, out)| {
+        let row = &src.pixels[(r0 + r) * sw..(r0 + r + 1) * sw];
+        for (o, (start, wts)) in out.iter_mut().zip(&tx) {
+            let mut acc = [0f32; 4];
+            for (k, &wt) in wts.iter().enumerate() {
+                let p = row[(start + k).min(sw - 1)].to_array();
+                (0..4).for_each(|c| acc[c] += wt * p[c] as f32);
+            }
+            *o = acc;
+        }
+    });
+    let mut pixels = vec![Color32::TRANSPARENT; w * h];
+    pixels.par_chunks_mut(w).zip(ty.par_iter()).for_each(|(out, (start, wts))| {
+        for (x, o) in out.iter_mut().enumerate() {
+            let mut acc = [0f32; 4];
+            for (k, &wt) in wts.iter().enumerate() {
+                let r = (start + k).clamp(r0, r1 - 1) - r0;
+                let p = tmp[r * w + x];
+                (0..4).for_each(|c| acc[c] += wt * p[c]);
+            }
+            let q = |v: f32| (v + 0.5).clamp(0.0, 255.0) as u8;
+            let a = q(acc[3]);
+            *o = Color32::from_rgba_premultiplied(q(acc[0]).min(a), q(acc[1]).min(a), q(acc[2]).min(a), a);
+        }
+    });
+    ColorImage::new([w, h], pixels)
+}

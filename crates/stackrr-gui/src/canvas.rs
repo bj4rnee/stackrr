@@ -10,17 +10,22 @@ use eframe::egui::{self, Align2, Color32, FontId, Id, Key, Pos2, Rect, RichText,
 use stackrr_core::depth::{frame_at, frame_code};
 use stackrr_core::retouch::Point;
 
-fn split(rect: Rect, layout: Layout) -> (Option<Rect>, Rect) {
-    let gap = 2.0;
+/// Source pane, output pane and the divider between them.
+fn split(rect: Rect, layout: Layout) -> (Option<Rect>, Rect, Option<Rect>) {
+    let gap = 1.0;
     match layout {
-        Layout::Single => (None, rect),
+        Layout::Single => (None, rect, None),
         Layout::SideBySide => {
-            let w = (rect.width() - gap) / 2.0;
-            (Some(Rect::from_min_size(rect.min, vec2(w, rect.height()))), Rect::from_min_max(pos2(rect.min.x + w + gap, rect.min.y), rect.max))
+            let x = rect.min.x + ((rect.width() - gap) / 2.0).round();
+            let (src, out) = rect.split_left_right_at_x(x);
+            let divider = Rect::from_x_y_ranges(x..=x + gap, rect.y_range());
+            (Some(src), Rect::from_min_max(pos2(x + gap, out.min.y), out.max), Some(divider))
         }
         Layout::Stacked => {
-            let h = (rect.height() - gap) / 2.0;
-            (Some(Rect::from_min_size(rect.min, vec2(rect.width(), h))), Rect::from_min_max(pos2(rect.min.x, rect.min.y + h + gap), rect.max))
+            let y = rect.min.y + ((rect.height() - gap) / 2.0).round();
+            let (src, out) = rect.split_top_bottom_at_y(y);
+            let divider = Rect::from_x_y_ranges(rect.x_range(), y..=y + gap);
+            (Some(src), Rect::from_min_max(pos2(out.min.x, y + gap), out.max), Some(divider))
         }
     }
 }
@@ -28,11 +33,11 @@ fn split(rect: Rect, layout: Layout) -> (Option<Rect>, Rect) {
 fn empty_state(app: &mut App, ui: &mut Ui, rect: Rect) {
     let hovering = ui.input(|i| !i.raw.hovered_files.is_empty());
     let zone = Rect::from_center_size(rect.center(), vec2(440.0, 260.0).min(rect.size() - vec2(40.0, 40.0)));
-    let stroke = Stroke::new(1.5, if hovering { theme::ACCENT } else { theme::BORDER });
+    let stroke = Stroke::new(1.5, if hovering { theme::accent() } else { theme::BORDER });
     ui.painter().rect(
         zone,
         16.0,
-        if hovering { theme::ACCENT_SOFT.gamma_multiply(0.4) } else { Color32::TRANSPARENT },
+        if hovering { theme::accent_soft().gamma_multiply(0.4) } else { Color32::TRANSPARENT },
         stroke,
         egui::StrokeKind::Inside,
     );
@@ -78,10 +83,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         return;
     }
     let sid = app.session.as_ref().map(|s| s.id).unwrap_or(0);
-    let retouchable =
-        app.mode == Mode::Retouch && app.shown_output().is_some_and(|o| o.session == sid && o.done().is_some_and(|d| d.result.raw.is_none()));
+    let retouchable = app.mode == Mode::Retouch && app.shown_output().is_some_and(|o| o.session == sid && o.done().is_some());
     let layout = if retouchable && app.prefs.layout == Layout::Single { Layout::SideBySide } else { app.prefs.layout };
-    let (src_pane, out_pane) = split(full, layout);
+    let (src_pane, out_pane, divider) = split(full, layout);
 
     let full_size = app.session.as_ref().and_then(|s| s.full_size());
     let content = match app.shown_output().and_then(Output::done) {
@@ -126,6 +130,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         paint_source(app, ui, pane, retouchable);
     }
     paint_output(app, ui, out_pane);
+    if let Some(d) = divider {
+        ui.painter().rect_filled(d, 0.0, theme::DIVIDER);
+    }
 
     if retouchable {
         if let Some((start, stop, at)) = painting {
@@ -148,9 +155,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 for pane in [src_pane, Some(out_pane)].into_iter().flatten() {
                     let s = app.view.to_screen(pane, c);
                     let p = ui.painter().with_clip_rect(pane);
-                    p.circle_stroke(s, r, Stroke::new(1.0, theme::ACCENT));
-                    p.line_segment([s - vec2(6.0, 0.0), s + vec2(6.0, 0.0)], Stroke::new(1.5, theme::ACCENT));
-                    p.line_segment([s - vec2(0.0, 6.0), s + vec2(0.0, 6.0)], Stroke::new(1.5, theme::ACCENT));
+                    p.circle_stroke(s, r, Stroke::new(1.0, theme::accent()));
+                    p.line_segment([s - vec2(6.0, 0.0), s + vec2(6.0, 0.0)], Stroke::new(1.5, theme::accent()));
+                    p.line_segment([s - vec2(0.0, 6.0), s + vec2(0.0, 6.0)], Stroke::new(1.5, theme::accent()));
                 }
             }
             ui.set_cursor_icon(egui::CursorIcon::Crosshair);
@@ -166,20 +173,19 @@ fn shown_done(app: &mut App) -> Option<&mut Done> {
 fn pick_clone_source(app: &mut App, at: Option<Pos2>) {
     let Some(at) = at else { return };
     let Some(d) = shown_done(app) else { return };
-    let p = (at - d.layer.offset.to_pos2()) / d.layer.scale;
-    d.edits.clone_source = Some((p.x.round() as i32, p.y.round() as i32));
+    d.edits.clone_source = d.pixel_at(at);
     d.edits.clone_offset = None;
 }
 
 /// Canvas position the clone brush currently copies from.
 fn clone_marker(app: &mut App, hover: Pos2) -> Option<Pos2> {
     let d = shown_done(app)?;
-    let (off, scale) = (d.layer.offset, d.layer.scale);
-    match (d.edits.clone_offset, d.edits.clone_source) {
-        (Some((ox, oy)), _) => Some(hover + vec2(ox as f32, oy as f32) * scale),
-        (None, Some((sx, sy))) => Some(off.to_pos2() + vec2(sx as f32, sy as f32) * scale),
-        _ => None,
-    }
+    let (x, y) = match (d.edits.clone_offset, d.edits.clone_source) {
+        (Some((ox, oy)), _) => d.pixel_at(hover).map(|(x, y)| (x + ox, y + oy))?,
+        (None, Some(p)) => p,
+        _ => return None,
+    };
+    Some(d.canvas_at(x as f32, y as f32))
 }
 
 fn paint_source(app: &mut App, ui: &mut Ui, pane: Rect, retouchable: bool) {
@@ -187,6 +193,7 @@ fn paint_source(app: &mut App, ui: &mut Ui, pane: Rect, retouchable: bool) {
     let Some(s) = app.session.as_mut() else { return };
     let sid = s.id;
     let idx = s.selected.min(s.sources.len().saturating_sub(1));
+    let key = s.sources.get(idx).map(|x| x.key).unwrap_or(0);
     let name = s.sources.get(idx).map(|x| x.name.clone()).unwrap_or_default();
     let n = s.sources.len();
     let mut caption = format!("Source {}/{n} | {name}", idx + 1);
@@ -194,7 +201,7 @@ fn paint_source(app: &mut App, ui: &mut Ui, pane: Rect, retouchable: bool) {
     if retouchable {
         let shown = app.shown;
         if let Some(o) = app.outputs.iter_mut().find(|o| Shown::Output(o.id) == shown) {
-            let k = o.frame_index(sid, idx);
+            let k = o.frame_index(sid, key);
             if let (Some(k), Some(d)) = (k, o.done_mut()) {
                 if let Some(layer) = d.edits.source_layers.get_mut(&k) {
                     layer.paint(ui, &painter, &app.view, pane, Color32::WHITE);
@@ -227,7 +234,7 @@ fn paint_source(app: &mut App, ui: &mut Ui, pane: Rect, retouchable: bool) {
         }
         if request {
             let path = s.sources[idx].path.clone();
-            app.jobs.load_full(s.id, idx, path, s.display.clone());
+            app.jobs.load_full(s.id, key, path, s.display.clone(), s.look);
         }
     }
     viewer::caption(&painter, pane, &caption, false);
@@ -266,10 +273,10 @@ fn paint_output(app: &mut App, ui: &mut Ui, pane: Rect) {
         }
         Shown::Output(id) => {
             let source_map = app.mode == Mode::Retouch && app.show_source_map && !depth;
-            let selected = app.session.as_ref().map(|s| (s.id, s.selected));
+            let selected = app.session.as_ref().and_then(|s| Some((s.id, s.selected_key()?)));
             let Some(o) = app.outputs.iter_mut().find(|o| o.id == id) else { return };
             let title = format!("Output {} | {}", o.id, o.settings.label());
-            let k = selected.and_then(|(sid, idx)| o.frame_index(sid, idx));
+            let k = selected.and_then(|(sid, key)| o.frame_index(sid, key));
             let (method, fixes, n) = (o.settings.method, o.settings.fixes, o.frames.len());
             match &mut o.state {
                 OutputState::Done(d) => {
@@ -288,9 +295,19 @@ fn paint_output(app: &mut App, ui: &mut Ui, pane: Rect) {
                     }
                     viewer::caption(&painter, pane, &text, false);
                 }
-                OutputState::Queued => centered_note(ui, pane, "Queued", true),
-                OutputState::Running { fraction, stage } => {
-                    centered_note(ui, pane, &format!("{} {:.0} %", crate::outputs::stage_label(*stage), *fraction * 100.0), true)
+                OutputState::Queued | OutputState::Running { .. } => {
+                    let note = match &o.state {
+                        OutputState::Running { fraction, stage } => format!("{} {:.0} %", crate::outputs::stage_label(*stage), *fraction * 100.0),
+                        _ => "Queued".to_string(),
+                    };
+                    match &mut o.assembly {
+                        Some(a) => {
+                            a.paint(ui, &painter, &app.view, pane);
+                            viewer::caption(&painter, pane, &format!("{title} | {note}"), false);
+                            ui.ctx().request_repaint();
+                        }
+                        None => centered_note(ui, pane, &note, true),
+                    }
                 }
                 OutputState::Failed(e) => centered_note(ui, pane, &format!("Failed: {e}"), false),
                 OutputState::Cancelled => centered_note(ui, pane, "Cancelled", false),
@@ -301,12 +318,14 @@ fn paint_output(app: &mut App, ui: &mut Ui, pane: Rect) {
 
 /// Tint where the frame with depth code `code` contributes to the result.
 fn paint_source_map(ui: &Ui, painter: &egui::Painter, view: &viewer::View, pane: Rect, d: &mut Done, code: u16, step: u16) {
-    let Some(depth) = d.edits.depth.as_ref() else { return };
     let version = d.edits.version;
     let stale = d.edits.source_map.as_ref().is_none_or(|(c, v, _)| (*c, *v) != (code, version));
-    if stale && !d.edits.painting() {
-        let levels = display::levels(display::source_map(depth, code, step as f32, theme::ACCENT), 64);
-        d.edits.source_map = Some((code, version, Layer::new(format!("srcmap:{code}:{version}"), levels, d.layer.scale, d.layer.offset)));
+    if stale
+        && !d.edits.painting()
+        && let Some((depth, scale)) = d.shown_depth()
+    {
+        let levels = display::levels(display::source_map(&depth, code, step as f32, theme::accent()), 64);
+        d.edits.source_map = Some((code, version, Layer::new(format!("srcmap:{code}:{version}"), levels, scale, d.layer.offset)));
     }
     if let Some((_, _, layer)) = d.edits.source_map.as_mut() {
         layer.paint(ui, painter, view, pane, Color32::WHITE);
@@ -316,33 +335,33 @@ fn paint_source_map(ui: &Ui, painter: &egui::Painter, view: &viewer::View, pane:
 fn request_aligned_source(app: &mut App) {
     let Some(s) = &app.session else { return };
     let (sid, idx) = (s.id, s.selected);
+    let Some(key) = s.selected_key() else { return };
     let path = s.sources.get(idx).map(|x| x.path.clone());
     let display = s.display.clone();
     let shown = app.shown;
     let Some(o) = app.outputs.iter_mut().find(|o| Shown::Output(o.id) == shown) else { return };
-    let Some(k) = o.frame_index(sid, idx) else { return };
+    let Some(k) = o.frame_index(sid, key) else { return };
     let id = o.id;
     let Some(d) = o.done_mut() else { return };
     if d.edits.sources.contains_key(&k) || !d.edits.requested.insert(k) {
         return;
     }
     let (Some(path), Some(t)) = (path, d.result.transforms.get(k).copied()) else { return };
-    app.jobs.align_source(id, k, path, t, d.result.crop, display);
+    let raw = d.raw.clone().map(|r| (r, d.result.raw.as_ref().and_then(|x| x.hot_pixels)));
+    app.jobs.align_source(id, k, path, t, d.result.crop, display, raw);
 }
 
 fn paint_stroke(app: &mut App, start: bool, stop: bool, at: Option<Pos2>) {
-    let (sid, idx) = app.session.as_ref().map(|s| (s.id, s.selected)).unwrap_or((0, 0));
+    let (sid, key) = app.session.as_ref().and_then(|s| Some((s.id, s.selected_key()?))).unwrap_or((0, 0));
     let display = app.session.as_ref().map(|s| s.display.clone()).unwrap_or_default();
     let brush = app.brush.clone();
     let shown = app.shown;
     let Some(o) = app.outputs.iter_mut().find(|o| Shown::Output(o.id) == shown) else { return };
-    let k = o.frame_index(sid, idx);
+    let k = o.frame_index(sid, key);
     let (method, fixes, n) = (o.settings.method, o.settings.fixes, o.frames.len());
     let Some(d) = o.done_mut() else { return };
-    let pixel = at.map(|at| {
-        let p = (at - d.layer.offset.to_pos2()) / d.layer.scale;
-        (p.x.round() as i32, p.y.round() as i32)
-    });
+    let pixel = at.and_then(|at| d.pixel_at(at));
+    let per_pixel = d.image_scale();
     if start {
         let mut offset = (0, 0);
         match brush.tool {
@@ -360,21 +379,22 @@ fn paint_stroke(app: &mut App, start: bool, stop: bool, at: Option<Pos2>) {
             }
             _ => {}
         }
-        d.edits.begin(brush.tool, k, offset);
+        let reference = d.raw.as_ref().filter(|_| brush.tolerance < 100).map(|r| r.rgb(&d.edits.current));
+        d.edits.begin(brush.tool, k, offset, reference);
         d.stroke_last = None;
     }
     if !d.edits.painting() {
         return;
     }
     if let Some((x, y)) = pixel {
-        let spacing = (brush.size as f32 / 8.0).max(1.0);
+        let spacing = (brush.size as f32 / 8.0 / per_pixel).max(1.0);
         let far = d.stroke_last.is_none_or(|q: Pos2| q.distance(pos2(x as f32, y as f32)) >= spacing);
         if far {
             let point = Point {
                 x,
                 y,
                 segment: d.stroke_last.is_some(),
-                radius: (brush.size / 2).max(1),
+                radius: ((brush.size as f32 / 2.0 / per_pixel).round() as i32).max(1),
                 brightness: if brush.tool == Tool::CopySource { brush.brightness } else { 100 },
                 inv_tolerance: 100 - brush.tolerance.clamp(0, 100),
                 hardness: brush.hardness,
@@ -396,40 +416,25 @@ fn paint_stroke(app: &mut App, start: bool, stop: bool, at: Option<Pos2>) {
 }
 
 fn retouch_keys(app: &mut App, ui: &Ui) {
-    let (bigger, smaller, pick, undo, redo) = ui.input_mut(|i| {
-        (
-            i.key_pressed(Key::CloseBracket),
-            i.key_pressed(Key::OpenBracket),
-            i.key_pressed(Key::F9),
-            i.consume_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, Key::Z)),
-            i.consume_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, Key::Z)),
-        )
-    });
+    let (bigger, smaller, pick) = ui.input(|i| (i.key_pressed(Key::CloseBracket), i.key_pressed(Key::OpenBracket), i.key_pressed(Key::F9)));
     if bigger {
         app.brush.size = (app.brush.size as f32 * 1.2).round().min(600.0) as i32;
     }
     if smaller {
         app.brush.size = (app.brush.size as f32 / 1.2).round().max(4.0) as i32;
     }
-    let display = app.session.as_ref().map(|s| s.display.clone()).unwrap_or_default();
     let hover = app.hover;
     let shown = app.shown;
     let Some(o) = app.outputs.iter_mut().find(|o| Shown::Output(o.id) == shown) else { return };
     let (method, fixes, frames) = (o.settings.method, o.settings.fixes, o.frames.clone());
     let Some(d) = o.done_mut() else { return };
-    if undo || redo {
-        let r = if redo { d.edits.redo() } else { d.edits.undo() };
-        if let Some(r) = r {
-            d.refresh(&display, r);
-        }
-    }
     if pick
-        && let (Some(h), Some(depth)) = (hover, d.edits.depth.as_ref())
-        && let Some((x, y)) = d.layer.pixel_at(h)
+        && let Some((x, y)) = hover.and_then(|h| d.pixel_at(h))
+        && let Some(depth) = d.edits.depth.as_ref().filter(|dm| x >= 0 && y >= 0 && (x as usize) < dm.w && (y as usize) < dm.h)
     {
-        let k = frame_at(method, &fixes, depth.get(x, y), frames.len());
+        let k = frame_at(method, &fixes, depth.get(x as usize, y as usize), frames.len());
         if let Some(s) = app.session.as_mut() {
-            s.selected = frames[k];
+            s.select_key(frames[k]);
         }
     }
 }

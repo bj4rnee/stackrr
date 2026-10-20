@@ -1,10 +1,12 @@
-use crate::display::average4;
+use crate::display::{average4, resample};
 use crate::theme;
 use eframe::egui::{
     self, Color32, ColorImage, Context, CursorIcon, MouseWheelSource, Painter, PointerButton, Pos2, Rect, Response, Sense, TextureFilter,
     TextureHandle, TextureOptions, TextureWrapMode, Ui, Vec2, pos2, vec2,
 };
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
 
 const TILE: usize = 2048;
 const MIN_ZOOM: f32 = 0.01;
@@ -22,7 +24,8 @@ fn tile_options(level: usize) -> TextureOptions {
     }
 }
 
-/// An image on the shared canvas: mip levels, uploaded as tiles when first painted.
+/// An image on the shared canvas: mip levels, uploaded as tiles when first painted. A view that
+/// shrinks the image is redrawn at screen resolution once it has been still for a moment.
 pub struct Layer {
     name: String,
     /// Canvas pixels per pixel of level 0.
@@ -31,6 +34,37 @@ pub struct Layer {
     pub offset: Vec2,
     pub size: [usize; 2],
     levels: Vec<Level>,
+    fitted: Option<Fitted>,
+    still_since: Option<(FitKey, Instant)>,
+}
+
+/// Everything that decides how a layer maps to screen pixels.
+#[derive(Clone, Copy, PartialEq)]
+struct FitKey {
+    zoom: f32,
+    center: Pos2,
+    pane: Rect,
+    ppp: f32,
+    offset: Vec2,
+}
+
+/// The visible part of a layer resampled to screen pixels: output pixel `i` is centred at
+/// `origin + (i + 0.5) / scale` in pixels of `level`.
+struct Fitted {
+    key: FitKey,
+    level: usize,
+    scale: f32,
+    origin: [f32; 2],
+    size: [usize; 2],
+    rect: Rect,
+    texture: Option<TextureHandle>,
+    pending: Option<Receiver<ColorImage>>,
+}
+
+const SETTLE: Duration = Duration::from_millis(120);
+
+fn fitted_options() -> TextureOptions {
+    TextureOptions { magnification: TextureFilter::Nearest, minification: TextureFilter::Nearest, ..TextureOptions::LINEAR }
 }
 
 struct Level {
@@ -47,6 +81,8 @@ impl Layer {
             offset,
             size,
             levels: levels.into_iter().map(|image| Level { image: Arc::new(image), tiles: None }).collect(),
+            fitted: None,
+            still_since: None,
         }
     }
 
@@ -84,6 +120,33 @@ impl Layer {
 
     /// Replace a region of level 0 (and the matching parts of coarser levels).
     pub fn update_region(&mut self, x0: usize, y0: usize, patch: &ColorImage) {
+        self.update_levels(x0, y0, patch);
+        self.update_fitted(x0, y0, patch.size);
+    }
+
+    /// Redraw the part of the screen-resolution image that shows level-0 pixels `x0, y0` and
+    /// `size` onward.
+    fn update_fitted(&mut self, x0: usize, y0: usize, size: [usize; 2]) {
+        let Some(f) = &mut self.fitted else { return };
+        let Some(tex) = &mut f.texture else { return };
+        let src = &self.levels[f.level].image;
+        let ratio = self.levels[0].image.size[0] as f32 / src.size[0] as f32;
+        let support = 3.0 / f.scale.min(1.0);
+        let range = |a: usize, len: usize, axis: usize| {
+            let lo = ((a as f32 / ratio - support - f.origin[axis]) * f.scale - 1.0).floor().max(0.0) as usize;
+            let hi = (((a + len) as f32 / ratio + support - f.origin[axis]) * f.scale + 1.0).ceil().max(0.0) as usize;
+            lo.min(f.size[axis])..hi.min(f.size[axis])
+        };
+        let (xs, ys) = (range(x0, size[0], 0), range(y0, size[1], 1));
+        if xs.is_empty() || ys.is_empty() {
+            return;
+        }
+        let (px, py) = (xs.start, ys.start);
+        let img = resample(src, f.scale, f.origin, xs, ys);
+        tex.set_partial([px, py], img, fitted_options());
+    }
+
+    fn update_levels(&mut self, x0: usize, y0: usize, patch: &ColorImage) {
         let mut patch = patch.clone();
         let (mut px, mut py) = (x0, y0);
         for k in 0..self.levels.len() {
@@ -140,6 +203,13 @@ impl Layer {
         while k + 1 < self.levels.len() && density <= 0.5f32.powi(k as i32 + 1) {
             k += 1;
         }
+        if density < 0.99 {
+            if self.paint_fitted(ui, painter, view, pane, tint, k.saturating_sub(1)) {
+                return;
+            }
+        } else {
+            self.fitted = None;
+        }
         self.upload(ui.ctx(), k);
         let level_scale = self.levels[0].image.size[0] as f32 / self.levels[k].image.size[0] as f32;
         for (r, tex) in self.levels[k].tiles.as_ref().unwrap() {
@@ -150,6 +220,65 @@ impl Layer {
                 painter.image(tex.id(), screen, FULL_UV, tint);
             }
         }
+    }
+}
+
+impl Layer {
+    /// Paint the screen-resolution image if it is ready for this view; otherwise prepare it once
+    /// the view has settled. `level` is the level it is resampled from.
+    fn paint_fitted(&mut self, ui: &Ui, painter: &Painter, view: &View, pane: Rect, tint: Color32, level: usize) -> bool {
+        let ppp = ui.pixels_per_point();
+        let key = FitKey { zoom: view.zoom, center: view.center, pane, ppp, offset: self.offset };
+        if self.fitted.as_ref().is_some_and(|f| f.key != key || f.level != level) {
+            self.fitted = None;
+        }
+        if self.fitted.is_none() {
+            match self.still_since {
+                Some((k, t)) if k == key && t.elapsed() >= SETTLE => self.start_fit(ui.ctx(), view, key, level),
+                Some((k, t)) if k == key => ui.ctx().request_repaint_after(SETTLE.saturating_sub(t.elapsed())),
+                _ => {
+                    self.still_since = Some((key, Instant::now()));
+                    ui.ctx().request_repaint_after(SETTLE);
+                }
+            }
+        }
+        let Some(f) = &mut self.fitted else { return false };
+        if let Some(img) = f.pending.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            f.texture = Some(ui.ctx().load_texture(format!("{}:fit", self.name), img, fitted_options()));
+            f.pending = None;
+        }
+        match &f.texture {
+            Some(t) => {
+                painter.image(t.id(), f.rect, FULL_UV, tint);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn start_fit(&mut self, ctx: &Context, view: &View, key: FitKey, level: usize) {
+        let ppp = key.ppp;
+        let src = self.levels[level].image.clone();
+        let ratio = self.levels[0].image.size[0] as f32 / src.size[0] as f32;
+        let canvas = self.canvas_rect();
+        let shown = Rect::from_min_max(view.to_screen(key.pane, canvas.min), view.to_screen(key.pane, canvas.max)).intersect(key.pane);
+        let (x0, y0) = ((shown.min.x * ppp).floor(), (shown.min.y * ppp).floor());
+        let (x1, y1) = ((shown.max.x * ppp).ceil(), (shown.max.y * ppp).ceil());
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        let size = [(x1 - x0) as usize, (y1 - y0) as usize];
+        let scale = view.zoom * self.scale * ratio * ppp;
+        let corner = view.to_canvas(key.pane, pos2(x0 / ppp, y0 / ppp));
+        let origin = [(corner.x - self.offset.x) / (self.scale * ratio), (corner.y - self.offset.y) / (self.scale * ratio)];
+        let (tx, rx) = channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(resample(&src, scale, origin, 0..size[0], 0..size[1]));
+            ctx.request_repaint();
+        });
+        let rect = Rect::from_min_max(pos2(x0 / ppp, y0 / ppp), pos2(x1 / ppp, y1 / ppp));
+        self.fitted = Some(Fitted { key, level, scale, origin, size, rect, texture: None, pending: Some(rx) });
     }
 }
 

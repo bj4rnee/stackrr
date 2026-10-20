@@ -33,8 +33,9 @@ pub struct StackOutput {
 pub enum Warning {
     /// Brightness changed by this fraction or more across the stack.
     BrightnessDeviation(f32),
-    /// The magnification does not change monotonically, frames may be out of order.
-    AbnormalMagnification,
+    /// The magnification of this frame breaks the trend of its neighbours; the frames may be out
+    /// of focus order.
+    AbnormalMagnification(usize),
     /// Method C weights that exceeded 65535 and wrapped.
     WrappedWeights(usize),
 }
@@ -125,8 +126,8 @@ impl Registration {
             if a.max_brightness_deviation > 0.0 {
                 w.push(Warning::BrightnessDeviation(a.max_brightness_deviation));
             }
-            if a.abnormal_magnification {
-                w.push(Warning::AbnormalMagnification);
+            if let Some(k) = a.abnormal_magnification {
+                w.push(Warning::AbnormalMagnification(k));
             }
         }
         w
@@ -142,6 +143,11 @@ fn aligned_frame(pr: &Prepared, exact_8bit: bool, kernel: Kernel) -> Image {
         return Image16::from_unit(&warp_frame(&img, &pr.full, &pr.frame, kernel)).to_unit();
     }
     Image16::from_unit(&warp_frame(&pr.frame.image, &pr.full, &pr.frame, kernel)).to_unit()
+}
+
+/// A frame as the merge sees it: warped onto the canvas by `p`, brightness included.
+pub fn aligned(f: &Frame, p: &Transform, kernel: Kernel) -> Image {
+    warp_frame(&f.image, p, f, kernel)
 }
 
 fn warp_frame(img: &Image, p: &Transform, f: &Frame, kernel: Kernel) -> Image {
