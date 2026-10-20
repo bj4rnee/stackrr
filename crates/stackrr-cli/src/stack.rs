@@ -8,7 +8,7 @@ use stackrr_io::export::{write_animation, write_layers};
 use stackrr_io::transforms::{load_transforms, save_transforms};
 use stackrr_io::{PathSource, SaveOptions, collect_inputs, is_raw_path, read_icc, read_metadata, save_gray16, save_image};
 use stackrr_raw::FrameView;
-use stackrr_raw::{DngOut, HotPixels, stack_raw};
+use stackrr_raw::{DngOut, HotPixels, RawMerge, stack_raw};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -69,6 +69,14 @@ enum KernelArg {
 }
 
 #[derive(Clone, Copy, ValueEnum, PartialEq)]
+enum RawMergeArg {
+    /// Demosaic the frames, merge at full resolution, sample back into the mosaic
+    Demosaiced,
+    /// Merge the four colour planes at half resolution (faster, thin detail can break up)
+    Planes,
+}
+
+#[derive(Clone, Copy, ValueEnum, PartialEq)]
 enum LayerAlphaArg {
     /// No transparency
     Opaque,
@@ -125,6 +133,9 @@ pub struct Args {
     /// Raw stacks: hot-pixel correction as threshold,factor,min_neighbours (the last two optional), e.g. 0.05,4,4
     #[arg(long, value_delimiter = ',')]
     hot_pixels: Option<Vec<f32>>,
+    /// Raw stacks: how frames are aligned and merged
+    #[arg(long, value_enum, default_value = "demosaiced")]
+    raw_merge: RawMergeArg,
     /// Frame warp kernel (default: cubic, lanczos3 for raw stacks)
     #[arg(long, value_enum)]
     warp_kernel: Option<KernelArg>,
@@ -292,7 +303,11 @@ fn run_raw(a: &Args, files: Vec<PathBuf>, mut p: Params, progress: &Report) -> R
         p.warp_kernel = Kernel::Lanczos3;
     }
     let desc = format!("Stacked from {} images, method {} R{} S{}", files.len(), p.method.short(), p.radius, p.smoothing);
-    let s = stack_raw(files.clone(), &p, hot, progress)?;
+    let merge = match a.raw_merge {
+        RawMergeArg::Demosaiced => RawMerge::Demosaiced,
+        RawMergeArg::Planes => RawMerge::Planes,
+    };
+    let s = stack_raw(files.clone(), &p, hot, merge, progress)?;
     report(s.crop, &s.warnings, &files);
     write_transforms(a, &files, &s.transforms)?;
     let look = stackrr_raw::camera_look(&s.first);

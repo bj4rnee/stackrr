@@ -1,16 +1,33 @@
-//! Stacking in the CFA domain: the mosaic is split into its four 2×2 sample planes at half
-//! resolution, alignment and the focus measure run on a quad-binned grey proxy, every plane is
-//! warped with its own sample phase, and the merged planes are interleaved back into a mosaic.
+//! Stacking in the CFA domain. Frames are either demosaiced, aligned and merged at full
+//! resolution and sampled back into the mosaic, or split into their four 2×2 sample planes at half
+//! resolution, aligned on a quad-binned grey proxy with every plane warped at its own sample phase.
+//! Either way the result is a mosaic of the sensor's layout.
 
 use crate::decode::{RawFile, decode, pixels_u16};
 use anyhow::{Result, bail};
+use rawler::imgop::sensor::Demosaic;
+use rawler::imgop::sensor::bayer::ppg::PPGDemosaic;
+use rawler::pixarray::PixF32;
 use rawler::rawimage::RawPhotometricInterpretation;
 use rawler::{RawImage, RawImageData};
 use rayon::prelude::*;
-use stackrr_core::{Encoding, Error, Frame, FrameSource, Image, Image16, Plane16};
+use stackrr_core::resample::Kernel;
+use stackrr_core::stack::aligned;
+use stackrr_core::{Encoding, Error, Frame, FrameSource, Image, Image16, Plane16, Transform};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// How raw frames are aligned and merged.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RawMerge {
+    /// Demosaiced frames at full resolution, sampled back into the mosaic.
+    #[default]
+    Demosaiced,
+    /// The four sample planes at half resolution. Faster, but thin detail near the sampling limit
+    /// breaks up where frames are resampled.
+    Planes,
+}
 
 /// Per-sample encoding of CFA data for stacking: black-subtracted, white-balanced with
 /// multipliers `≤ 1`, lifted by a pedestal so noise below black survives, gamma-encoded.
@@ -23,6 +40,7 @@ pub struct CfaCodec {
     pub mult: [f32; 4],
     pub pedestal: f32,
     pub gamma: f32,
+    pub merge: RawMerge,
 }
 
 impl CfaCodec {
@@ -50,7 +68,7 @@ impl CfaCodec {
         let mult = color.map(|c| wb[c] / wmax);
         let black = [bl[0], bl[1], bl[2], bl[3]];
         let pedestal = (0..4).map(|i| black[i] / (white - black[i])).fold(0.0f32, f32::max) * 1.25 + 1e-4;
-        Ok(Self { color, black, white, mult, pedestal, gamma: 2.2 })
+        Ok(Self { color, black, white, mult, pedestal, gamma: 2.2, merge: RawMerge::default() })
     }
 
     /// Black-subtracted, white-balanced linear value; 1 is white of the strongest channel.
@@ -61,8 +79,12 @@ impl CfaCodec {
 
     #[inline]
     pub fn encode(&self, v: f32, pos: usize) -> f32 {
-        let y = (self.linear(v, pos) + self.pedestal) / (1.0 + self.pedestal);
-        y.max(0.0).powf(1.0 / self.gamma)
+        self.encode_linear(self.linear(v, pos))
+    }
+
+    #[inline]
+    pub fn encode_linear(&self, lin: f32) -> f32 {
+        ((lin + self.pedestal) / (1.0 + self.pedestal)).max(0.0).powf(1.0 / self.gamma)
     }
 
     #[inline]
@@ -173,6 +195,65 @@ pub fn cfa_frame(raw: &RawImage, codec: &CfaCodec) -> Result<Frame> {
     Ok(f)
 }
 
+/// The balanced mosaic demosaiced (PPG) at full resolution and encoded like the planes. Every
+/// sample keeps its value in its own colour.
+pub fn rgb_frame(raw: &RawImage, codec: &CfaCodec) -> Result<Frame> {
+    let RawPhotometricInterpretation::Cfa(cfg) = &raw.photometric else {
+        bail!("not a CFA raw");
+    };
+    let px = pixels_u16(raw)?;
+    let (w, h) = (raw.width, raw.height);
+    let mut lin = vec![0f32; w * h];
+    lin.par_chunks_mut(w).zip(px.par_chunks(w)).enumerate().for_each(|(y, (out, row))| {
+        for (x, (o, &v)) in out.iter_mut().zip(row).enumerate() {
+            *o = codec.linear(v as f32, (y % 2) * 2 + x % 2);
+        }
+    });
+    let mosaic = PixF32::new_with(lin, w, h);
+    let mut data = PPGDemosaic::new().demosaic(&mosaic, &cfg.cfa, &cfg.colors, mosaic.rect()).flatten();
+    data.par_iter_mut().for_each(|v| *v = codec.encode_linear(*v));
+    let mut f = Frame::new(Image { w, h, c: 3, data }, 16);
+    f.encoding = codec.encoding();
+    Ok(f)
+}
+
+/// The encoded planes of a full-resolution encoded RGB image: every sample site takes its colour.
+pub fn rgb_planes(img: &Image, codec: &CfaCodec) -> Image {
+    let (w, h) = (img.w / 2, img.h / 2);
+    let mut planes = Image::new(w, h, 4);
+    planes.data.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
+        for x in 0..w {
+            for pos in 0..4 {
+                row[x * 4 + pos] = img.px(2 * x + pos % 2, 2 * y + pos / 2)[codec.color[pos]];
+            }
+        }
+    });
+    planes
+}
+
+/// A transform between half-resolution planes as one between the full-resolution mosaics.
+pub fn plane_to_full(t: &Transform) -> Transform {
+    let mut f = *t;
+    f.src = t.src.map(|v| 2.0 * v + 0.5);
+    f.dst = t.dst.map(|v| 2.0 * v + 0.5);
+    f
+}
+
+pub fn full_to_plane(t: &Transform) -> Transform {
+    let mut p = *t;
+    p.src = t.src.map(|v| (v - 0.5) / 2.0);
+    p.dst = t.dst.map(|v| (v - 0.5) / 2.0);
+    p
+}
+
+/// Frame `raw` warped by `t` (plane coordinates) onto the stack, as encoded planes.
+pub fn aligned_planes(raw: &RawImage, codec: &CfaCodec, t: &Transform) -> Result<Image> {
+    Ok(match codec.merge {
+        RawMerge::Planes => aligned(&cfa_frame(raw, codec)?, t, Kernel::Lanczos3),
+        RawMerge::Demosaiced => rgb_planes(&aligned(&rgb_frame(raw, codec)?, &plane_to_full(t), Kernel::Lanczos3), codec),
+    })
+}
+
 /// Interleave stacked planes into a mosaic in raw units × `scale`. Samples the planes do not
 /// cover (an odd last row or column) come from `template`.
 pub fn cfa_mosaic(planes: &Image, codec: &CfaCodec, template: &RawImage, scale: f32) -> Result<Vec<u16>> {
@@ -237,8 +318,9 @@ pub struct CfaSource {
 }
 
 impl CfaSource {
-    pub fn new(files: Vec<PathBuf>, first: &RawFile, hot_pixels: Option<HotPixels>) -> Result<Self> {
-        Ok(Self { files, codec: CfaCodec::from_raw(&first.image)?, hot_pixels, dims: (first.image.width, first.image.height) })
+    pub fn new(files: Vec<PathBuf>, first: &RawFile, hot_pixels: Option<HotPixels>, merge: RawMerge) -> Result<Self> {
+        let codec = CfaCodec { merge, ..CfaCodec::from_raw(&first.image)? };
+        Ok(Self { files, codec, hot_pixels, dims: (first.image.width, first.image.height) })
     }
 
     /// Decode frame `i` with hot-pixel correction applied.
@@ -260,7 +342,11 @@ impl FrameSource for CfaSource {
     }
 
     fn load(&self, i: usize) -> stackrr_core::Result<Frame> {
-        self.decode_frame(i).and_then(|r| cfa_frame(&r, &self.codec)).map_err(Error::source)
+        let frame = |r: RawImage| match self.codec.merge {
+            RawMerge::Demosaiced => rgb_frame(&r, &self.codec),
+            RawMerge::Planes => cfa_frame(&r, &self.codec),
+        };
+        self.decode_frame(i).and_then(frame).map_err(Error::source)
     }
 }
 
@@ -270,7 +356,7 @@ mod tests {
 
     #[test]
     fn codec_is_invertible_below_black() {
-        let c = CfaCodec { color: [0, 1, 1, 2], black: [254.0; 4], white: 4000.0, mult: [1.0, 0.383, 0.383, 0.581], pedestal: 0.085, gamma: 2.2 };
+        let c = CfaCodec { color: [0, 1, 1, 2], black: [254.0; 4], white: 4000.0, mult: [1.0, 0.383, 0.383, 0.581], pedestal: 0.085, gamma: 2.2, merge: RawMerge::Planes };
         for pos in 0..4 {
             for v in [240.0f32, 254.0, 255.0, 300.0, 1000.0, 2500.0, 4000.0] {
                 let z = c.encode(v, pos);
@@ -295,5 +381,18 @@ mod tests {
     fn mosaic_scale_fills_16_bits() {
         assert_eq!(mosaic_scale(4095.0), 16.0);
         assert_eq!(mosaic_scale(16383.0), 4.0);
+    }
+
+    #[test]
+    fn plane_and_full_transforms_map_the_same_points() {
+        let t = Transform { src: [1300.0, 980.0], dst: [1312.5, 971.25], rotation: 0.0, mag: [0.977, 0.977], brightness: 1.02 };
+        let (mp, mf) = (t.mapping(), plane_to_full(&t).mapping());
+        for (u, v) in [(0.0f32, 0.0f32), (100.0, 1500.0), (2609.0, 1955.0)] {
+            let (pu, pv) = mp.forward(u, v);
+            let (fx, fy) = mf.forward(2.0 * u + 0.5, 2.0 * v + 0.5);
+            assert!((fx - (2.0 * pu + 0.5)).abs() < 1e-2 && (fy - (2.0 * pv + 0.5)).abs() < 1e-2);
+        }
+        let back = full_to_plane(&plane_to_full(&t));
+        assert!((back.src[0] - t.src[0]).abs() < 1e-3 && (back.dst[1] - t.dst[1]).abs() < 1e-3);
     }
 }

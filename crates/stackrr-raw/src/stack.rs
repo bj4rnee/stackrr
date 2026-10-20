@@ -1,4 +1,4 @@
-use crate::cfa::{CfaCodec, CfaSource, HotPixels, cfa_mosaic, mosaic_scale};
+use crate::cfa::{CfaCodec, CfaSource, HotPixels, RawMerge, cfa_mosaic, full_to_plane, mosaic_scale, plane_to_full, rgb_planes};
 use crate::decode::{RawFile, crop_rect, decode};
 use crate::dng::stacked_raw;
 use anyhow::Result;
@@ -17,6 +17,7 @@ pub struct RawStack {
     pub depth: Option<Plane16>,
     /// The depth map of `planes`.
     pub plane_depth: Option<Plane16>,
+    /// In plane coordinates.
     pub transforms: Vec<Transform>,
     /// Area covered by all frames in half-resolution plane coordinates.
     pub crop: Option<Rect>,
@@ -24,32 +25,43 @@ pub struct RawStack {
 }
 
 /// Stack raw files in the CFA domain. With `params.auto_crop` the crop area of the raw shrinks to
-/// the area covered by all frames.
-pub fn stack_raw(files: Vec<PathBuf>, params: &Params, hot_pixels: Option<HotPixels>, progress: &dyn Progress) -> Result<RawStack> {
+/// the area covered by all frames. Known transforms in `params` are in plane coordinates.
+pub fn stack_raw(files: Vec<PathBuf>, params: &Params, hot_pixels: Option<HotPixels>, merge: RawMerge, progress: &dyn Progress) -> Result<RawStack> {
     let first = decode(&files[0])?;
-    let src = Prefetch::new(CfaSource::new(files, &first, hot_pixels)?, 3);
-    let out = stack(&src, &Params { auto_crop: false, ..params.clone() }, progress)?;
+    let src = Prefetch::new(CfaSource::new(files, &first, hot_pixels, merge)?, 3);
+    let mut p = Params { auto_crop: false, ..params.clone() };
+    let full = merge == RawMerge::Demosaiced;
+    if full {
+        p.transforms = p.transforms.map(|t| t.iter().map(plane_to_full).collect());
+    }
+    let out = stack(&src, &p, progress)?;
     let src = src.inner();
+    let (planes, plane_depth, transforms, crop) = if full {
+        let crop = out.crop.map(|r| Rect { x1: (r.x1 + 1) / 2, y1: (r.y1 + 1) / 2, x2: r.x2 / 2, y2: r.y2 / 2 });
+        (rgb_planes(&out.image, &src.codec), out.depth.as_ref().map(half), out.transforms.iter().map(full_to_plane).collect(), crop)
+    } else {
+        (out.image, out.depth, out.transforms, out.crop)
+    };
     let template = src.decode_frame(0)?;
     let scale = mosaic_scale(src.codec.white);
-    let mosaic = cfa_mosaic(&out.image, &src.codec, &template, scale)?;
-    let crop = out.crop.filter(|_| params.auto_crop).map(|r| Rect { x1: 2 * r.x1, y1: 2 * r.y1, x2: 2 * r.x2, y2: 2 * r.y2 });
-    let raw = stacked_raw(&template, mosaic, scale, crop);
+    let mosaic = cfa_mosaic(&planes, &src.codec, &template, scale)?;
+    let mosaic_crop = crop.filter(|_| params.auto_crop).map(|r| Rect { x1: 2 * r.x1, y1: 2 * r.y1, x2: 2 * r.x2, y2: 2 * r.y2 });
+    let raw = stacked_raw(&template, mosaic, scale, mosaic_crop);
     let area = crop_rect(&raw);
-    let depth = out
-        .depth
+    let depth = plane_depth
         .as_ref()
         .map(|d| d.cropped(Rect { x1: area.x1 / 2, y1: area.y1 / 2, x2: area.x2 / 2, y2: area.y2 / 2 }).oriented(first.orientation()));
-    let codec = src.codec.clone();
-    Ok(RawStack {
-        first,
-        raw,
-        planes: out.image,
-        codec,
-        depth,
-        plane_depth: out.depth,
-        transforms: out.transforms,
-        crop: out.crop,
-        warnings: out.warnings,
-    })
+    Ok(RawStack { first, raw, planes, codec: src.codec.clone(), depth, plane_depth, transforms, crop, warnings: out.warnings })
+}
+
+/// 2×2 mean.
+fn half(d: &Plane16) -> Plane16 {
+    let mut out = Plane16::new(d.w / 2, d.h / 2);
+    for y in 0..out.h {
+        for x in 0..out.w {
+            let s: u32 = [(0, 0), (1, 0), (0, 1), (1, 1)].iter().map(|&(dx, dy)| d.data[(2 * y + dy) * d.w + 2 * x + dx] as u32).sum();
+            out.data[y * out.w + x] = ((s + 2) / 4) as u16;
+        }
+    }
+    out
 }

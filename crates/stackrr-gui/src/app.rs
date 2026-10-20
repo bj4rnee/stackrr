@@ -200,6 +200,7 @@ impl App {
             look: s.look,
             params,
             hot_pixels: settings.hot_pixels().filter(|_| s.raw),
+            raw_merge: settings.raw_merge(),
             icc: s.icc.clone(),
             cancel: cancel.clone(),
         });

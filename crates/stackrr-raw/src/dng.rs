@@ -1,15 +1,16 @@
 use crate::decode::{RawFile, crop_rect};
 use crate::develop::develop_binned;
 use crate::look::Look;
-use anyhow::{Context, Result};
+use anyhow::Result;
 use rawler::RawImage;
 use rawler::RawImageData;
 use rawler::dng::writer::DngWriter;
 use rawler::dng::{CropMode, DNG_VERSION_V1_4, DngCompression, DngPhotometricConversion};
-use rawler::formats::tiff::Value;
+use rawler::formats::tiff::writer::DirectoryWriter;
+use rawler::formats::tiff::{CompressionMethod, PhotometricInterpretation, PreviewColorSpace, Rational, Value};
 use rawler::imgop::{Dim2, Point, Rect as RawRect};
 use rawler::rawimage::{BlackLevel, WhiteLevel};
-use rawler::tags::{ExifTag, TiffCommonTag};
+use rawler::tags::{DngTag, ExifTag, TiffCommonTag};
 use stackrr_core::{Image, Rect};
 use std::path::Path;
 
@@ -45,15 +46,46 @@ fn to_rgb8(img: &Image) -> image::DynamicImage {
     image::DynamicImage::ImageRgb8(image::RgbImage::from_raw(img.w as u32, img.h as u32, data).expect("buffer size"))
 }
 
-/// Write a stacked raw (see [`stacked_raw`]) as a CFA DNG.
+fn jpeg(img: &image::DynamicImage, quality: u8) -> Result<Vec<u8>> {
+    let mut buf = Vec::new();
+    img.write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, quality))?;
+    Ok(buf)
+}
+
+/// Tags of a strip holding a baseline JPEG (4:4:4 YCbCr) of `img`, written at `offset`.
+fn jpeg_ifd(ifd: &mut DirectoryWriter, img: &image::DynamicImage, offset: u32, len: usize) {
+    ifd.add_tag(TiffCommonTag::ImageWidth, img.width());
+    ifd.add_tag(TiffCommonTag::ImageLength, img.height());
+    ifd.add_tag(TiffCommonTag::BitsPerSample, [8u16, 8, 8]);
+    ifd.add_tag(TiffCommonTag::Compression, CompressionMethod::ModernJPEG);
+    ifd.add_tag(TiffCommonTag::PhotometricInt, PhotometricInterpretation::YCbCr);
+    ifd.add_tag(TiffCommonTag::SamplesPerPixel, 3u16);
+    ifd.add_tag(TiffCommonTag::RowsPerStrip, img.height());
+    ifd.add_tag(TiffCommonTag::StripOffsets, offset);
+    ifd.add_tag(TiffCommonTag::StripByteCounts, len as u32);
+    ifd.add_tag(ExifTag::PlanarConfiguration, 1u16);
+    ifd.add_tag(ExifTag::YCbCrSubSampling, [1u16, 1]);
+    ifd.add_tag(ExifTag::YCbCrPositioning, 1u16);
+    ifd.add_tag(ExifTag::ReferenceBlackWhite, [0, 255, 128, 255, 128, 255].map(|v| Rational::new(v, 1)).as_slice());
+    ifd.add_tag(DngTag::PreviewColorSpace, PreviewColorSpace::SRgb);
+}
+
+/// Write a stacked raw (see [`stacked_raw`]) as a CFA DNG with a JPEG thumbnail and preview.
 pub fn write_cfa_dng(path: &Path, image: &RawImage, out: &DngOut) -> Result<()> {
-    let file = std::io::BufWriter::new(std::fs::File::create(path).with_context(|| format!("creating {}", path.display()))?);
+    stackrr_io::write_atomic(path, |file| write_dng(file, image, out))
+}
+
+fn write_dng(file: std::io::BufWriter<std::fs::File>, image: &RawImage, out: &DngOut) -> Result<()> {
     let mut dng = DngWriter::new(file, DNG_VERSION_V1_4)?;
-    let preview = develop_binned(image, &out.look, Some(1024)).map(|p| to_rgb8(&p));
-    match &preview {
-        Ok(p) => dng.thumbnail(p)?,
-        Err(_) => dng.thumbnail(&image::DynamicImage::new_rgb8(240, 120))?,
-    }
+    let preview = develop_binned(image, &out.look, Some(1024)).map(|p| to_rgb8(&p)).ok();
+    let thumb = match &preview {
+        Some(p) => p.resize(256, 256, image::imageops::FilterType::Lanczos3),
+        None => image::DynamicImage::new_rgb8(256, 192),
+    };
+    let data = jpeg(&thumb, 90)?;
+    let offset = dng.dng.write_data(&data)?;
+    dng.root_ifd_mut().add_tag(TiffCommonTag::NewSubFileType, 1u32);
+    jpeg_ifd(dng.root_ifd_mut(), &thumb, offset, data.len());
     {
         let mut raw = dng.subframe(0);
         raw.raw_image(image, CropMode::Best, DngCompression::Lossless, DngPhotometricConversion::Original, 1)?;
@@ -62,9 +94,11 @@ pub fn write_cfa_dng(path: &Path, image: &RawImage, out: &DngOut) -> Result<()> 
         raw.ifd_mut().copy_with_override(tags.iter().map(|(t, v)| (t, v)));
         raw.finalize()?;
     }
-    if let Ok(p) = &preview {
+    if let Some(p) = &preview {
+        let data = jpeg(p, 85)?;
+        let offset = dng.dng.write_data(&data)?;
         let mut pv = dng.subframe(1);
-        pv.preview(p, 0.85)?;
+        jpeg_ifd(pv.ifd_mut(), p, offset, data.len());
         pv.finalize()?;
     }
     dng.load_base_tags(image)?;

@@ -8,9 +8,11 @@ Focus stacking for macro and product photography: a desktop app and a command li
   full resolution)
 - Alignment of shift, scale, rotation and brightness between neighbouring frames, auto crop,
   transforms saved as JSON and reusable
-- Camera raws stacked in the sensor's colour mosaic and saved as DNG, so demosaicing, denoising and
-  lens corrections stay in the raw editor; hot-pixel correction. Raws are shown, previewed in the
-  DNG and exported as TIFF with a tone curve fitted to the camera's own JPEG rendering
+- Camera raws demosaiced for alignment and merging, sampled back into the sensor's colour mosaic
+  and saved as DNG, so demosaicing, denoising and lens corrections stay in the raw editor (a faster
+  merge of the half-resolution colour planes is optional); hot-pixel correction. Raws are shown,
+  previewed in the DNG and exported as TIFF with a tone curve fitted to the camera's own JPEG
+  rendering
 - TIFF, PNG and JPEG in and out, 8 or 16 bit, with ICC profile and camera EXIF carried over
 - 16-bit depth maps, aligned frames as layers (opaque, effective regions or a blend pyramid) and
   animated GIFs of the frames
@@ -42,6 +44,7 @@ bar; Help | Keyboard Shortcuts lists the shortcuts.
 ```sh
 stackrr stack photos/ -o stacked.tif -m b -r 8 -s 4
 stackrr stack raws/ -o stacked.dng
+stackrr stack raws/ -o stacked.dng --raw-merge planes
 stackrr stack photos/ -o stacked.tif --depth-out depth.png --transforms-out transforms.json
 stackrr stack photos/ -o stacked.tif --layers-out layers/ --layer-alpha regions --animation-out stack.gif
 stackrr compare a.tif b.tif --diff diff.png

@@ -122,6 +122,7 @@ pub struct RenderJob {
     pub look: Look,
     pub params: Params,
     pub hot_pixels: Option<HotPixels>,
+    pub raw_merge: stackrr_raw::RawMerge,
     pub icc: Option<Vec<u8>>,
     pub cancel: Cancel,
 }
@@ -293,8 +294,7 @@ impl Jobs {
                     if let Some(h) = hot {
                         stackrr_raw::cfa::fix_hot_pixels(&mut file.image, h)?;
                     }
-                    let planes = stackrr_raw::cfa_frame(&file.image, &edit.codec)?;
-                    let image = Image16::from_unit(&stackrr_core::stack::aligned(&planes, &transform, Kernel::Lanczos3));
+                    let image = Image16::from_unit(&stackrr_raw::aligned_planes(&file.image, &edit.codec, &transform)?);
                     let developed = stackrr_raw::develop(&edit.raw(&image, &[(0, 0, image.w, image.h)])?, &edit.look, None)?;
                     let levels = display::levels(display::color_image(&developed.oriented(edit.orientation), &DisplayTransform::default()), 64);
                     return Ok(Box::new(AlignedSource { image, levels }));
@@ -393,7 +393,7 @@ fn render_images(job: &RenderJob, progress: &RenderProgress) -> anyhow::Result<R
 
 fn render_raw(job: &RenderJob, progress: &RenderProgress) -> anyhow::Result<Rendered> {
     let params = Params { depth_map: true, warp_kernel: Kernel::Lanczos3, ..job.params.clone() };
-    let s = stackrr_raw::stack_raw(job.files.clone(), &params, job.hot_pixels, progress)?;
+    let s = stackrr_raw::stack_raw(job.files.clone(), &params, job.hot_pixels, job.raw_merge, progress)?;
     let rgb = stackrr_raw::develop(&s.raw, &job.look, None)?.oriented(s.first.orientation());
     let raw = RawRender {
         stacked: s.raw,

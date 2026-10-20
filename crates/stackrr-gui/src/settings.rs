@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use stackrr_core::depth::LayerAlpha;
 use stackrr_core::{Fixes, Limits, Method, Params};
-use stackrr_raw::HotPixels;
+use stackrr_raw::{HotPixels, RawMerge};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -16,6 +16,8 @@ pub struct StackSettings {
     pub fixes: Fixes,
     pub hot_pixels: bool,
     pub hot_threshold: f32,
+    /// Merge raws as half-resolution colour planes instead of demosaiced frames.
+    pub raw_planes: bool,
 }
 
 impl Default for StackSettings {
@@ -31,6 +33,7 @@ impl Default for StackSettings {
             fixes: Fixes::default(),
             hot_pixels: false,
             hot_threshold: HotPixels::default().threshold,
+            raw_planes: false,
         }
     }
 }
@@ -52,6 +55,10 @@ impl StackSettings {
 
     pub fn hot_pixels(&self) -> Option<HotPixels> {
         self.hot_pixels.then(|| HotPixels { threshold: self.hot_threshold, ..HotPixels::default() })
+    }
+
+    pub fn raw_merge(&self) -> RawMerge {
+        if self.raw_planes { RawMerge::Planes } else { RawMerge::Demosaiced }
     }
 
     pub fn label(&self) -> String {

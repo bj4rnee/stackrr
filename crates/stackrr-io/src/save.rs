@@ -2,6 +2,7 @@ use crate::metadata::{Metadata, encode};
 use anyhow::{Context, Result, bail};
 use image::{ExtendedColorType, ImageBuffer, ImageEncoder, Luma};
 use stackrr_core::{Image, Plane16};
+use std::fs::File;
 use std::io::{BufWriter, Seek, Write};
 use std::path::Path;
 use tiff::encoder::{DirectoryEncoder, TiffEncoder, TiffKindStandard, colortype};
@@ -18,6 +19,24 @@ pub struct SaveOptions<'a> {
     pub software: Option<&'a str>,
 }
 
+/// Write `path` through a hidden file in the same folder that replaces it once complete, so other
+/// programs never see a partial file.
+pub fn write_atomic<T>(path: &Path, write: impl FnOnce(BufWriter<File>) -> Result<T>) -> Result<T> {
+    let name = path.file_name().with_context(|| format!("{} has no file name", path.display()))?.to_string_lossy();
+    let tmp = path.with_file_name(format!(".{name}.partial"));
+    let file = BufWriter::new(File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?);
+    match write(file) {
+        Ok(v) => {
+            std::fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))?;
+            Ok(v)
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            Err(e)
+        }
+    }
+}
+
 /// Save RGB or RGBA as 8 or 16 bit (TIFF, PNG or JPEG by extension) with ICC profile and
 /// metadata.
 pub fn save_image(img: &Image, path: &Path, opts: &SaveOptions) -> Result<()> {
@@ -28,9 +47,8 @@ pub fn save_image(img: &Image, path: &Path, opts: &SaveOptions) -> Result<()> {
     if alpha && !matches!(ext.as_str(), "tif" | "tiff" | "png") {
         bail!("{} cannot store transparency", path.display());
     }
-    let file = BufWriter::new(std::fs::File::create(path).with_context(|| format!("creating {}", path.display()))?);
     let png = |file| image::codecs::png::PngEncoder::new(file);
-    match (ext.as_str(), opts.bits) {
+    write_atomic(path, |file| match (ext.as_str(), opts.bits) {
         ("tif" | "tiff", 8) => write_tiff::<colortype::RGB8, _>(file, w, h, &to_rgb8(img, opts.round8), alpha, opts),
         ("tif" | "tiff", 16) => write_tiff::<colortype::RGB16, _>(file, w, h, &to_rgb16(img), alpha, opts),
         ("png", 8) => {
@@ -45,22 +63,23 @@ pub fn save_image(img: &Image, path: &Path, opts: &SaveOptions) -> Result<()> {
         }
         (_, 8 | 16) => bail!("unsupported output format: {}", path.display()),
         (_, b) => bail!("unsupported bit depth {b}"),
-    }
+    })
 }
 
 /// An animated GIF that loops forever; frames are RGB with their delay in milliseconds.
 pub fn save_gif(frames: &[(Image, u32)], path: &Path) -> Result<()> {
     use image::codecs::gif::{GifEncoder, Repeat};
-    let file = BufWriter::new(std::fs::File::create(path).with_context(|| format!("creating {}", path.display()))?);
-    let mut enc = GifEncoder::new_with_speed(file, 10);
-    enc.set_repeat(Repeat::Infinite)?;
-    for (img, ms) in frames {
-        assert_eq!(img.c, 3);
-        let rgba: Vec<u8> = img.data.chunks(3).flat_map(|p| [to_u8(p[0], true), to_u8(p[1], true), to_u8(p[2], true), 255]).collect();
-        let buf = image::RgbaImage::from_raw(img.w as u32, img.h as u32, rgba).context("frame size")?;
-        enc.encode_frame(image::Frame::from_parts(buf, 0, 0, image::Delay::from_numer_denom_ms(*ms, 1)))?;
-    }
-    Ok(())
+    write_atomic(path, |file| {
+        let mut enc = GifEncoder::new_with_speed(file, 10);
+        enc.set_repeat(Repeat::Infinite)?;
+        for (img, ms) in frames {
+            assert_eq!(img.c, 3);
+            let rgba: Vec<u8> = img.data.chunks(3).flat_map(|p| [to_u8(p[0], true), to_u8(p[1], true), to_u8(p[2], true), 255]).collect();
+            let buf = image::RgbaImage::from_raw(img.w as u32, img.h as u32, rgba).context("frame size")?;
+            enc.encode_frame(image::Frame::from_parts(buf, 0, 0, image::Delay::from_numer_denom_ms(*ms, 1)))?;
+        }
+        Ok(())
+    })
 }
 
 #[inline]
@@ -144,8 +163,7 @@ where
 }
 
 pub fn save_gray16(p: &Plane16, path: &Path) -> Result<()> {
-    ImageBuffer::<Luma<u16>, _>::from_raw(p.w as u32, p.h as u32, p.data.clone())
-        .context("plane size")?
-        .save(path)
-        .with_context(|| format!("writing {}", path.display()))
+    let img = ImageBuffer::<Luma<u16>, _>::from_raw(p.w as u32, p.h as u32, p.data.clone()).context("plane size")?;
+    let format = image::ImageFormat::from_path(path)?;
+    write_atomic(path, |mut file| img.write_to(&mut file, format).with_context(|| format!("writing {}", path.display())))
 }

@@ -1,4 +1,4 @@
-use crate::cfa::{CfaCodec, HotPixels, cfa_frame, cfa_mosaic, fix_hot_pixels, mosaic_scale};
+use crate::cfa::{CfaCodec, HotPixels, aligned_planes, cfa_mosaic, fix_hot_pixels, mosaic_scale};
 use crate::decode::decode;
 use crate::develop::develop;
 use crate::look::Look;
@@ -33,7 +33,7 @@ impl FrameView<'_> {
                 if let Some(h) = hot_pixels {
                     fix_hot_pixels(&mut file.image, *h)?;
                 }
-                let planes = stackrr_core::stack::aligned(&cfa_frame(&file.image, codec)?, t, Kernel::Lanczos3);
+                let planes = aligned_planes(&file.image, codec, t)?;
                 let mut raw = (*stacked).clone();
                 raw.data = RawImageData::Integer(cfa_mosaic(&planes, codec, stacked, mosaic_scale(codec.white))?);
                 Ok(develop(&raw, look, None)?.oriented(*orientation))

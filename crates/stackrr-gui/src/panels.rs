@@ -337,7 +337,8 @@ fn stack_settings(app: &mut App, ui: &mut Ui) {
                 slider_row(ui, "Threshold", &mut t, 0.01..=0.5, 0.01, true, "Minimum level as a fraction of the raw range");
                 st.hot_threshold = t as f32;
             });
-            ui.label(RichText::new("Raw stacks are merged in the sensor's colour mosaic and saved as DNG, so demosaicing, denoising and lens corrections stay in your raw editor.").size(12.0).color(theme::TEXT_DIM));
+            check_row(ui, &mut st.raw_planes, "Merge colour planes").on_hover_text("Faster half-resolution merge; thin detail can break up");
+            ui.label(RichText::new("The result is sampled back into the sensor's colour mosaic and saved as DNG, so demosaicing, denoising and lens corrections stay in your raw editor.").size(12.0).color(theme::TEXT_DIM));
         });
     }
 
