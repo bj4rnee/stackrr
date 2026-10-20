@@ -1,0 +1,16 @@
+[package]
+name = "stackrr-raw"
+description = "Camera raw input, CFA stacking and DNG output for stackrr"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+stackrr-core.workspace = true
+stackrr-io.workspace = true
+anyhow.workspace = true
+image.workspace = true
+kamadak-exif.workspace = true
+rawler.workspace = true
+rayon.workspace = true

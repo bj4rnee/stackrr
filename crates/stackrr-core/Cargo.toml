@@ -1,0 +1,12 @@
+[package]
+name = "stackrr-core"
+description = "Focus stacking algorithms: alignment, focus measures, depth maps, pyramid methods, retouching"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rayon.workspace = true
+serde.workspace = true
+thiserror.workspace = true

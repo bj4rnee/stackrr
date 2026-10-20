@@ -1,0 +1,17 @@
+[package]
+name = "stackrr-io"
+description = "Image file input and output for stackrr"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+stackrr-core.workspace = true
+anyhow.workspace = true
+image.workspace = true
+kamadak-exif.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tiff = "0.11"

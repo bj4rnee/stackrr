@@ -1,0 +1,28 @@
+[package]
+name = "stackrr-gui"
+description = "Focus stacking desktop app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "stackrr-gui"
+path = "src/main.rs"
+
+[dependencies]
+stackrr-core.workspace = true
+stackrr-io.workspace = true
+stackrr-raw.workspace = true
+anyhow.workspace = true
+eframe = { version = "0.37", features = ["persistence"] }
+image.workspace = true
+lucide-icons = "1.59"
+moxcms = "0.9"
+rawler.workspace = true
+rayon.workspace = true
+rfd = "0.17"
+serde.workspace = true

@@ -1,0 +1,153 @@
+//! Synthetic stack: frame k is sharp only in horizontal band k. Every method must reconstruct the
+//! sharp texture far better than any single frame, and the depth map must pick the right frame.
+
+use stackrr_core::depth::depth_step;
+use stackrr_core::{Fixes, Frame, Image, MemSource, Method, Params, StackOutput, stack};
+
+const W: usize = 240;
+const H: usize = 200;
+const N: usize = 5;
+
+fn texture() -> Image {
+    let mut s: u32 = 12345;
+    let mut img = Image::new(W, H, 3);
+    for y in 0..H {
+        for x in 0..W {
+            s = s.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            let n = ((s >> 16) & 0xff) as f32 / 255.0;
+            let stripes = if ((x / 6) + (y / 6)) % 2 == 0 { 0.25 } else { 0.0 };
+            let v = 0.2 + 0.5 * n * 0.6 + stripes;
+            let px = &mut img.data[(y * W + x) * 3..(y * W + x) * 3 + 3];
+            px[0] = v;
+            px[1] = v * 0.9 + 0.05;
+            px[2] = v * 0.8 + 0.1;
+        }
+    }
+    img
+}
+
+fn box_blur(img: &Image, r: usize) -> Image {
+    let mut out = img.clone();
+    for _ in 0..3 {
+        let src = out.clone();
+        for y in 0..H {
+            for x in 0..W {
+                for c in 0..3 {
+                    let mut acc = 0.0;
+                    let mut n = 0.0;
+                    for dy in -(r as i64)..=(r as i64) {
+                        for dx in -(r as i64)..=(r as i64) {
+                            let xx = (x as i64 + dx).clamp(0, W as i64 - 1) as usize;
+                            let yy = (y as i64 + dy).clamp(0, H as i64 - 1) as usize;
+                            acc += src.data[(yy * W + xx) * 3 + c];
+                            n += 1.0;
+                        }
+                    }
+                    out.data[(y * W + x) * 3 + c] = acc / n;
+                }
+            }
+        }
+    }
+    out
+}
+
+fn band(y: usize) -> usize {
+    y * N / H
+}
+
+fn frames() -> (Image, Vec<Frame>) {
+    let sharp = texture();
+    let blurred = box_blur(&sharp, 3);
+    let frames = (0..N)
+        .map(|k| {
+            let mut f = blurred.clone();
+            for y in 0..H {
+                if band(y) == k {
+                    let s = y * W * 3;
+                    f.data[s..s + W * 3].copy_from_slice(&sharp.data[s..s + W * 3]);
+                }
+            }
+            Frame::new(f, 32)
+        })
+        .collect();
+    (sharp, frames)
+}
+
+fn interior_mae(a: &Image, b: &Image) -> f32 {
+    let (mut s, mut n) = (0.0, 0.0);
+    for y in 0..H {
+        let in_band = (y * N) % H;
+        let margin = H / N / 4;
+        if in_band < margin * N || in_band > H - margin * N || !(8..=H - 8).contains(&y) {
+            continue;
+        }
+        for x in 12..W - 12 {
+            for c in 0..3 {
+                s += (a.data[(y * W + x) * 3 + c] - b.data[(y * W + x) * 3 + c]).abs();
+                n += 1.0;
+            }
+        }
+    }
+    s / n
+}
+
+fn run(method: Method, fixes: Fixes) -> StackOutput {
+    let (_, f) = frames();
+    let p =
+        Params { method, radius: 2.0, smoothing: 2.0, feathering: 3.0, fixes, depth_map: true, align: None, auto_crop: false, ..Params::default() };
+    stack(&MemSource(f), &p, &()).unwrap()
+}
+
+#[test]
+fn every_method_recovers_the_sharp_texture() {
+    let (sharp, f) = frames();
+    let single = interior_mae(&f[2].image, &sharp);
+    for m in Method::ALL {
+        let e = interior_mae(&run(m, Fixes::default()).image, &sharp);
+        assert!(e < 0.35 * single, "{m:?} error {e} vs single frame {single}");
+    }
+}
+
+#[test]
+fn depth_map_finds_the_sharp_frame() {
+    let d = run(Method::B, Fixes::default()).depth.unwrap();
+    let step = depth_step(N) as f32;
+    let (mut ok, mut total) = (0, 0);
+    for y in (0..H).step_by(4) {
+        let in_band = (y * N) % H;
+        if !(H / 4..=H - H / 4).contains(&in_band) {
+            continue;
+        }
+        for x in (20..W - 20).step_by(4) {
+            let k = (d.data[y * W + x] as f32 / step).round() as usize;
+            total += 1;
+            if k == band(y) {
+                ok += 1;
+            }
+        }
+    }
+    let frac = ok as f32 / total as f32;
+    assert!(frac > 0.9, "only {frac} of depth samples correct");
+}
+
+#[test]
+fn fixes_change_method_a() {
+    let base = run(Method::A, Fixes::default());
+    let fixed = run(Method::A, Fixes::all());
+    assert_ne!(base.image.data, fixed.image.data);
+    let (sharp, _) = frames();
+    assert!(interior_mae(&fixed.image, &sharp) < 0.1);
+}
+
+#[test]
+fn cancellation_stops_the_stack() {
+    struct Cancel;
+    impl stackrr_core::Progress for Cancel {
+        fn is_cancelled(&self) -> bool {
+            true
+        }
+    }
+    let (_, f) = frames();
+    let r = stack(&MemSource(f), &Params::default(), &Cancel);
+    assert!(matches!(r, Err(stackrr_core::Error::Cancelled)));
+}

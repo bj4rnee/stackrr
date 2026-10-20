@@ -1,0 +1,19 @@
+[package]
+name = "stackrr-cli"
+description = "Command line focus stacker"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "stackrr"
+path = "src/main.rs"
+
+[dependencies]
+stackrr-core.workspace = true
+stackrr-io.workspace = true
+stackrr-raw.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+rayon.workspace = true
