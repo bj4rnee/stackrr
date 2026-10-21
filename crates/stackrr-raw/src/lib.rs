@@ -6,6 +6,7 @@ pub mod develop;
 pub mod dng;
 pub mod look;
 pub mod metadata;
+mod rcd;
 pub mod stack;
 pub mod view;
 

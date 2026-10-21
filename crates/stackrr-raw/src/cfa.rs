@@ -4,10 +4,8 @@
 //! Either way the result is a mosaic of the sensor's layout.
 
 use crate::decode::{RawFile, decode, pixels_u16};
+use crate::rcd::rcd;
 use anyhow::{Result, bail};
-use rawler::imgop::sensor::Demosaic;
-use rawler::imgop::sensor::bayer::ppg::PPGDemosaic;
-use rawler::pixarray::PixF32;
 use rawler::rawimage::RawPhotometricInterpretation;
 use rawler::{RawImage, RawImageData};
 use rayon::prelude::*;
@@ -28,6 +26,10 @@ pub enum RawMerge {
     /// breaks up where frames are resampled.
     Planes,
 }
+
+/// Pedestal of raws without samples below black: the encoding's slope at black is then about 13,
+/// close to the sRGB toe.
+const MIN_PEDESTAL: f32 = 2e-3;
 
 /// Per-sample encoding of CFA data for stacking: black-subtracted, white-balanced with
 /// multipliers `≤ 1`, lifted by a pedestal so noise below black survives, gamma-encoded.
@@ -67,7 +69,7 @@ impl CfaCodec {
         let wmax = wb[0].max(wb[1]).max(wb[2]);
         let mult = color.map(|c| wb[c] / wmax);
         let black = [bl[0], bl[1], bl[2], bl[3]];
-        let pedestal = (0..4).map(|i| black[i] / (white - black[i])).fold(0.0f32, f32::max) * 1.25 + 1e-4;
+        let pedestal = depth_below_black(pixels_u16(raw)?, raw.width, black, white, mult) * 1.25 + MIN_PEDESTAL;
         Ok(Self { color, black, white, mult, pedestal, gamma: 2.2, merge: RawMerge::default() })
     }
 
@@ -102,6 +104,27 @@ impl CfaCodec {
     pub fn encoding(&self) -> Encoding {
         Encoding::PedestalGamma { pedestal: self.pedestal, gamma: self.gamma }
     }
+}
+
+/// Linear depth below black that all but the deepest 0.01 % of the mosaic's samples stay above.
+fn depth_below_black(px: &[u16], w: usize, black: [f32; 4], white: f32, mult: [f32; 4]) -> f32 {
+    let mut below: Vec<f32> = px
+        .par_chunks(w)
+        .enumerate()
+        .flat_map_iter(|(y, row)| {
+            row.iter().enumerate().filter_map(move |(x, &v)| {
+                let pos = (y % 2) * 2 + x % 2;
+                let d = (black[pos] - v as f32) / (white - black[pos]) * mult[pos];
+                (d > 0.0).then_some(d)
+            })
+        })
+        .collect();
+    let skip = px.len() / 10_000;
+    if below.len() <= skip {
+        return 0.0;
+    }
+    let k = below.len() - 1 - skip;
+    *below.select_nth_unstable_by(k, f32::total_cmp).1
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -195,12 +218,9 @@ pub fn cfa_frame(raw: &RawImage, codec: &CfaCodec) -> Result<Frame> {
     Ok(f)
 }
 
-/// The balanced mosaic demosaiced (PPG) at full resolution and encoded like the planes. Every
+/// The balanced mosaic demosaiced (RCD) at full resolution and encoded like the planes. Every
 /// sample keeps its value in its own colour.
 pub fn rgb_frame(raw: &RawImage, codec: &CfaCodec) -> Result<Frame> {
-    let RawPhotometricInterpretation::Cfa(cfg) = &raw.photometric else {
-        bail!("not a CFA raw");
-    };
     let px = pixels_u16(raw)?;
     let (w, h) = (raw.width, raw.height);
     let mut lin = vec![0f32; w * h];
@@ -209,8 +229,7 @@ pub fn rgb_frame(raw: &RawImage, codec: &CfaCodec) -> Result<Frame> {
             *o = codec.linear(v as f32, (y % 2) * 2 + x % 2);
         }
     });
-    let mosaic = PixF32::new_with(lin, w, h);
-    let mut data = PPGDemosaic::new().demosaic(&mosaic, &cfg.cfa, &cfg.colors, mosaic.rect()).flatten();
+    let mut data = rcd(&lin, w, h, codec.color);
     data.par_iter_mut().for_each(|v| *v = codec.encode_linear(*v));
     let mut f = Frame::new(Image { w, h, c: 3, data }, 16);
     f.encoding = codec.encoding();
@@ -364,6 +383,18 @@ mod tests {
                 assert!((c.decode(z, pos) - v).abs() < 0.02, "pos {pos} v {v} -> {}", c.decode(z, pos));
             }
         }
+    }
+
+    #[test]
+    fn depth_below_black_ignores_the_deepest_samples() {
+        let (w, h) = (100, 200);
+        let mut m = vec![300u16; w * h];
+        assert_eq!(depth_below_black(&m, w, [254.0; 4], 4000.0, [1.0; 4]), 0.0);
+        m[0] = 0;
+        assert_eq!(depth_below_black(&m, w, [254.0; 4], 4000.0, [1.0; 4]), 0.0);
+        m[1..20].fill(240);
+        let d = depth_below_black(&m, w, [254.0; 4], 4000.0, [1.0; 4]);
+        assert!((d - 14.0 / 3746.0).abs() < 1e-6, "{d}");
     }
 
     #[test]

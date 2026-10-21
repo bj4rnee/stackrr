@@ -9,8 +9,11 @@ rust-version.workspace = true
 [dependencies]
 stackrr-core.workspace = true
 anyhow.workspace = true
+gif = "0.14"
 image.workspace = true
+imagequant = "4.4"
 kamadak-exif.workspace = true
+libwebp-sys = "0.14"
 rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true

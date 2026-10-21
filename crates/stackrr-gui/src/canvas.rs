@@ -281,7 +281,16 @@ fn paint_output(app: &mut App, ui: &mut Ui, pane: Rect) {
             match &mut o.state {
                 OutputState::Done(d) => {
                     let layer: &mut Layer = if depth { d.depth_layer.as_mut().unwrap_or(&mut d.layer) } else { &mut d.layer };
-                    layer.paint(ui, &painter, &app.view, pane, Color32::WHITE);
+                    let fill = match o.assembly.as_mut().filter(|_| !depth) {
+                        Some(a) => a.paint(ui, &painter, &app.view, pane),
+                        None => 1.0,
+                    };
+                    layer.paint(ui, &painter, &app.view, pane, Color32::WHITE.gamma_multiply(fill));
+                    if fill < 1.0 {
+                        ui.ctx().request_repaint();
+                    } else {
+                        o.assembly = None;
+                    }
                     if let (true, Some(k)) = (source_map, k) {
                         let step = frame_code(method, &fixes, 1, n).max(1);
                         paint_source_map(ui, &painter, &app.view, pane, d, frame_code(method, &fixes, k, n), step);

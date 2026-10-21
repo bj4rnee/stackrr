@@ -147,7 +147,7 @@ pub struct Args {
     /// tif or png
     #[arg(long, default_value = "tif")]
     layer_format: String,
-    /// Write an animated GIF of the aligned frames and the result
+    /// Write an animation of the aligned frames and the result (.webp, or .gif for older viewers)
     #[arg(long)]
     animation_out: Option<PathBuf>,
     /// Longer side of the animation in pixels

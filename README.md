@@ -8,18 +8,18 @@ Focus stacking for macro and product photography: a desktop app and a command li
   full resolution)
 - Alignment of shift, scale, rotation and brightness between neighbouring frames, auto crop,
   transforms saved as JSON and reusable
-- Camera raws demosaiced for alignment and merging, sampled back into the sensor's colour mosaic
-  and saved as DNG, so demosaicing, denoising and lens corrections stay in the raw editor (a faster
-  merge of the half-resolution colour planes is optional); hot-pixel correction. Raws are shown,
-  previewed in the DNG and exported as TIFF with a tone curve fitted to the camera's own JPEG
+- Camera raws demosaiced (RCD) for alignment and merging, sampled back into the sensor's colour
+  mosaic and saved as DNG, so demosaicing, denoising and lens corrections stay in the raw editor (a
+  faster merge of the half-resolution colour planes is optional); hot-pixel correction. Raws are
+  shown, previewed in the DNG and exported as TIFF with a tone curve fitted to the camera's own JPEG
   rendering
 - TIFF, PNG and JPEG in and out, 8 or 16 bit, with ICC profile and camera EXIF carried over
 - 16-bit depth maps, aligned frames as layers (opaque, effective regions or a blend pyramid) and
-  animated GIFs of the frames
-- Desktop app: live preview while adjusting parameters, background renders at full resolution that
-  build up on screen, source and result side by side, retouching of colour and raw outputs (copy
-  from source, clone, erase) with colour tolerance, undo and a source map, projects that keep
-  sources, parameters, alignment and strokes
+  animations of the frames (WebP, or GIF with a shared dithered palette)
+- Desktop app: live preview while adjusting parameters, background renders at full resolution
+  shown as the sharp detail of each frame lighting up until the result fills in, source and result
+  side by side, retouching of colour and raw outputs (copy from source, clone, erase) with colour
+  tolerance, undo and a source map, projects that keep sources, parameters, alignment and strokes
 
 ## Build
 
@@ -46,7 +46,7 @@ stackrr stack photos/ -o stacked.tif -m b -r 8 -s 4
 stackrr stack raws/ -o stacked.dng
 stackrr stack raws/ -o stacked.dng --raw-merge planes
 stackrr stack photos/ -o stacked.tif --depth-out depth.png --transforms-out transforms.json
-stackrr stack photos/ -o stacked.tif --layers-out layers/ --layer-alpha regions --animation-out stack.gif
+stackrr stack photos/ -o stacked.tif --layers-out layers/ --layer-alpha regions --animation-out stack.webp
 stackrr compare a.tif b.tif --diff diff.png
 ```
 
@@ -76,6 +76,12 @@ with renders of Helicon Focus 9 and run when `STACKRR_CORPUS` names a folder wit
 
 ## Licence
 
-MIT, see [LICENSE](LICENSE). Notable dependency licences: [rawler](https://github.com/dnglab/dnglab)
-LGPL-2.1, [Lucide](https://lucide.dev) icons ISC, kamadak-exif BSD-2-Clause, moxcms BSD-3-Clause or
-Apache-2.0, [muda](https://github.com/tauri-apps/muda) (macOS menu bar) MIT or Apache-2.0.
+Copyright (C) 2026 bj4rnee. stackrr is free software under the GNU General Public License,
+version 3 or (at your option) any later version, see [LICENSE](LICENSE).
+
+RCD demosaicing (Luis Sanz Rodríguez) is ported from [darktable](https://www.darktable.org)
+(GPL-3.0-or-later). Notable dependency licences: [rawler](https://github.com/dnglab/dnglab)
+LGPL-2.1, [libwebp](https://chromium.googlesource.com/webm/libwebp) BSD-3-Clause,
+[libimagequant](https://pngquant.org/lib) GPL-3.0-or-later, [Lucide](https://lucide.dev) icons ISC,
+kamadak-exif BSD-2-Clause, moxcms BSD-3-Clause or Apache-2.0,
+[muda](https://github.com/tauri-apps/muda) (macOS menu bar) MIT or Apache-2.0.

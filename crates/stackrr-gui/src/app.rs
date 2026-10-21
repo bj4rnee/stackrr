@@ -363,11 +363,16 @@ impl App {
             }
             Msg::Rendered { id, result, elapsed } => {
                 let Some(o) = self.outputs.iter_mut().find(|o| o.id == id) else { return };
-                o.assembly = None;
+                if result.is_err() {
+                    o.assembly = None;
+                }
                 o.state = match result {
                     Ok(r) => {
                         let r = *r;
                         let offset = output_offset(&r);
+                        if let Some(a) = &mut o.assembly {
+                            a.finish(&r.levels, r.image.w, offset);
+                        }
                         let layer = Layer::new(format!("out:{id}"), r.levels.clone(), 1.0, offset);
                         let depth_layer = r.depth_levels.clone().map(|l| {
                             let scale = r.image.w as f32 / l[0].size[0] as f32;

@@ -1,4 +1,5 @@
-use crate::save::{SaveOptions, save_gif, save_image};
+use crate::animation::save_animation;
+use crate::save::{SaveOptions, save_image};
 use anyhow::{Result, bail};
 use rayon::prelude::*;
 use stackrr_core::resample::{Kernel, fit_within, resize_to};
@@ -47,7 +48,8 @@ pub fn write_layers(
     })
 }
 
-/// An animated GIF of `n` frames and the result, scaled to fit `side` pixels.
+/// An animation of `n` frames and the result, scaled to fit `side` pixels; WebP or GIF by the
+/// extension of `path`.
 pub fn write_animation(path: &Path, n: usize, frame: impl Fn(usize) -> Result<Image> + Sync, result: &Image, side: usize) -> Result<()> {
     let small = |img: &Image| {
         let (w, h) = fit_within(img.w, img.h, side);
@@ -62,5 +64,5 @@ pub fn write_animation(path: &Path, n: usize, frame: impl Fn(usize) -> Result<Im
         }
     }
     frames.push((shown, 2000));
-    save_gif(&frames, path)
+    save_animation(&frames, path)
 }

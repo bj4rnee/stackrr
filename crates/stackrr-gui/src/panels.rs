@@ -566,11 +566,11 @@ fn export(app: &mut App, ui: &mut Ui) {
     }
     if ui
         .add(egui::Button::new(icons::with_label(Icon::Film, "Save animation…")).min_size(full))
-        .on_hover_text("Animated GIF of the aligned frames and the result")
+        .on_hover_text("Animated WebP (or GIF) of the aligned frames and the result")
         .clicked()
     {
         let Some(o) = app.outputs.iter().find(|o| o.id == id) else { return };
-        app.dialogs.request(Request::save(Purpose::SaveAnimation(id), default_name(o, "gif", "_animation"), ("GIF", &["gif"])));
+        app.dialogs.request(Request::save(Purpose::SaveAnimation(id), default_name(o, "webp", "_animation"), ("Animation", &["webp", "gif"])));
     }
 }
 

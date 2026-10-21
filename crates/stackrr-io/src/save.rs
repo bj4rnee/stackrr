@@ -66,22 +66,6 @@ pub fn save_image(img: &Image, path: &Path, opts: &SaveOptions) -> Result<()> {
     })
 }
 
-/// An animated GIF that loops forever; frames are RGB with their delay in milliseconds.
-pub fn save_gif(frames: &[(Image, u32)], path: &Path) -> Result<()> {
-    use image::codecs::gif::{GifEncoder, Repeat};
-    write_atomic(path, |file| {
-        let mut enc = GifEncoder::new_with_speed(file, 10);
-        enc.set_repeat(Repeat::Infinite)?;
-        for (img, ms) in frames {
-            assert_eq!(img.c, 3);
-            let rgba: Vec<u8> = img.data.chunks(3).flat_map(|p| [to_u8(p[0], true), to_u8(p[1], true), to_u8(p[2], true), 255]).collect();
-            let buf = image::RgbaImage::from_raw(img.w as u32, img.h as u32, rgba).context("frame size")?;
-            enc.encode_frame(image::Frame::from_parts(buf, 0, 0, image::Delay::from_numer_denom_ms(*ms, 1)))?;
-        }
-        Ok(())
-    })
-}
-
 #[inline]
 pub fn to_u8(v: f32, round: bool) -> u8 {
     let v = v.clamp(0.0, 1.0);
