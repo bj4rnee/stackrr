@@ -173,9 +173,9 @@ fn sources(app: &mut App, ui: &mut Ui) {
                 }
             }
             let info = match &src.state {
-                SourceState::Ready(r) => format!("{} | {}×{} | {}-bit", i + 1, r.size.0, r.size.1, r.bits),
-                SourceState::Loading => format!("{} | loading", i + 1),
-                SourceState::Failed(_) => format!("{} | cannot be read", i + 1),
+                SourceState::Ready(r) => format!("{}  |  {}×{}  |  {}-bit", i + 1, r.size.0, r.size.1, r.bits),
+                SourceState::Loading => format!("{}  |  loading", i + 1),
+                SourceState::Failed(_) => format!("{}  |  cannot be read", i + 1),
             };
             let x = thumb_rect.max.x + 10.0;
             let color = if src.enabled { theme::TEXT } else { theme::TEXT_DIM };
@@ -197,10 +197,11 @@ fn sources(app: &mut App, ui: &mut Ui) {
 
 fn method_info(m: Method) -> &'static str {
     match m {
-        Method::A => "Weighted by local contrast. Good for short stacks; keeps colour and contrast.",
-        Method::B => "Depth map. Best for textures on smooth surfaces; needs frames in order.",
-        Method::C => "Pyramid. Handles crossing details and deep stacks; may add contrast and glare.",
-        Method::BLegacy => "Depth map merged at full resolution. Fast; can show artefacts on smooth backgrounds.",
+        Method::A => "Weighted by local contrast. Good for short stacks. Keeps color and contrast.",
+        Method::B => "Depth map. Best for textures on smooth surfaces. Needs frames in order.",
+        Method::C => "Pyramid. Handles crossing details and deep stacks. May add contrast and glare.",
+        Method::D => "Pyramid by local energy. Keeps thin hairs over busy backgrounds. Smoothing calms grain in flat areas.",
+        Method::BLegacy => "Depth map merged at full resolution. Fast. Can show artifacts on smooth backgrounds.",
     }
 }
 
@@ -223,16 +224,14 @@ fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, items: &[(T, &str,
     changed
 }
 
-fn slider_row(ui: &mut Ui, label: &str, value: &mut f64, range: std::ops::RangeInclusive<f64>, step: f64, enabled: bool, tip: &str) {
-    ui.add_enabled_ui(enabled, |ui| {
-        ui.horizontal(|ui| {
-            let (rect, _) = ui.allocate_exact_size(vec2(78.0, 20.0), Sense::hover());
-            let color = if enabled { theme::TEXT } else { theme::TEXT_DIM };
-            ui.painter().text(rect.left_center(), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(13.5), color);
-            ui.spacing_mut().slider_width = (ui.available_width() - 56.0).max(60.0);
-            let decimals = (-step.log10()).ceil().max(0.0) as usize;
-            ui.name_inputs(label, |ui| ui.add(Slider::new(value, range).step_by(step).fixed_decimals(decimals)).on_hover_text(tip));
-        });
+/// A labeled slider. Callers leave out sliders that have no effect instead of disabling them.
+fn slider_row(ui: &mut Ui, label: &str, value: &mut f64, range: std::ops::RangeInclusive<f64>, step: f64, tip: &str) {
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(vec2(78.0, 20.0), Sense::hover());
+        ui.painter().text(rect.left_center(), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(13.5), theme::TEXT);
+        ui.spacing_mut().slider_width = (ui.available_width() - 56.0).max(60.0);
+        let decimals = (-step.log10()).ceil().max(0.0) as usize;
+        ui.name_inputs(label, |ui| ui.add(Slider::new(value, range).step_by(step).fixed_decimals(decimals)).on_hover_text(tip));
     });
 }
 
@@ -240,7 +239,12 @@ fn stack_settings(app: &mut App, ui: &mut Ui) {
     let raw = app.session.as_ref().is_some_and(|s| s.raw);
     let st = &mut app.prefs.stack;
     section(ui, "Method");
-    let mut items = vec![(Method::A, "A", "Weighted average"), (Method::B, "B", "Depth map"), (Method::C, "C", "Pyramid")];
+    let mut items = vec![
+        (Method::A, "A", "Weighted average"),
+        (Method::B, "B", "Depth map"),
+        (Method::C, "C", "Pyramid"),
+        (Method::D, "D", "Pyramid by local energy"),
+    ];
     if app.prefs.show_legacy || st.method == Method::BLegacy {
         items.push((Method::BLegacy, "B legacy", "Depth map, merged at full resolution"));
     }
@@ -248,33 +252,38 @@ fn stack_settings(app: &mut App, ui: &mut Ui) {
     ui.add_space(2.0);
     ui.label(RichText::new(method_info(st.method)).size(12.0).color(theme::TEXT_DIM));
     ui.add_space(8.0);
-    slider_row(
-        ui,
-        "Radius",
-        &mut st.radius,
-        1.0..=50.0,
-        1.0,
-        st.method.uses_radius(),
-        "Size of the area analysed around every pixel. Small values keep fine detail, large values reduce halos.",
-    );
-    let smoothing_used = st.method.uses_smoothing() || st.fixes.a_weighted_average;
-    slider_row(
-        ui,
-        "Smoothing",
-        &mut st.smoothing,
-        1.0..=10.0,
-        1.0,
-        smoothing_used,
-        "How sharp areas are blended; for depth-map methods, how much the depth map is smoothed.",
-    );
+    if st.method.uses_radius() {
+        slider_row(
+            ui,
+            "Radius",
+            &mut st.radius,
+            1.0..=50.0,
+            1.0,
+            "Size of the area analyzed around every pixel. Small values keep fine detail, large values reduce halos.",
+        );
+    }
+    if st.method.uses_smoothing() || st.fixes.a_weighted_average {
+        slider_row(
+            ui,
+            "Smoothing",
+            &mut st.smoothing,
+            1.0..=10.0,
+            1.0,
+            if st.method == Method::D {
+                "Blends frames of similar sharpness. 1 picks single frames, higher values give less grain in flat areas and slightly softer detail."
+            } else {
+                "How sharp areas are blended. For depth-map methods, how much the depth map is smoothed."
+            },
+        );
+    }
     if st.method.has_depth_map() {
-        slider_row(ui, "Feathering", &mut st.feathering, 0.0..=10.0, 1.0, true, "Depth-map feathering: low values snap to whole frames.");
+        slider_row(ui, "Feathering", &mut st.feathering, 0.0..=10.0, 1.0, "Depth-map feathering. Low values snap to whole frames.");
     }
     ui.add_space(6.0);
 
     egui::CollapsingHeader::new(RichText::new(icons::with_label(Icon::Crosshair, "Alignment")).strong()).default_open(false).show(ui, |ui| {
         check_row(ui, &mut st.align, "Align frames");
-        ui.add_enabled_ui(st.align, |ui| {
+        if st.align {
             let l = &mut st.limits;
             slider_row(
                 ui,
@@ -282,22 +291,13 @@ fn stack_settings(app: &mut App, ui: &mut Ui) {
                 &mut l.horizontal,
                 0.0..=20.0,
                 0.5,
-                true,
-                "Largest horizontal shift between neighbouring frames, % of the long side",
+                "Largest horizontal shift between neighboring frames, % of the long side",
             );
-            slider_row(
-                ui,
-                "Shift Y %",
-                &mut l.vertical,
-                0.0..=20.0,
-                0.5,
-                true,
-                "Largest vertical shift between neighbouring frames, % of the long side",
-            );
-            slider_row(ui, "Scale %", &mut l.scale, 0.0..=20.0, 0.5, true, "Largest magnification change between neighbouring frames");
-            slider_row(ui, "Rotation °", &mut l.rotation, 0.0..=5.0, 0.1, true, "Largest rotation between neighbouring frames");
-            check_row(ui, &mut l.brightness, "Equalise brightness");
-        });
+            slider_row(ui, "Shift Y %", &mut l.vertical, 0.0..=20.0, 0.5, "Largest vertical shift between neighboring frames, % of the long side");
+            slider_row(ui, "Scale %", &mut l.scale, 0.0..=20.0, 0.5, "Largest magnification change between neighboring frames");
+            slider_row(ui, "Rotation °", &mut l.rotation, 0.0..=5.0, 0.1, "Largest rotation between neighboring frames");
+            check_row(ui, &mut l.brightness, "Equalize brightness");
+        }
         check_row(ui, &mut st.auto_crop, "Crop to the area covered by all frames");
     });
 
@@ -332,13 +332,13 @@ fn stack_settings(app: &mut App, ui: &mut Ui) {
     if raw {
         egui::CollapsingHeader::new(RichText::new(icons::with_label(Icon::Aperture, "Raw")).strong()).default_open(true).show(ui, |ui| {
             check_row(ui, &mut st.hot_pixels, "Fix hot pixels");
-            ui.add_enabled_ui(st.hot_pixels, |ui| {
+            if st.hot_pixels {
                 let mut t = st.hot_threshold as f64;
-                slider_row(ui, "Threshold", &mut t, 0.01..=0.5, 0.01, true, "Minimum level as a fraction of the raw range");
+                slider_row(ui, "Threshold", &mut t, 0.01..=0.5, 0.01, "Minimum level as a fraction of the raw range");
                 st.hot_threshold = t as f32;
-            });
-            check_row(ui, &mut st.raw_planes, "Merge colour planes").on_hover_text("Faster half-resolution merge; thin detail can break up");
-            ui.label(RichText::new("The result is sampled back into the sensor's colour mosaic and saved as DNG, so demosaicing, denoising and lens corrections stay in your raw editor.").size(12.0).color(theme::TEXT_DIM));
+            }
+            check_row(ui, &mut st.raw_planes, "Merge color planes").on_hover_text("Faster half-resolution merge. Thin detail can break up");
+            ui.label(RichText::new("The result is sampled back into the sensor's color mosaic and saved as DNG, so demosaicing, denoising and lens corrections stay in your raw editor.").size(12.0).color(theme::TEXT_DIM));
         });
     }
 
@@ -397,10 +397,10 @@ fn retouch(app: &mut App, ui: &mut Ui) {
     );
     ui.add_space(6.0);
     let mut size = b.size as f64;
-    slider_row(ui, "Size", &mut size, 4.0..=600.0, 1.0, true, "Brush diameter in pixels ([ and ])");
+    slider_row(ui, "Size", &mut size, 4.0..=600.0, 1.0, "Brush diameter in pixels ([ and ])");
     b.size = size as i32;
     let mut hardness = b.hardness as f64;
-    slider_row(ui, "Hardness", &mut hardness, 0.0..=100.0, 1.0, true, "Edge softness");
+    slider_row(ui, "Hardness", &mut hardness, 0.0..=100.0, 1.0, "Edge softness");
     b.hardness = hardness as i32;
     let mut tolerance = b.tolerance as f64;
     slider_row(
@@ -409,13 +409,12 @@ fn retouch(app: &mut App, ui: &mut Ui) {
         &mut tolerance,
         0.0..=100.0,
         1.0,
-        true,
-        "Colour tolerance: below 100 only pixels similar to the colour under the brush centre are changed",
+        "Color tolerance. Below 100, only pixels similar to the color under the brush center are changed",
     );
     b.tolerance = tolerance as i32;
     if b.tool == Tool::CopySource {
         let mut brightness = b.brightness as f64;
-        slider_row(ui, "Brightness", &mut brightness, -100.0..=100.0, 1.0, true, "Brighten or darken the copied pixels");
+        slider_row(ui, "Brightness", &mut brightness, -100.0..=100.0, 1.0, "Brighten or darken the copied pixels");
         b.brightness = brightness as i32;
         ui.label(
             RichText::new("F9 picks the sharpest frame under the cursor. Page Up and Page Down step through the sources.")
@@ -424,7 +423,7 @@ fn retouch(app: &mut App, ui: &mut Ui) {
         );
     }
     if b.tool == Tool::Clone {
-        ui.label(RichText::new("Option-click to set the source; the first stroke fixes the offset.").size(12.0).color(theme::TEXT_DIM));
+        ui.label(RichText::new("Option-click to set the source. The first stroke fixes the offset.").size(12.0).color(theme::TEXT_DIM));
     }
     ui.add_space(4.0);
     check_row(ui, &mut app.show_source_map, "Source map").on_hover_text("Highlight where the selected source frame is used in the result");
@@ -476,9 +475,9 @@ fn export(app: &mut App, ui: &mut Ui) {
     let raw = d.result.raw.is_some();
     Frame::new().fill(theme::SURFACE).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(10)).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(RichText::new(format!("Output {} | {}", o.id, o.settings.label())).strong());
+        ui.label(RichText::new(format!("Output {}  |  {}", o.id, o.settings.label())).strong());
         ui.label(
-            RichText::new(format!("{} × {} | {} frames | {:.1} s", d.result.image.w, d.result.image.h, o.files.len(), d.elapsed.as_secs_f64()))
+            RichText::new(format!("{} × {}  |  {} frames  |  {:.1} s", d.result.image.w, d.result.image.h, o.files.len(), d.elapsed.as_secs_f64()))
                 .size(12.0)
                 .color(theme::TEXT_DIM),
         );
@@ -511,14 +510,14 @@ fn export(app: &mut App, ui: &mut Ui) {
     });
     if raw && *format == ExportFormat::Dng {
         ui.label(
-            RichText::new("The DNG keeps the colour mosaic of the sensor: demosaicing, denoising and lens corrections stay in your raw editor.")
+            RichText::new("The DNG keeps the color mosaic of the sensor. Demosaicing, denoising and lens corrections stay in your raw editor.")
                 .size(12.0)
                 .color(theme::TEXT_DIM),
         );
     } else if raw {
         ui.label(RichText::new("TIFF and JPEG use a basic development (white balance, camera matrix, sRGB).").size(12.0).color(theme::TEXT_DIM));
     } else {
-        ui.label(RichText::new("The colour profile of the first source is embedded.").size(12.0).color(theme::TEXT_DIM));
+        ui.label(RichText::new("The color profile of the first source is embedded.").size(12.0).color(theme::TEXT_DIM));
     }
     ui.add_space(8.0);
     let full = vec2(ui.available_width(), 30.0);
@@ -552,7 +551,7 @@ fn export(app: &mut App, ui: &mut Ui) {
         });
     });
     let hint = match app.prefs.layer_alpha {
-        LayerAlpha::Pyramid => "Stacked in frame order the layers give the result; the first frame is opaque.",
+        LayerAlpha::Pyramid => "Stacked in frame order, the layers give the result. The first frame is opaque.",
         LayerAlpha::Regions => "Each layer is transparent where its frame does not contribute.",
         LayerAlpha::Opaque => "The aligned frames without transparency.",
     };

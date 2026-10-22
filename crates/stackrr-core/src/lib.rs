@@ -4,6 +4,7 @@ pub mod align;
 pub mod blur;
 pub mod colour;
 pub mod depth;
+pub mod energy;
 pub mod error;
 pub mod focus;
 pub mod frame;

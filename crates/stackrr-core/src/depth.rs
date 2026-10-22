@@ -23,7 +23,7 @@ pub fn depth_code(k: usize, n_frames: usize, full_range: bool) -> u32 {
 /// Depth code of frame `k` in the depth map a method produces.
 pub fn frame_code(method: Method, fixes: &Fixes, k: usize, n_frames: usize) -> u16 {
     match method {
-        Method::A | Method::C => ((k * 65535) / (n_frames.max(2) - 1)) as u16,
+        Method::A | Method::C | Method::D => ((k * 65535) / (n_frames.max(2) - 1)) as u16,
         _ => depth_code(k, n_frames, fixes.depth_full_range) as u16,
     }
 }

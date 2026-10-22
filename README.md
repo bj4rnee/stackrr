@@ -4,13 +4,12 @@ Focus stacking for macro and product photography: a desktop app and a command li
 
 ## Features
 
-- Methods A (weighted average), B (depth map) and C (pyramid), plus B legacy (depth map merged at
-  full resolution)
-- Alignment of shift, scale, rotation and brightness between neighbouring frames, auto crop,
+- Methods A (weighted average), B (depth map), C (pyramid) and D (pyramid by local energy), plus B legacy (depth map merged at full resolution)
+- Alignment of shift, scale, rotation and brightness between neighboring frames, auto crop,
   transforms saved as JSON and reusable
-- Camera raws demosaiced (RCD) for alignment and merging, sampled back into the sensor's colour
+- Camera raws demosaiced (RCD) for alignment and merging, sampled back into the sensor's color
   mosaic and saved as DNG, so demosaicing, denoising and lens corrections stay in the raw editor (a
-  faster merge of the half-resolution colour planes is optional); hot-pixel correction. Raws are
+  faster merge of the half-resolution color planes is optional); hot-pixel correction. Raws are
   shown, previewed in the DNG and exported as TIFF with a tone curve fitted to the camera's own JPEG
   rendering
 - TIFF, PNG and JPEG in and out, 8 or 16 bit, with ICC profile and camera EXIF carried over
@@ -18,7 +17,7 @@ Focus stacking for macro and product photography: a desktop app and a command li
   animations of the frames (WebP, or GIF with a shared dithered palette)
 - Desktop app: live preview while adjusting parameters, background renders at full resolution
   shown as the sharp detail of each frame lighting up until the result fills in, source and result
-  side by side, retouching of colour and raw outputs (copy from source, clone, erase) with colour
+  side by side, retouching of color and raw outputs (copy from source, clone, erase) with color
   tolerance, undo and a source map, projects that keep sources, parameters, alignment and strokes
 
 ## Build
@@ -78,14 +77,16 @@ with renders of Helicon Focus 9 and run when `STACKRR_CORPUS` names a folder wit
 | `stackrr-cli`  | The `stackrr` command                                              |
 | `stackrr-gui`  | The desktop app (egui)                                             |
 
-## Licence
+## License
 
 Copyright (C) 2026 bj4rnee. stackrr is free software under the GNU General Public License,
 version 3 or (at your option) any later version, see [LICENSE](LICENSE).
 
 RCD demosaicing (Luis Sanz Rodríguez) is ported from [darktable](https://www.darktable.org)
-(GPL-3.0-or-later). Notable dependency licences: [rawler](https://github.com/dnglab/dnglab)
-LGPL-2.1, [libwebp](https://chromium.googlesource.com/webm/libwebp) BSD-3-Clause,
+(GPL-3.0-or-later). Method D is ported from the pyramid stacking of
+[shinestacker](https://github.com/lucalista/shinestacker) (Luca Lista, LGPL-3.0). Notable
+dependency licenses: [rawler](https://github.com/dnglab/dnglab) LGPL-2.1,
+[libwebp](https://chromium.googlesource.com/webm/libwebp) BSD-3-Clause,
 [libimagequant](https://pngquant.org/lib) GPL-3.0-or-later, [Lucide](https://lucide.dev) icons ISC,
 kamadak-exif BSD-2-Clause, moxcms BSD-3-Clause or Apache-2.0,
 [muda](https://github.com/tauri-apps/muda) (macOS menu bar) MIT or Apache-2.0.

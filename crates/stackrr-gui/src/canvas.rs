@@ -196,7 +196,7 @@ fn paint_source(app: &mut App, ui: &mut Ui, pane: Rect, retouchable: bool) {
     let key = s.sources.get(idx).map(|x| x.key).unwrap_or(0);
     let name = s.sources.get(idx).map(|x| x.name.clone()).unwrap_or_default();
     let n = s.sources.len();
-    let mut caption = format!("Source {}/{n} | {name}", idx + 1);
+    let mut caption = format!("Source {}/{n}  |  {name}", idx + 1);
     let mut drawn = false;
     if retouchable {
         let shown = app.shown;
@@ -205,14 +205,14 @@ fn paint_source(app: &mut App, ui: &mut Ui, pane: Rect, retouchable: bool) {
             if let (Some(k), Some(d)) = (k, o.done_mut()) {
                 if let Some(layer) = d.edits.source_layers.get_mut(&k) {
                     layer.paint(ui, &painter, &app.view, pane, Color32::WHITE);
-                    caption += " | aligned";
+                    caption += "  |  aligned";
                     drawn = true;
                 } else {
                     centered_note(ui, pane, "Aligning source…", true);
                     drawn = true;
                 }
             } else if k.is_none() {
-                caption += " | not part of this output";
+                caption += "  |  not part of this output";
             }
         }
     }
@@ -229,7 +229,7 @@ fn paint_source(app: &mut App, ui: &mut Ui, pane: Rect, retouchable: bool) {
                 centered_note(ui, pane, "Loading…", true);
             }
             if magnified {
-                caption += " | loading full size";
+                caption += "  |  loading full size";
             }
         }
         if request {
@@ -251,12 +251,12 @@ fn paint_output(app: &mut App, ui: &mut Ui, pane: Rect) {
                 Some(l) => {
                     let layer: &mut Layer = if depth { l.depth_layer.as_mut().unwrap_or(&mut l.layer) } else { &mut l.layer };
                     layer.paint(ui, &painter, &app.view, pane, Color32::WHITE);
-                    let mut text = format!("Live | {label}");
+                    let mut text = format!("Live  |  {label}");
                     if depth {
-                        text += " | depth map";
+                        text += "  |  depth map";
                     }
                     if app.view.zoom * l.layer.scale * ui.pixels_per_point() > 1.05 {
-                        text += " | preview resolution";
+                        text += "  |  preview resolution";
                     }
                     viewer::caption(&painter, pane, &text, false);
                     if busy {
@@ -275,7 +275,7 @@ fn paint_output(app: &mut App, ui: &mut Ui, pane: Rect) {
             let source_map = app.mode == Mode::Retouch && app.show_source_map && !depth;
             let selected = app.session.as_ref().and_then(|s| Some((s.id, s.selected_key()?)));
             let Some(o) = app.outputs.iter_mut().find(|o| o.id == id) else { return };
-            let title = format!("Output {} | {}", o.id, o.settings.label());
+            let title = format!("Output {}  |  {}", o.id, o.settings.label());
             let k = selected.and_then(|(sid, key)| o.frame_index(sid, key));
             let (method, fixes, n) = (o.settings.method, o.settings.fixes, o.frames.len());
             match &mut o.state {
@@ -297,10 +297,10 @@ fn paint_output(app: &mut App, ui: &mut Ui, pane: Rect) {
                     }
                     let mut text = title;
                     if depth {
-                        text += " | depth map";
+                        text += "  |  depth map";
                     }
                     if d.edits.is_edited() {
-                        text += " | retouched";
+                        text += "  |  retouched";
                     }
                     viewer::caption(&painter, pane, &text, false);
                 }
@@ -312,14 +312,14 @@ fn paint_output(app: &mut App, ui: &mut Ui, pane: Rect) {
                     match &mut o.assembly {
                         Some(a) => {
                             a.paint(ui, &painter, &app.view, pane);
-                            viewer::caption(&painter, pane, &format!("{title} | {note}"), false);
+                            viewer::caption(&painter, pane, &format!("{title}  |  {note}"), false);
                             ui.ctx().request_repaint();
                         }
                         None => centered_note(ui, pane, &note, true),
                     }
                 }
                 OutputState::Failed(e) => centered_note(ui, pane, &format!("Failed: {e}"), false),
-                OutputState::Cancelled => centered_note(ui, pane, "Cancelled", false),
+                OutputState::Cancelled => centered_note(ui, pane, "Canceled", false),
             }
         }
     }

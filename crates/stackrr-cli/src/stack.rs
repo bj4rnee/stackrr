@@ -20,11 +20,14 @@ enum MethodArg {
     B,
     Bl,
     C,
+    /// Local-energy pyramid from shinestacker. Smoothing 1 picks single frames,
+    /// higher values blend frames of similar sharpness
+    D,
 }
 
 #[derive(Clone, Copy, ValueEnum, PartialEq)]
 enum PresetArg {
-    /// Reference behaviour
+    /// Reference behavior
     Default,
     /// Every fix enabled
     Fixed,
@@ -72,7 +75,7 @@ enum KernelArg {
 enum RawMergeArg {
     /// Demosaic the frames, merge at full resolution, sample back into the mosaic
     Demosaiced,
-    /// Merge the four colour planes at half resolution (faster, thin detail can break up)
+    /// Merge the four color planes at half resolution (faster, thin detail can break up)
     Planes,
 }
 
@@ -115,7 +118,7 @@ pub struct Args {
     /// Alignment limits: horizontal,vertical,rotation,scale,brightness (e.g. 3,3,0,5,1)
     #[arg(long, value_delimiter = ',')]
     align_limits: Option<Vec<f64>>,
-    /// Write the depth map (16-bit grey)
+    /// Write the depth map (16-bit gray)
     #[arg(long)]
     depth_out: Option<PathBuf>,
     /// Output bit depth, 8 or 16
@@ -130,7 +133,7 @@ pub struct Args {
     /// Keep the area not covered by all frames
     #[arg(long)]
     no_autocrop: bool,
-    /// Raw stacks: hot-pixel correction as threshold,factor,min_neighbours (the last two optional), e.g. 0.05,4,4
+    /// Raw stacks: hot-pixel correction as threshold,factor,min_neighbors (the last two optional), e.g. 0.05,4,4
     #[arg(long, value_delimiter = ',')]
     hot_pixels: Option<Vec<f32>>,
     /// Raw stacks: how frames are aligned and merged
@@ -202,6 +205,7 @@ fn params(a: &Args) -> Params {
             MethodArg::B => Method::B,
             MethodArg::Bl => Method::BLegacy,
             MethodArg::C => Method::C,
+            MethodArg::D => Method::D,
         },
         radius: a.radius,
         smoothing: a.smoothing,

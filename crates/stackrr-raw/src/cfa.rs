@@ -60,7 +60,7 @@ impl CfaCodec {
             }
         }
         if color.iter().any(|&c| c > 2) {
-            bail!("unsupported CFA colours in pattern {}", cfg.cfa.name);
+            bail!("unsupported CFA colors in pattern {}", cfg.cfa.name);
         }
         let bl = raw.blacklevel.as_bayer_array();
         let wl = raw.whitelevel.as_bayer_array();

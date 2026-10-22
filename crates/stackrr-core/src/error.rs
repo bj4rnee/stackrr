@@ -6,7 +6,7 @@ pub enum Error {
     SizeMismatch { frame: usize, expected: (usize, usize), found: (usize, usize) },
     #[error("no transform for frame {0}")]
     MissingTransform(usize),
-    #[error("cancelled")]
+    #[error("canceled")]
     Cancelled,
     #[error(transparent)]
     Source(Box<dyn std::error::Error + Send + Sync>),

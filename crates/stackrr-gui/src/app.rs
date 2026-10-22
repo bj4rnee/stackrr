@@ -78,7 +78,7 @@ pub struct App {
 
 fn window_title(s: &Session) -> Option<String> {
     let first = s.sources.first()?.path.parent()?;
-    Some(format!("stackrr | {}", first.file_name()?.to_string_lossy()))
+    Some(format!("stackrr  |  {}", first.file_name()?.to_string_lossy()))
 }
 
 impl App {
@@ -907,17 +907,17 @@ fn shortcut_help(ui: &mut Ui) {
         (key(Command::OpenImages), "Open images"),
         (key(Command::Render), "Render"),
         (key(Command::Save), "Save the selected output"),
-        (format!("{} | {}", key(Command::Stack), key(Command::Export)), "Stack, retouch or export"),
+        (format!("{}  |  {}", key(Command::Stack), key(Command::Export)), "Stack, retouch or export"),
         ("↑ ↓ | Page Up/Down".into(), "Previous or next source"),
         ("D".into(), "Depth map"),
         ("Double-click".into(), "Fit or actual pixels"),
-        (format!("{} | {}", key(Command::ZoomIn), key(Command::ZoomOut)), "Zoom in or out"),
+        (format!("{}  |  {}", key(Command::ZoomIn), key(Command::ZoomOut)), "Zoom in or out"),
         ("Wheel | pinch".into(), "Zoom"),
         ("Trackpad | right drag".into(), "Pan"),
         ("[ ]".into(), "Brush size"),
         ("F9".into(), "Pick the sharpest frame under the cursor"),
         (clone_click.into(), "Clone source"),
-        (format!("{} | {}", key(Command::Undo), key(Command::Redo)), "Undo or redo a stroke"),
+        (format!("{}  |  {}", key(Command::Undo), key(Command::Redo)), "Undo or redo a stroke"),
     ];
     egui::Grid::new("shortcuts").num_columns(2).spacing(vec2(16.0, 6.0)).show(ui, |ui| {
         for (keys, what) in rows {

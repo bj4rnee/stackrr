@@ -117,7 +117,7 @@ impl Done {
 
 pub fn stage_label(stage: Stage) -> &'static str {
     match stage {
-        Stage::Analyse => "Analysing",
+        Stage::Analyse => "Analyzing",
         Stage::Merge => "Merging",
         Stage::Finish => "Finishing",
     }
@@ -176,7 +176,7 @@ pub fn warning_text(w: &Warning, files: &[PathBuf]) -> String {
         Warning::AbnormalMagnification(k) => {
             let name =
                 files.get(*k).and_then(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| format!("frame {}", k + 1));
-            format!("Magnification jumps at {name}; the frames may be out of focus order")
+            format!("Magnification jumps at {name}. The frames may be out of focus order")
         }
         Warning::WrappedWeights(n) => format!("{n} Method C weights wrapped"),
     }
@@ -254,7 +254,7 @@ pub fn strip(ui: &mut Ui, outputs: &[Output], shown: Shown, live: Option<LiveCar
             }
             for o in outputs {
                 let (rect, response) = card(ui, shown == Shown::Output(o.id));
-                let mut tooltip = format!("Output {} | {}", o.id, o.settings.label());
+                let mut tooltip = format!("Output {}  |  {}", o.id, o.settings.label());
                 match &o.state {
                     OutputState::Done(d) => {
                         paint_thumb(ui, rect, &d.thumb);
@@ -299,7 +299,7 @@ pub fn strip(ui: &mut Ui, outputs: &[Output], shown: Shown, live: Option<LiveCar
                         ui.painter().text(
                             rect.center() - vec2(0.0, 10.0),
                             Align2::CENTER_CENTER,
-                            "Cancelled",
+                            "Canceled",
                             FontId::proportional(12.0),
                             theme::TEXT_DIM,
                         );

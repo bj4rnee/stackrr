@@ -103,8 +103,11 @@ fn check(name: &str, data: &[u16]) {
 static BLESS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn run(name: &str, method: Method, fixes: Fixes) {
+    run_params(name, Params { method, fixes, depth_map: true, ..Params::default() });
+}
+
+fn run_params(name: &str, p: Params) {
     let frames = frames();
-    let p = Params { method, fixes, depth_map: true, ..Params::default() };
     let out = stack(&MemSource(frames), &p, &()).unwrap();
     let to16 = |v: &f32| (v.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16;
     check(name, &out.image.data.iter().map(to16).collect::<Vec<_>>());
@@ -130,6 +133,16 @@ fn method_b_legacy() {
 #[test]
 fn method_c() {
     run("c", Method::C, Fixes::default());
+}
+
+#[test]
+fn method_d() {
+    run("d", Method::D, Fixes::default());
+}
+
+#[test]
+fn method_d_single_frames() {
+    run_params("d_s1", Params { method: Method::D, smoothing: 1.0, depth_map: true, ..Params::default() });
 }
 
 #[test]

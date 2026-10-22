@@ -12,10 +12,13 @@ pub enum Method {
     BLegacy,
     /// Pyramid with the Laplacian magnitude as weight.
     C,
+    /// Pyramid with the local Laplacian energy as weight. Smoothing above 1
+    /// blends frames of similar sharpness instead of picking one.
+    D,
 }
 
 impl Method {
-    pub const ALL: [Method; 4] = [Method::A, Method::B, Method::C, Method::BLegacy];
+    pub const ALL: [Method; 5] = [Method::A, Method::B, Method::C, Method::D, Method::BLegacy];
 
     pub fn short(self) -> &'static str {
         match self {
@@ -23,11 +26,12 @@ impl Method {
             Method::B => "B",
             Method::BLegacy => "BL",
             Method::C => "C",
+            Method::D => "D",
         }
     }
 
     pub fn uses_radius(self) -> bool {
-        self != Method::C
+        !matches!(self, Method::C | Method::D)
     }
 
     pub fn uses_smoothing(self) -> bool {

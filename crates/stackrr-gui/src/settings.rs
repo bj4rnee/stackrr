@@ -64,7 +64,7 @@ impl StackSettings {
     pub fn label(&self) -> String {
         let m = self.method.short();
         match self.method {
-            Method::C => format!("{m} {}", self.smoothing),
+            Method::C | Method::D => format!("{m} {}", self.smoothing),
             Method::A => format!("{m} {}", self.radius),
             _ => format!("{m} {} {}", self.radius, self.smoothing),
         }
