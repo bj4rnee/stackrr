@@ -1,5 +1,7 @@
 //! The stackrr desktop app.
 
+#[cfg(not(target_os = "macos"))]
+mod about;
 mod app;
 mod assembly;
 mod canvas;
@@ -25,9 +27,35 @@ pub use outputs::{OutputState, Shown};
 pub use retouch::Tool;
 pub use settings::Layout;
 
+/// The window icon on Windows and Linux.
+#[cfg(not(target_os = "macos"))]
+const ICON: &[u8] = include_bytes!("../../../assets/stackrr-icon-square-256.png");
+/// The Dock icon of a bare binary (`cargo run`): macOS only draws icons itself for app bundles.
+#[cfg(target_os = "macos")]
+const ICON: &[u8] = include_bytes!("../../../assets/stackrr-icon-512.png");
+
+/// Whether this runs from an app bundle (`stackrr.app/Contents/MacOS/stackrr`).
+#[cfg(target_os = "macos")]
+fn bundled() -> bool {
+    let exe = std::env::current_exe().unwrap_or_default();
+    let mut dirs = exe.ancestors().skip(1).filter_map(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
+    matches!((dirs.next(), dirs.next(), dirs.next()), (Some(m), Some(c), Some(app)) if m == "MacOS" && c == "Contents" && app.ends_with(".app"))
+}
+
 pub fn native_options() -> eframe::NativeOptions {
+    let mut viewport = eframe::egui::ViewportBuilder::default();
+    #[cfg(target_os = "macos")]
+    let runtime_icon = !bundled();
+    #[cfg(not(target_os = "macos"))]
+    let runtime_icon = true;
+    if runtime_icon && let Ok(icon) = eframe::icon_data::from_png_bytes(ICON) {
+        viewport = viewport.with_icon(icon);
+    } else {
+        // An empty icon keeps eframe from setting its own, so the bundle's icon shows.
+        viewport = viewport.with_icon(eframe::egui::IconData::default());
+    }
     eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default()
+        viewport: viewport
             .with_title("stackrr")
             .with_inner_size([1480.0, 920.0])
             .with_min_inner_size([960.0, 600.0])

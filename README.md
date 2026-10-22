@@ -39,6 +39,10 @@ Folders, images and `.stackrr` projects can also be dropped onto the window. Sou
 name or capture time. On macOS the commands are in the menu bar, elsewhere in the menus of the top
 bar; Help | Keyboard Shortcuts lists the shortcuts.
 
+On macOS, `scripts/bundle-macos.sh` builds `target/release/stackrr.app`. Its icon is compiled from
+`assets/stackrr.icon` (Icon Composer), so macOS draws the squircle and the dark and tinted looks.
+needs Xcode 26, without it the bundle uses the pre-drawn `assets/stackrr.icns`.
+
 ## Command line
 
 ```sh

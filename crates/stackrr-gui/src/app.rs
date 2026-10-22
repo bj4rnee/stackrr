@@ -65,6 +65,8 @@ pub struct App {
     pub show_depth: bool,
     pub show_source_map: bool,
     pub show_shortcuts: bool,
+    #[cfg(not(target_os = "macos"))]
+    about: crate::about::About,
     pub status: Option<Status>,
     pub hover: Option<egui::Pos2>,
     /// Outputs of an opened project, rendered once its sources are loaded.
@@ -99,6 +101,8 @@ impl App {
             show_depth: false,
             show_source_map: false,
             show_shortcuts: false,
+            #[cfg(not(target_os = "macos"))]
+            about: Default::default(),
             status: None,
             hover: None,
             pending_project: Vec::new(),
@@ -533,6 +537,7 @@ impl App {
             Command::LivePreview => (true, self.prefs.live),
             Command::ZoomIn | Command::ZoomOut | Command::Fit | Command::ActualPixels => (shown, false),
             Command::Shortcuts => (true, self.show_shortcuts),
+            Command::About => (true, false),
         }
     }
 
@@ -618,6 +623,11 @@ impl App {
                 self.view.zoom = 1.0 / ctx.pixels_per_point();
             }
             Command::Shortcuts => self.show_shortcuts = !self.show_shortcuts,
+            #[cfg(not(target_os = "macos"))]
+            Command::About => self.about.open = true,
+            // The app menu opens the standard About panel itself.
+            #[cfg(target_os = "macos")]
+            Command::About => {}
         }
     }
 
@@ -704,10 +714,8 @@ impl App {
             ui.add_space(4.0);
             if self.has_menu_row() {
                 ui.scope(|ui| self.menu_row(ui));
-            } else {
-                ui.label(RichText::new("stackrr").strong().size(15.0).color(theme::TEXT));
+                ui.add_space(10.0);
             }
-            ui.add_space(10.0);
             if icons::button(ui, Icon::FolderOpen, &Self::tip(&ctx, "Open a folder", Command::OpenFolder)).clicked() {
                 self.run(&ctx, Command::OpenFolder);
             }
@@ -970,6 +978,8 @@ impl eframe::App for App {
             .resizable(false)
             .anchor(egui::Align2::RIGHT_TOP, vec2(-16.0, 56.0))
             .show(&ctx, shortcut_help);
+        #[cfg(not(target_os = "macos"))]
+        self.about.show(&ctx);
         self.dialogs.show(&ctx, frame, self.prefs.last_dir.as_deref());
         #[cfg(target_os = "macos")]
         if self.native_menu.is_some() {

@@ -37,6 +37,7 @@ pub enum Command {
     Fit,
     ActualPixels,
     Shortcuts,
+    About,
 }
 
 pub enum Entry {
@@ -102,7 +103,7 @@ pub const MENUS: &[(&str, &[Entry])] = &[
             Item(ActualPixels),
         ],
     ),
-    ("Help", &[Item(Shortcuts)]),
+    ("Help", &[Item(Shortcuts), Separator, Item(About)]),
 ];
 
 impl Command {
@@ -141,6 +142,7 @@ impl Command {
             Fit => "Fit to Window",
             ActualPixels => "Actual Pixels",
             Shortcuts => "Keyboard Shortcuts",
+            About => "About stackrr",
         }
     }
 

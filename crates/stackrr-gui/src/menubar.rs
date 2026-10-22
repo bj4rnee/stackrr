@@ -54,9 +54,16 @@ impl NativeMenu {
     pub fn install(ctx: &Context) -> Self {
         let menu = Menu::new();
         let app = Submenu::new("stackrr", true);
-        let about = AboutMetadata { name: Some("stackrr".into()), version: Some(env!("CARGO_PKG_VERSION").into()), ..Default::default() };
+        // The standard About panel: a real window with the app icon as the system draws it.
+        let about = AboutMetadata {
+            name: Some("stackrr".into()),
+            version: Some(env!("CARGO_PKG_VERSION").into()),
+            short_version: Some(String::new()),
+            copyright: Some(format!("© 2026 bj4rnee\nLicensed under {}", env!("CARGO_PKG_LICENSE"))),
+            ..Default::default()
+        };
         let app_items: [&dyn IsMenuItem; 9] = [
-            &PredefinedMenuItem::about(Some("About stackrr"), Some(about)),
+            &PredefinedMenuItem::about(Some(Command::About.label()), Some(about)),
             &PredefinedMenuItem::separator(),
             &PredefinedMenuItem::services(None),
             &PredefinedMenuItem::separator(),
@@ -72,7 +79,12 @@ impl NativeMenu {
         let mut items = Vec::new();
         for (title, entries) in MENUS {
             let sub = Submenu::new(*title, true);
-            for e in entries.iter() {
+            // About lives in the app menu here, so drop it and the separator before it.
+            let mut entries: Vec<&Entry> = entries.iter().filter(|e| !matches!(e, Entry::Item(Command::About))).collect();
+            if matches!(entries.last(), Some(Entry::Separator)) {
+                entries.pop();
+            }
+            for e in entries {
                 match e {
                     Entry::Separator => {
                         let _ = sub.append(&PredefinedMenuItem::separator());
