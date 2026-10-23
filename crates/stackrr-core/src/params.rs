@@ -57,17 +57,27 @@ pub struct Fixes {
     pub round_8bit: bool,
     /// Methods A, C and D: expand 8-bit sources by 257 instead of shifting by 8.
     pub exact_8bit: bool,
+    /// Alignment: refine each frame's transform continuously at full detection resolution
+    /// instead of on the search grid.
+    pub align_refine: bool,
 }
 
 impl Default for Fixes {
     fn default() -> Self {
-        Self { c_base_average: true, c_weights_clamp: true, depth_guide_registered: true, round_8bit: true, exact_8bit: true }
+        Self { c_base_average: true, c_weights_clamp: true, depth_guide_registered: true, round_8bit: true, exact_8bit: true, align_refine: true }
     }
 }
 
 impl Fixes {
     pub fn reference() -> Self {
-        Self { c_base_average: false, c_weights_clamp: false, depth_guide_registered: false, round_8bit: false, exact_8bit: false }
+        Self {
+            c_base_average: false,
+            c_weights_clamp: false,
+            depth_guide_registered: false,
+            round_8bit: false,
+            exact_8bit: false,
+            align_refine: false,
+        }
     }
 }
 

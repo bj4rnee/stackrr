@@ -1,7 +1,7 @@
 use crate::assembly::Assembly;
 use crate::dialogs::{Dialogs, Purpose, Request};
 use crate::icons::{self, Icon};
-use crate::jobs::{Cancel, Jobs, Msg, PreviewResult, RenderJob};
+use crate::jobs::{Cancel, Jobs, Msg, PreviewResult, RenderJob, SaveProgress, Saving};
 use crate::menu::{Command, Entry, MENUS};
 use crate::outputs::{self, Action, Done, LiveCard, Output, OutputState, Shown};
 use crate::project::{PendingOutput, Project, ProjectOutput, ProjectSource};
@@ -34,9 +34,20 @@ pub struct Live {
     pub result: Option<LiveResult>,
 }
 
+impl Live {
+    /// The render animation for the sources `keys`, from the live preview of the same sources.
+    /// Its settings may differ, the animation only needs the order and detail of the frames.
+    fn assembly(&self, keys: &[usize]) -> Option<Assembly> {
+        let l = self.result.as_ref().filter(|l| l.keys == keys)?;
+        Assembly::new(Arc::new(l.result.levels[0].clone()), l.result.depth.as_ref()?, keys.len(), l.layer.scale, l.layer.offset)
+    }
+}
+
 pub struct LiveResult {
     /// Generation of the request this result answers.
     pub generation: u64,
+    /// Sources the preview was stacked from.
+    keys: Vec<usize>,
     pub result: PreviewResult,
     pub layer: Layer,
     pub depth_layer: Option<Layer>,
@@ -69,6 +80,10 @@ pub struct App {
     about: crate::about::About,
     pub status: Option<Status>,
     pub hover: Option<egui::Pos2>,
+    saving: Vec<Saving>,
+    saves: usize,
+    /// Quitting was asked for while saves were running: `Some(true)` once confirmed.
+    quit: Option<bool>,
     /// Outputs of an opened project, rendered once its sources are loaded.
     pending_project: Vec<PendingOutput>,
     title: Option<String>,
@@ -106,6 +121,9 @@ impl App {
             about: Default::default(),
             status: None,
             hover: None,
+            saving: Vec::new(),
+            saves: 0,
+            quit: None,
             pending_project: Vec::new(),
             title: None,
             #[cfg(target_os = "macos")]
@@ -119,6 +137,21 @@ impl App {
 
     pub fn notify(&mut self, text: impl Into<String>, error: bool) {
         self.status = Some(Status { text: text.into(), error, at: Instant::now() });
+    }
+
+    /// The animation of output `id` written to `path` as if chosen in the save dialog, for UI tests.
+    #[doc(hidden)]
+    pub fn save_animation(&mut self, id: usize, path: PathBuf) {
+        crate::panels::save_frames(self, id, None, Some(path));
+    }
+
+    /// Write `target` in the background, shown in the status bar until done. `output` is marked
+    /// saved when it succeeds.
+    pub fn save(&mut self, output: Option<usize>, target: &Path, f: impl FnOnce(&SaveProgress) -> anyhow::Result<PathBuf> + Send + 'static) {
+        self.saves += 1;
+        let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let saving = self.jobs.save(self.saves, name, output, f);
+        self.saving.push(saving);
     }
 
     pub fn open(&mut self, paths: Vec<PathBuf>) {
@@ -189,13 +222,7 @@ impl App {
         let id = self.next_output;
         self.next_output += 1;
         let cancel = Cancel::default();
-        let live = (settings.clone(), keys.clone(), self.prefs.preview_side);
-        let assembly = self
-            .live
-            .result
-            .as_ref()
-            .filter(|l| l.generation == self.live.generation && self.live.due.is_none() && self.live.requested.as_ref() == Some(&live))
-            .and_then(|l| Assembly::new(Arc::new(l.result.levels[0].clone()), l.result.depth.as_ref()?, keys.len(), l.layer.scale, l.layer.offset));
+        let assembly = self.live.assembly(&keys);
         let mut params = settings.params();
         params.transforms = transforms;
         self.jobs.render(RenderJob {
@@ -204,7 +231,7 @@ impl App {
             raw: s.raw,
             look: s.look,
             params,
-            hot_pixels: settings.hot_pixels().filter(|_| s.raw),
+            hot_pixels: settings.hot_pixels && s.raw,
             raw_merge: settings.raw_merge(),
             icc: s.icc.clone(),
             cancel: cancel.clone(),
@@ -314,7 +341,7 @@ impl App {
                 continue;
             }
             let (Some(path), Some(t)) = (files.get(k).cloned(), d.result.transforms.get(k).copied()) else { continue };
-            let raw = d.raw.clone().map(|r| (r, d.result.raw.as_ref().and_then(|x| x.hot_pixels)));
+            let raw = d.raw.clone().map(|r| (r, d.result.raw.as_ref().map(|x| x.defects.clone()).unwrap_or_default()));
             self.jobs.align_source(id, k, path, t, d.result.crop, display.clone(), raw);
         }
     }
@@ -423,21 +450,25 @@ impl App {
                     }
                 }
             }
-            Msg::Saved { output, result } => match result {
-                Ok(p) => {
-                    if let Some(o) = self.outputs.iter_mut().find(|o| Some(o.id) == output) {
-                        o.saved = true;
+            Msg::Saved { id, output, result } => {
+                self.saving.retain(|s| s.id != id);
+                match result {
+                    Ok(p) => {
+                        if let Some(o) = self.outputs.iter_mut().find(|o| Some(o.id) == output) {
+                            o.saved = true;
+                        }
+                        self.notify(format!("Saved {}", p.display()), false);
                     }
-                    self.notify(format!("Saved {}", p.display()), false);
+                    Err(e) => self.notify(format!("Saving failed: {e}"), true),
                 }
-                Err(e) => self.notify(format!("Saving failed: {e}"), true),
-            },
+            }
         }
     }
 
     fn install_preview(&mut self, ctx: &egui::Context, r: PreviewResult) {
         let Some(s) = &self.session else { return };
         let Some(full) = s.full_size() else { return };
+        let session = s.id;
         let scale = full.0 as f32 / s.preview_frames().first().map(|f| f.image.w).unwrap_or(full.0) as f32;
         let offset = r.crop.filter(|_| self.prefs.stack.auto_crop).map(|c| vec2(c.x1 as f32, c.y1 as f32) * scale).unwrap_or(egui::Vec2::ZERO);
         let layer = Layer::new(format!("live:{}", self.live.generation), r.levels.clone(), scale, offset);
@@ -446,7 +477,15 @@ impl App {
             Layer::new(format!("livedepth:{}", self.live.generation), l, ds, offset)
         });
         let thumb = ctx.load_texture("live-thumb", crate::display::level_at_most(&r.levels, 320).clone(), TextureOptions::LINEAR);
-        self.live.result = Some(LiveResult { generation: self.live.generation, result: r, layer, depth_layer, thumb });
+        let keys = self.live.requested.as_ref().map(|r| r.1.clone()).unwrap_or_default();
+        self.live.result = Some(LiveResult { generation: self.live.generation, keys, result: r, layer, depth_layer, thumb });
+        // Renders started before the preview was ready animate from here on.
+        for o in self.outputs.iter_mut().filter(|o| o.session == session && o.is_active() && o.assembly.is_none()) {
+            o.assembly = self.live.assembly(&o.frames);
+            if let (Some(a), OutputState::Running { fraction, .. }) = (&mut o.assembly, &o.state) {
+                a.set_progress(*fraction);
+            }
+        }
     }
 
     fn schedule_live(&mut self, ctx: &egui::Context) {
@@ -538,7 +577,7 @@ impl App {
             Command::LivePreview => (true, self.prefs.live),
             Command::ZoomIn | Command::ZoomOut | Command::Fit | Command::ActualPixels => (shown, false),
             Command::Shortcuts => (true, self.show_shortcuts),
-            Command::About => (true, false),
+            Command::About | Command::Quit => (true, false),
         }
     }
 
@@ -624,6 +663,7 @@ impl App {
                 self.view.zoom = 1.0 / ctx.pixels_per_point();
             }
             Command::Shortcuts => self.show_shortcuts = !self.show_shortcuts,
+            Command::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             #[cfg(not(target_os = "macos"))]
             Command::About => self.about.open = true,
             // The app menu opens the standard About panel itself.
@@ -780,6 +820,16 @@ impl App {
             ui.add_space(4.0);
             let info = self.status_text();
             ui.label(RichText::new(info).size(12.0).color(theme::TEXT_DIM));
+            if let Some(s) = self.saving.first() {
+                ui.add_space(12.0);
+                ui.add(egui::Spinner::new().size(12.0).color(theme::TEXT));
+                let more = if self.saving.len() > 1 { format!(" and {} more", self.saving.len() - 1) } else { String::new() };
+                ui.label(RichText::new(format!("Saving {}{more}", s.name)).size(12.0).color(theme::TEXT));
+                if let Some(f) = s.progress() {
+                    ui.label(RichText::new(format!("{:>3.0} %", f * 100.0)).size(12.0).monospace().color(theme::TEXT));
+                }
+                ui.ctx().request_repaint_after(Duration::from_millis(250));
+            }
             if let Some(st) = &self.status
                 && st.at.elapsed() < Duration::from_secs(8)
             {
@@ -804,11 +854,20 @@ impl App {
                 if icons::small_button(ui, Icon::ZoomIn, &Self::tip(&ctx, "Zoom in", Command::ZoomIn)).clicked() {
                     self.run(&ctx, Command::ZoomIn);
                 }
+                // Fixed widths, so nothing moves while the numbers change.
                 let pct = self.view.zoom * ui.pixels_per_point() * 100.0;
-                ui.label(RichText::new(format!("{pct:.0} %")).size(12.0).monospace().color(theme::TEXT));
+                ui.label(RichText::new(format!("{pct:>4.0} %")).size(12.0).monospace().color(theme::TEXT));
                 if icons::small_button(ui, Icon::ZoomOut, &Self::tip(&ctx, "Zoom out", Command::ZoomOut)).clicked() {
                     self.run(&ctx, Command::ZoomOut);
                 }
+                ui.add_space(12.0);
+                let size = self.session.as_ref().and_then(Session::full_size).map_or(9999, |(w, h)| w.max(h));
+                let n = size.to_string().len();
+                let at = match self.hover {
+                    Some(p) => format!("{:>n$.0}, {:>n$.0}", p.x, p.y),
+                    None => " ".repeat(2 * n + 2),
+                };
+                ui.label(RichText::new(at).size(12.0).monospace().color(theme::TEXT_DIM));
             });
         });
     }
@@ -838,9 +897,6 @@ impl App {
                     parts.push(format!("output {} × {} in {:.1} s", d.result.image.w, d.result.image.h, d.elapsed.as_secs_f64()));
                 }
             }
-        }
-        if let Some(p) = self.hover {
-            parts.push(format!("{:.0}, {:.0}", p.x, p.y));
         }
         parts.join("  |  ")
     }
@@ -887,6 +943,42 @@ impl App {
                 self.shown = Shown::Live;
             }
             None => {}
+        }
+    }
+
+    /// Asks before quitting while files are being saved: quitting would leave them incomplete.
+    fn confirm_quit(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.saving.is_empty() && self.quit != Some(true) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.quit = Some(false);
+        }
+        if self.quit != Some(false) {
+            return;
+        }
+        if self.saving.is_empty() {
+            self.quit = None;
+            return;
+        }
+        let names: Vec<&str> = self.saving.iter().map(|s| s.name.as_str()).collect();
+        let modal = egui::Modal::new(egui::Id::unique("quit")).show(ctx, |ui| {
+            ui.set_width(340.0);
+            ui.label(RichText::new("Still saving").size(15.0).strong().color(theme::TEXT));
+            ui.add_space(6.0);
+            ui.label(RichText::new(format!("{} is not written yet. Quitting now leaves it incomplete.", names.join(", "))).color(theme::TEXT_DIM));
+            ui.add_space(12.0);
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                let quit = ui.button("Quit Anyway").clicked();
+                let keep = ui.add(egui::Button::new(RichText::new("Keep Saving").strong())).clicked();
+                (quit, keep)
+            })
+            .inner
+        });
+        let (quit, keep) = modal.inner;
+        if quit {
+            self.quit = Some(true);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else if keep || modal.should_close() {
+            self.quit = None;
         }
     }
 
@@ -956,6 +1048,7 @@ impl eframe::App for App {
         }
         self.shortcuts(ui);
         self.schedule_live(&ctx);
+        self.confirm_quit(&ctx);
 
         let bar = Frame::new().fill(theme::PANEL).inner_margin(Margin::symmetric(8, 6));
         egui::Panel::top("top").frame(bar).exact_size(44.0).show(ui, |ui| self.top_bar(ui));

@@ -11,10 +11,9 @@ use rawler::{RawImage, RawImageData};
 use rayon::prelude::*;
 use stackrr_core::resample::Kernel;
 use stackrr_core::stack::aligned;
-use stackrr_core::{Encoding, Error, Frame, FrameSource, Image, Image16, Plane16, Transform};
+use stackrr_core::{Analysis, Encoding, Error, Frame, FrameSource, Image, Image16, Plane16, Tabulated, Transform};
 use std::ops::Range;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// How raw frames are aligned and merged.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -131,92 +130,171 @@ fn depth_below_black(px: &[u16], w: usize, black: [f32; 4], white: f32, mult: [f
     *below.select_nth_unstable_by(k, f32::total_cmp).1
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct HotPixels {
-    /// Minimum level as a fraction of the raw range.
-    pub threshold: f32,
-    /// How many times brighter than its neighbours a hot sample is.
-    pub factor: f32,
-    /// How many of the four same-colour neighbours it must exceed.
-    pub min_neighbours: usize,
+/// Frames sampled for defect detection, spread over the stack.
+const DEFECT_FRAMES: usize = 5;
+/// How far a defect stands out from the nearest of its four same-colour neighbours in every
+/// sampled frame: as a fraction of the raw range and of that neighbour's level.
+const DEFECT_LEVEL: f32 = 0.005;
+const DEFECT_RATIO: f32 = 0.2;
+
+/// Hot and dead pixels of a stack's sensor: samples brighter or darker than all four same-colour
+/// neighbours in each of up to five frames spread over the stack. Scene detail moves and blurs
+/// between the frames of a focus stack, sensor defects stay. Left in, they are aligned to a
+/// different place in each frame and merged into streaks.
+#[derive(Clone, Debug, Default)]
+pub struct Defects {
+    dims: (usize, usize),
+    at: Vec<usize>,
 }
 
-impl Default for HotPixels {
-    fn default() -> Self {
-        Self { threshold: 0.05, factor: 4.0, min_neighbours: 4 }
+impl Defects {
+    pub fn detect(files: &[PathBuf], dims: (usize, usize), codec: &CfaCodec) -> Result<Self> {
+        let n = files.len();
+        if n < 2 {
+            return Ok(Self { dims, at: Vec::new() });
+        }
+        let k = n.min(DEFECT_FRAMES);
+        let picks: Vec<usize> = (0..k).map(|i| (i * (n - 1) + (k - 1) / 2) / (k - 1)).collect();
+        let found = picks
+            .par_iter()
+            .map(|&i| {
+                let f = decode(&files[i])?;
+                if (f.image.width, f.image.height) != dims {
+                    bail!("{}: {}×{}, expected {}×{}", files[i].display(), f.image.width, f.image.height, dims.0, dims.1);
+                }
+                Ok(defect_candidates(pixels_u16(&f.image)?, dims.0, dims.1, codec))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let mut found = found.into_iter();
+        let mut at = found.next().unwrap_or_default();
+        for c in found {
+            at.retain(|i| c.binary_search(i).is_ok());
+        }
+        Ok(Self { dims, at: at.into_iter().map(|i| i / 2).collect() })
+    }
+
+    pub fn len(&self) -> usize {
+        self.at.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.at.is_empty()
+    }
+
+    /// Replaces each defect by the mean of the middle two of its four same-colour neighbours.
+    pub fn fix(&self, raw: &mut RawImage) -> Result<()> {
+        if self.at.is_empty() {
+            return Ok(());
+        }
+        if (raw.width, raw.height) != self.dims {
+            bail!("{}×{} raw, defects found on {}×{}", raw.width, raw.height, self.dims.0, self.dims.1);
+        }
+        let RawImageData::Integer(data) = &mut raw.data else { bail!("float raw data is not supported") };
+        self.fix_mosaic(data);
+        Ok(())
+    }
+
+    fn fix_mosaic(&self, data: &mut [u16]) {
+        let w = self.dims.0;
+        let fixed: Vec<u16> = self
+            .at
+            .iter()
+            .map(|&i| {
+                let mut n = [data[i - 2], data[i + 2], data[i - 2 * w], data[i + 2 * w]];
+                n.sort_unstable();
+                (n[1] as u32 + n[2] as u32).div_ceil(2) as u16
+            })
+            .collect();
+        for (&i, v) in self.at.iter().zip(fixed) {
+            data[i] = v;
+        }
     }
 }
 
-/// Replace hot samples by the largest of their exceeded same-colour neighbours. Returns the
-/// number of fixed samples.
-pub fn fix_hot_pixels(raw: &mut RawImage, hp: HotPixels) -> Result<usize> {
-    let (w, h) = (raw.width, raw.height);
-    let bl = raw.blacklevel.as_bayer_array();
-    let white = raw.whitelevel.as_bayer_array().iter().cloned().fold(0.0f32, f32::max);
-    let RawImageData::Integer(data) = &mut raw.data else { bail!("float raw data is not supported") };
-    Ok(fix_hot_pixels_mosaic(data, w, h, bl, white, hp))
-}
-
-pub fn fix_hot_pixels_mosaic(data: &mut [u16], w: usize, h: usize, black: [f32; 4], white: f32, hp: HotPixels) -> usize {
-    let src: Vec<u16> = data.to_vec();
-    let fixed = AtomicUsize::new(0);
-    data.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
-        if y < 2 || y + 2 >= h {
-            return;
-        }
-        let mut n = 0;
-        for x in 2..w - 2 {
-            let b = black[(y % 2) * 2 + x % 2];
-            let v = src[y * w + x] as f32 - b;
-            if v <= hp.threshold * (white - b) {
-                continue;
-            }
-            let mut count = 0;
-            let mut maxn = 0.0f32;
-            for (dx, dy) in [(-2i32, 0i32), (2, 0), (0, -2), (0, 2)] {
-                let o = src[(y as i32 + dy) as usize * w + (x as i32 + dx) as usize] as f32 - b;
-                if v > hp.factor * o.max(0.0) {
-                    count += 1;
-                    maxn = maxn.max(o);
+/// Samples of one frame that stand out from all four same-colour neighbours, as `2 * index` if
+/// brighter and `2 * index + 1` if darker, in ascending order.
+fn defect_candidates(px: &[u16], w: usize, h: usize, codec: &CfaCodec) -> Vec<usize> {
+    if w < 5 || h < 5 {
+        return Vec::new();
+    }
+    (2..h - 2)
+        .into_par_iter()
+        .flat_map_iter(|y| {
+            (2..w - 2).filter_map(move |x| {
+                let pos = (y % 2) * 2 + x % 2;
+                let b = codec.black[pos];
+                let t = DEFECT_LEVEL * (codec.white - b);
+                let i = y * w + x;
+                let v = px[i] as f32 - b;
+                let n = [px[i - 2], px[i + 2], px[i - 2 * w], px[i + 2 * w]].map(|s| s as f32 - b);
+                let (lo, hi) = n.iter().fold((f32::MAX, f32::MIN), |(lo, hi), &s| (lo.min(s), hi.max(s)));
+                if v - hi > t && v - hi > DEFECT_RATIO * hi.max(0.0) {
+                    Some(2 * i)
+                } else if lo - v > t && lo - v > DEFECT_RATIO * lo.max(0.0) {
+                    Some(2 * i + 1)
+                } else {
+                    None
                 }
-            }
-            if count >= hp.min_neighbours {
-                row[x] = (maxn + b).round().clamp(0.0, 65535.0) as u16;
-                n += 1;
-            }
-        }
-        fixed.fetch_add(n, Ordering::Relaxed);
-    });
-    fixed.into_inner()
+            })
+        })
+        .collect()
 }
 
-/// The four encoded half-resolution planes (channel `py * 2 + px`) and the grey proxy for
-/// alignment and the focus measure: mean of the balanced quad, gamma 1/2.2.
-pub fn cfa_frame(raw: &RawImage, codec: &CfaCodec) -> Result<Frame> {
-    let px = pixels_u16(raw)?;
-    let (w, h) = (raw.width / 2, raw.height / 2);
-    let rw = raw.width;
-    let mut planes = Image::new(w, h, 4);
+/// The grey proxy for alignment and the focus measure at half resolution: mean of the balanced
+/// quad, gamma 1/2.2.
+fn quad_grey(px: &[u16], rw: usize, w: usize, h: usize, codec: &CfaCodec) -> Plane16 {
     let mut grey = Plane16::new(w, h);
-    planes.data.par_chunks_mut(w * 4).zip(grey.data.par_chunks_mut(w)).enumerate().for_each(|(y, (row, grow))| {
-        for x in 0..w {
+    grey.data.par_chunks_mut(w).enumerate().for_each(|(y, grow)| {
+        for (x, g) in grow.iter_mut().enumerate() {
             let mut gsum = [0.0f32; 3];
             let mut gcnt = [0u32; 3];
             for pos in 0..4 {
                 let (dx, dy) = (pos % 2, pos / 2);
                 let v = px[(2 * y + dy) * rw + 2 * x + dx] as f32;
-                row[x * 4 + pos] = codec.encode(v, pos);
                 let c = codec.color[pos];
                 gsum[c] += codec.linear(v, pos).max(0.0);
                 gcnt[c] += 1;
             }
             let lin: f32 = (0..3).map(|c| gsum[c] / gcnt[c].max(1) as f32).sum();
-            let g = (lin / 3.0).clamp(0.0, 1.0).powf(1.0 / codec.gamma);
-            grow[x] = (g * 65535.0 + 0.5) as u16;
+            let v = (lin / 3.0).clamp(0.0, 1.0).powf(1.0 / codec.gamma);
+            *g = (v * 65535.0 + 0.5) as u16;
+        }
+    });
+    grey
+}
+
+/// Grey proxy for the demosaiced merge, from the mosaic without demosaicing: every sample's own
+/// balanced, encoded value, reduced like the grey of a demosaiced frame. Aligns and measures focus
+/// as well as the grey of the RCD frame, and lets the depth-map analysis skip demosaicing.
+fn mosaic_grey(px: &[u16], w: usize, h: usize, codec: &CfaCodec) -> (Plane16, f32) {
+    let enc = Tabulated::new(|v| codec.encode_linear(v), 0.02 * (1.0 + codec.pedestal) - codec.pedestal, 4.0, 1 << 17);
+    let mut full = Plane16::new(w, h);
+    full.data.par_chunks_mut(w).zip(px.par_chunks(w)).enumerate().for_each(|(y, (o, row))| {
+        for (x, (o, &v)) in o.iter_mut().zip(row).enumerate() {
+            let z = enc.get(codec.linear(v as f32, (y % 2) * 2 + x % 2));
+            *o = (z * 65535.0 + 0.5).clamp(0.0, 65535.0) as u16;
+        }
+    });
+    (stackrr_core::focus::grey_reduced(&full), stackrr_core::focus::detection_scale(w))
+}
+
+/// The four encoded half-resolution planes (channel `py * 2 + px`) with the quad grey for
+/// detection.
+pub fn cfa_frame(raw: &RawImage, codec: &CfaCodec) -> Result<Frame> {
+    let px = pixels_u16(raw)?;
+    let (w, h) = (raw.width / 2, raw.height / 2);
+    let rw = raw.width;
+    let mut planes = Image::new(w, h, 4);
+    planes.data.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
+        for x in 0..w {
+            for pos in 0..4 {
+                let (dx, dy) = (pos % 2, pos / 2);
+                row[x * 4 + pos] = codec.encode(px[(2 * y + dy) * rw + 2 * x + dx] as f32, pos);
+            }
         }
     });
     let mut f = Frame::new(planes, 16);
-    f.detect = Some((grey, 1.0));
+    f.detect = Some((quad_grey(px, rw, w, h, codec), 1.0));
     f.phases = Some(CfaCodec::phases());
     f.encoding = codec.encoding();
     Ok(f)
@@ -234,8 +312,11 @@ pub fn rgb_frame(raw: &RawImage, codec: &CfaCodec) -> Result<Frame> {
         }
     });
     let mut data = rcd(&lin, w, h, codec.color);
-    data.par_iter_mut().for_each(|v| *v = codec.encode_linear(*v));
+    // Tabulated from just above the clip at -pedestal.
+    let enc = Tabulated::new(|v| codec.encode_linear(v), 0.02 * (1.0 + codec.pedestal) - codec.pedestal, 4.0, 1 << 17);
+    data.par_iter_mut().for_each(|v| *v = enc.get(*v));
     let mut f = Frame::new(Image { w, h, c: 3, data }, 16);
+    f.detect = Some(mosaic_grey(px, w, h, codec));
     f.encoding = codec.encoding();
     Ok(f)
 }
@@ -336,25 +417,26 @@ pub fn mosaic_scale(white: f32) -> f32 {
 pub struct CfaSource {
     pub files: Vec<PathBuf>,
     pub codec: CfaCodec,
-    pub hot_pixels: Option<HotPixels>,
+    pub defects: Defects,
     pub dims: (usize, usize),
 }
 
 impl CfaSource {
-    pub fn new(files: Vec<PathBuf>, first: &RawFile, hot_pixels: Option<HotPixels>, merge: RawMerge) -> Result<Self> {
+    /// With `hot_pixels`, the stack's hot and dead pixels are found and fixed in every frame.
+    pub fn new(files: Vec<PathBuf>, first: &RawFile, hot_pixels: bool, merge: RawMerge) -> Result<Self> {
         let codec = CfaCodec { merge, ..CfaCodec::from_raw(&first.image)? };
-        Ok(Self { files, codec, hot_pixels, dims: (first.image.width, first.image.height) })
+        let dims = (first.image.width, first.image.height);
+        let defects = if hot_pixels { Defects::detect(&files, dims, &codec)? } else { Defects { dims, at: Vec::new() } };
+        Ok(Self { files, codec, defects, dims })
     }
 
-    /// Decode frame `i` with hot-pixel correction applied.
+    /// Decode frame `i` with its defects fixed.
     pub fn decode_frame(&self, i: usize) -> Result<RawImage> {
         let mut f = decode(&self.files[i])?;
         if (f.image.width, f.image.height) != self.dims {
             bail!("{}: {}×{}, expected {}×{}", self.files[i].display(), f.image.width, f.image.height, self.dims.0, self.dims.1);
         }
-        if let Some(h) = self.hot_pixels {
-            fix_hot_pixels(&mut f.image, h)?;
-        }
+        self.defects.fix(&mut f.image)?;
         Ok(f.image)
     }
 }
@@ -370,6 +452,24 @@ impl FrameSource for CfaSource {
             RawMerge::Planes => cfa_frame(&r, &self.codec),
         };
         self.decode_frame(i).and_then(frame).map_err(Error::source)
+    }
+
+    /// The quad grey straight from the mosaic, without demosaicing.
+    fn load_analysis(&self, i: usize) -> stackrr_core::Result<Analysis> {
+        let analysis = |raw: RawImage| -> Result<Analysis> {
+            let px = pixels_u16(&raw)?;
+            Ok(match self.codec.merge {
+                RawMerge::Demosaiced => {
+                    let (grey, scale) = mosaic_grey(px, raw.width, raw.height, &self.codec);
+                    Analysis { w: raw.width, h: raw.height, c: 3, grey, scale }
+                }
+                RawMerge::Planes => {
+                    let grey = quad_grey(px, raw.width, raw.width / 2, raw.height / 2, &self.codec);
+                    Analysis { w: raw.width / 2, h: raw.height / 2, c: 4, grey, scale: 1.0 }
+                }
+            })
+        };
+        self.decode_frame(i).and_then(analysis).map_err(Error::source)
     }
 }
 
@@ -402,14 +502,24 @@ mod tests {
     }
 
     #[test]
-    fn hot_pixel_becomes_its_brightest_neighbour() {
-        let (w, h) = (10, 10);
-        let mut m = vec![300u16; w * h];
-        m[4 * w + 4] = 3000;
-        m[4 * w + 6] = 310;
-        let n = fix_hot_pixels_mosaic(&mut m, w, h, [254.0; 4], 4000.0, HotPixels::default());
-        assert_eq!(n, 1);
-        assert_eq!(m[4 * w + 4], 310);
+    fn defects_stand_out_in_every_frame() {
+        let c =
+            CfaCodec { color: [0, 1, 1, 2], black: [254.0; 4], white: 4000.0, mult: [1.0; 4], pedestal: 0.002, gamma: 2.2, merge: RawMerge::Planes };
+        let (w, h) = (12, 12);
+        let frame = |detail: usize| {
+            let mut m: Vec<u16> = (0..w * h).map(|i| 400 + (i % 7) as u16).collect();
+            m[4 * w + 4] = 600;
+            m[6 * w + 7] = 300;
+            m[detail] = 900;
+            m
+        };
+        let (a, b) = (defect_candidates(&frame(8 * w + 6), w, h, &c), defect_candidates(&frame(7 * w + 8), w, h, &c));
+        assert_eq!(a, [2 * (4 * w + 4), 2 * (6 * w + 7) + 1, 2 * (8 * w + 6)]);
+        let d = Defects { dims: (w, h), at: a.into_iter().filter(|i| b.binary_search(i).is_ok()).map(|i| i / 2).collect() };
+        assert_eq!(d.at, [4 * w + 4, 6 * w + 7]);
+        let mut m = frame(0);
+        d.fix_mosaic(&mut m);
+        assert!((400..=406).contains(&m[4 * w + 4]) && (400..=406).contains(&m[6 * w + 7]));
     }
 
     #[test]

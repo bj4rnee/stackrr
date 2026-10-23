@@ -38,6 +38,8 @@ pub enum Command {
     ActualPixels,
     Shortcuts,
     About,
+    /// so quitting can ask first while files are being saved
+    Quit,
 }
 
 pub enum Entry {
@@ -143,6 +145,7 @@ impl Command {
             ActualPixels => "Actual Pixels",
             Shortcuts => "Keyboard Shortcuts",
             About => "About stackrr",
+            Quit => "Quit stackrr",
         }
     }
 
@@ -184,6 +187,7 @@ impl Command {
             ZoomOut => cmd(Key::Minus),
             Fit => cmd(Key::Num0),
             ActualPixels => Some(KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::ALT, Key::Num0)),
+            Quit => cmd(Key::Q),
             _ => None,
         }
     }

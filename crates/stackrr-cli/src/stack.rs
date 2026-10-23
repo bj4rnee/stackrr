@@ -8,7 +8,7 @@ use stackrr_io::export::{write_animation, write_layers};
 use stackrr_io::transforms::{load_transforms, save_transforms};
 use stackrr_io::{PathSource, SaveOptions, collect_inputs, is_raw_path, read_icc, read_metadata, save_gray16, save_image};
 use stackrr_raw::FrameView;
-use stackrr_raw::{DngOut, HotPixels, RawMerge, stack_raw};
+use stackrr_raw::{DngOut, RawMerge, stack_raw};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -28,7 +28,8 @@ enum MethodArg {
 #[derive(Clone, Copy, ValueEnum, PartialEq)]
 enum PresetArg {
     /// stackrr's corrections: rounded 8-bit output, exact 8-bit input, Method C with the mean of
-    /// all frames as base level and clamped weights, depth maps smoothed with a registered guide
+    /// all frames as base level and clamped weights, depth maps smoothed with a registered guide,
+    /// alignment refined below the search grid's steps, hot and dead pixels of raws fixed
     Default,
     /// The reference stacker's behavior without these corrections and with its alignment limits
     /// (no rotation), for regression checks
@@ -37,7 +38,7 @@ enum PresetArg {
 
 #[derive(Clone, Copy, ValueEnum, PartialEq)]
 enum AlignArg {
-    /// Shift 3 %, rotation 1°, scale 5 %, brightness on (the default)
+    /// Shift 3 %, rotation 1°, scale 10 %, brightness on (the default)
     Standard,
     /// Shift 3 %, rotation 0°, scale 5 %, brightness on (the default of --preset reference)
     Gui,
@@ -120,9 +121,9 @@ pub struct Args {
     /// Keep the area not covered by all frames
     #[arg(long)]
     no_autocrop: bool,
-    /// Raw stacks: hot-pixel correction as threshold,factor,min_neighbors (the last two optional), e.g. 0.05,4,4
-    #[arg(long, value_delimiter = ',')]
-    hot_pixels: Option<Vec<f32>>,
+    /// Raw stacks: keep hot and dead pixels (samples that stand out from their neighbors in every frame)
+    #[arg(long)]
+    no_hot_pixels: bool,
     /// Raw stacks: how frames are aligned and merged
     #[arg(long, value_enum, default_value = "demosaiced")]
     raw_merge: RawMergeArg,
@@ -269,14 +270,7 @@ pub fn run(a: Args) -> Result<()> {
 }
 
 fn run_raw(a: &Args, files: Vec<PathBuf>, mut p: Params, progress: &Report) -> Result<()> {
-    let hot = a.hot_pixels.as_ref().map(|v| {
-        let d = HotPixels::default();
-        HotPixels {
-            threshold: v.first().copied().unwrap_or(d.threshold),
-            factor: v.get(1).copied().unwrap_or(d.factor),
-            min_neighbours: v.get(2).map(|&x| x as usize).unwrap_or(d.min_neighbours),
-        }
-    });
+    let hot = !a.no_hot_pixels && a.preset != PresetArg::Reference;
     if a.warp_kernel.is_none() {
         p.warp_kernel = Kernel::Lanczos3;
     }
@@ -287,6 +281,9 @@ fn run_raw(a: &Args, files: Vec<PathBuf>, mut p: Params, progress: &Report) -> R
     };
     let s = stack_raw(files.clone(), &p, hot, merge, progress)?;
     report(s.crop, &s.warnings, &files);
+    if !s.defects.is_empty() {
+        eprintln!("  hot and dead pixels fixed: {}", s.defects.len());
+    }
     write_transforms(a, &files, &s.transforms)?;
     let look = stackrr_raw::camera_look(&s.first);
     let metadata = stackrr_raw::metadata(&s.first);
@@ -309,7 +306,7 @@ fn run_raw(a: &Args, files: Vec<PathBuf>, mut p: Params, progress: &Report) -> R
         save_gray16(d, path)?;
     }
     if a.layers_out.is_some() || a.animation_out.is_some() {
-        let view = FrameView::Raw { codec: &s.codec, hot_pixels: hot, stacked: &s.raw, look, orientation: s.first.orientation() };
+        let view = FrameView::Raw { codec: &s.codec, defects: &s.defects, stacked: &s.raw, look, orientation: s.first.orientation() };
         export_frames(a, &files, &view, &s.transforms, s.depth.as_ref(), &developed()?, &p, &opts)?;
     }
     Ok(())

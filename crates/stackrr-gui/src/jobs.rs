@@ -4,9 +4,9 @@ use eframe::egui::{ColorImage, Context};
 use stackrr_core::resample::Kernel;
 use stackrr_core::{Frame, FrameSource, Image, Image16, Params, Plane16, Prefetch, Progress, Rect, Stage, Transform, Warning, stack};
 use stackrr_io::PathSource;
-use stackrr_raw::{CfaCodec, HotPixels, Look, RawFile};
+use stackrr_raw::{CfaCodec, Defects, Look, RawFile};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -55,7 +55,8 @@ pub struct RawRender {
     /// The merged RGB as LinearRaw, `None` for the planes merge.
     pub linear: Option<Arc<rawler::RawImage>>,
     pub plane_depth: Option<Plane16>,
-    pub hot_pixels: Option<HotPixels>,
+    /// Hot and dead pixels fixed in the sources.
+    pub defects: Defects,
 }
 
 pub struct Rendered {
@@ -112,9 +113,36 @@ pub enum Msg {
         result: Result<Vec<ColorImage>, String>,
     },
     Saved {
+        id: usize,
         output: Option<usize>,
         result: Result<PathBuf, String>,
     },
+}
+
+/// A save running in the background.
+pub struct Saving {
+    pub id: usize,
+    /// Name of file or folder written.
+    pub name: String,
+    progress: SaveProgress,
+}
+
+impl Saving {
+    /// Fraction done, `None` while unknown.
+    pub fn progress(&self) -> Option<f32> {
+        let v = self.progress.0.load(Ordering::Relaxed);
+        (v > 0).then(|| (v - 1) as f32 / 1000.0)
+    }
+}
+
+/// Lets a save report how far it got.
+#[derive(Clone, Default)]
+pub struct SaveProgress(Arc<AtomicU32>);
+
+impl SaveProgress {
+    pub fn set(&self, fraction: f32) {
+        self.0.store(1 + (fraction.clamp(0.0, 1.0) * 1000.0) as u32, Ordering::Relaxed);
+    }
 }
 
 pub struct RenderJob {
@@ -123,7 +151,7 @@ pub struct RenderJob {
     pub raw: bool,
     pub look: Look,
     pub params: Params,
-    pub hot_pixels: Option<HotPixels>,
+    pub hot_pixels: bool,
     pub raw_merge: stackrr_raw::RawMerge,
     pub icc: Option<Vec<u8>>,
     pub cancel: Cancel,
@@ -287,15 +315,13 @@ impl Jobs {
         transform: Transform,
         crop: Option<Rect>,
         display: DisplayTransform,
-        raw: Option<(Arc<RawEdit>, Option<HotPixels>)>,
+        raw: Option<(Arc<RawEdit>, Defects)>,
     ) {
         self.spawn("align", move |tx| {
             let result = (|| -> anyhow::Result<Box<AlignedSource>> {
-                if let Some((edit, hot)) = raw {
+                if let Some((edit, defects)) = raw {
                     let mut file = stackrr_raw::decode(&path)?;
-                    if let Some(h) = hot {
-                        stackrr_raw::cfa::fix_hot_pixels(&mut file.image, h)?;
-                    }
+                    defects.fix(&mut file.image)?;
                     let image = Image16::from_unit(&stackrr_raw::aligned_planes(&file.image, &edit.codec, &transform)?);
                     let developed = stackrr_raw::develop(&edit.raw(&image, &[(0, 0, image.w, image.h)])?, &edit.look, None)?;
                     let levels = display::levels(display::color_image(&developed.oriented(edit.orientation), &DisplayTransform::default()), 64);
@@ -331,11 +357,20 @@ impl Jobs {
         });
     }
 
-    /// Run a save in the background; `output` is marked saved when it succeeds.
-    pub fn save(&self, output: Option<usize>, f: impl FnOnce() -> anyhow::Result<PathBuf> + Send + 'static) {
+    /// Run save `id` of `name` in the background; `output` is marked saved when it succeeds.
+    pub fn save(
+        &self,
+        id: usize,
+        name: String,
+        output: Option<usize>,
+        f: impl FnOnce(&SaveProgress) -> anyhow::Result<PathBuf> + Send + 'static,
+    ) -> Saving {
+        let progress = SaveProgress::default();
+        let p = progress.clone();
         self.spawn("save", move |tx| {
-            let _ = tx.send(Msg::Saved { output, result: f().map_err(|e| format!("{e:#}")) });
+            let _ = tx.send(Msg::Saved { id, output, result: f(&p).map_err(|e| format!("{e:#}")) });
         });
+        Saving { id, name, progress }
     }
 }
 
@@ -405,7 +440,7 @@ fn render_raw(job: &RenderJob, progress: &RenderProgress) -> anyhow::Result<Rend
         planes: Image16::from_unit(&s.planes),
         linear: s.linear.map(Arc::new),
         plane_depth: s.plane_depth,
-        hot_pixels: job.hot_pixels,
+        defects: s.defects,
     };
     Ok(finish(Image16::from_unit(&rgb), s.depth, s.transforms, None, s.warnings, Some(raw), &DisplayTransform::default()))
 }

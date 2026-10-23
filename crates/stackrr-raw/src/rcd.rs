@@ -74,6 +74,19 @@ fn refine(centre: f32, neighbours: f32) -> f32 {
 /// RCD on an even-width mosaic; valid at least 9 pixels from the edge.
 fn interior(cfa: &[f32], w: usize, h: usize, color: [usize; 4]) -> [Vec<f32>; 3] {
     let fc = |r: usize, c: usize| color[(r % 2) * 2 + c % 2];
+    // The samples of colour `c`, 0 elsewhere.
+    let native = |c: usize| -> Vec<f32> {
+        let mut out = vec![0f32; w * h];
+        out.par_chunks_mut(w).zip(cfa.par_chunks(w)).enumerate().for_each(|(row, (o, m))| {
+            for (col, (o, &v)) in o.iter_mut().zip(m).enumerate() {
+                if fc(row, col) == c {
+                    *o = v;
+                }
+            }
+        });
+        out
+    };
+    let copy = |v: &Vec<f32>| -> Vec<f32> { v.par_iter().copied().collect() };
     let (w2, w3, w4) = (2 * w, 3 * w, 4 * w);
     let hw = w / 2;
 
@@ -107,7 +120,7 @@ fn interior(cfa: &[f32], w: usize, h: usize, color: [usize; 4]) -> [Vec<f32>; 3]
         }
     });
 
-    let mut g: Vec<f32> = cfa.iter().enumerate().map(|(i, &v)| if fc(i / w, i % w) == 1 { v } else { 0.0 }).collect();
+    let mut g = native(1);
     g.par_chunks_mut(w).enumerate().skip(4).take(h - 8).for_each(|(row, out)| {
         for col in (4 + (fc(row, 0) & 1)..w - 4).step_by(2) {
             let i = row * w + col;
@@ -154,10 +167,9 @@ fn interior(cfa: &[f32], w: usize, h: usize, color: [usize; 4]) -> [Vec<f32>; 3]
     });
     drop((pd, qd));
 
-    let native = |c: usize| -> Vec<f32> { cfa.iter().enumerate().map(|(i, &v)| if fc(i / w, i % w) == c { v } else { 0.0 }).collect() };
     let (r0, b0) = (native(0), native(2));
-    let mut r = r0.clone();
-    let mut b = b0.clone();
+    let mut r = copy(&r0);
+    let mut b = copy(&b0);
     r.par_chunks_mut(w).zip(b.par_chunks_mut(w)).enumerate().skip(6).take(h - 12).for_each(|(row, (ro, bo))| {
         for col in (6 + (fc(row, 0) & 1)..w - 6).step_by(2) {
             let i = row * w + col;
@@ -179,7 +191,7 @@ fn interior(cfa: &[f32], w: usize, h: usize, color: [usize; 4]) -> [Vec<f32>; 3]
     });
     drop((r0, b0, pq));
 
-    let (r1, b1) = (r.clone(), b.clone());
+    let (r1, b1) = (copy(&r), copy(&b));
     r.par_chunks_mut(w).zip(b.par_chunks_mut(w)).enumerate().skip(8).take(h - 16).for_each(|(row, (ro, bo))| {
         for col in (8 + (fc(row, 1) & 1)..w - 8).step_by(2) {
             let i = row * w + col;

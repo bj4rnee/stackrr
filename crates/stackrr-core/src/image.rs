@@ -1,4 +1,5 @@
 use crate::align::Rect;
+use rayon::prelude::*;
 
 /// Interleaved `f32` image. Colour values are nominally in `[0, 1]`; Laplacian levels are signed.
 #[derive(Clone, Debug, PartialEq)]
@@ -96,24 +97,34 @@ impl Plane16 {
     }
 
     pub fn transposed(&self) -> Plane16 {
-        let mut t = Plane16::new(self.h, self.w);
-        for y in 0..self.h {
-            for x in 0..self.w {
-                t.data[x * self.h + y] = self.data[y * self.w + x];
-            }
+        let (w, h) = (self.w, self.h);
+        let mut t = Plane16::new(h, w);
+        if w == 0 || h == 0 {
+            return t;
         }
+        // Bands of 32 output rows: each source row is read once per band, contiguously.
+        const BAND: usize = 32;
+        t.data.par_chunks_mut(h * BAND).enumerate().for_each(|(b, band)| {
+            let x0 = b * BAND;
+            let n = band.len() / h;
+            for y in 0..h {
+                for (dx, &v) in self.data[y * w + x0..y * w + x0 + n].iter().enumerate() {
+                    band[dx * h + y] = v;
+                }
+            }
+        });
         t
     }
 
     /// Values as `f32` in `0..=65535`, not normalised.
     pub fn to_f32(&self) -> Image {
-        Image { w: self.w, h: self.h, c: 1, data: self.data.iter().map(|&v| v as f32).collect() }
+        Image { w: self.w, h: self.h, c: 1, data: self.data.par_iter().map(|&v| v as f32).collect() }
     }
 
     /// Inverse of [`Plane16::to_f32`]: round half up and clamp.
     pub fn from_f32_round(img: &Image) -> Plane16 {
         assert_eq!(img.c, 1);
-        Plane16 { w: img.w, h: img.h, data: img.data.iter().map(|&v| (v + 0.5).clamp(0.0, 65535.0) as u16).collect() }
+        Plane16 { w: img.w, h: img.h, data: img.data.par_iter().map(|&v| (v + 0.5).clamp(0.0, 65535.0) as u16).collect() }
     }
 
     pub fn crop_top_left(&self, w: usize, h: usize) -> Plane16 {
@@ -176,22 +187,22 @@ impl Image16 {
 
     /// `[0, 1]` to `0..=max`, rounded. `max = 255` models an 8-bit working copy.
     pub fn from_unit_max(img: &Image, max: f32) -> Self {
-        let data = img.data.iter().map(|&v| (v * max + 0.5).clamp(0.0, max) as u16).collect();
+        let data = img.data.par_iter().map(|&v| (v * max + 0.5).clamp(0.0, max) as u16).collect();
         Self { w: img.w, h: img.h, c: img.c, data }
     }
 
     pub fn to_unit_max(&self, max: f32) -> Image {
-        Image { w: self.w, h: self.h, c: self.c, data: self.data.iter().map(|&v| v as f32 / max).collect() }
+        Image { w: self.w, h: self.h, c: self.c, data: self.data.par_iter().map(|&v| v as f32 / max).collect() }
     }
 
     /// Values as `f32`, not normalised.
     pub fn to_f32(&self) -> Image {
-        Image { w: self.w, h: self.h, c: self.c, data: self.data.iter().map(|&v| v as f32).collect() }
+        Image { w: self.w, h: self.h, c: self.c, data: self.data.par_iter().map(|&v| v as f32).collect() }
     }
 
     /// Round half up and clamp.
     pub fn from_f32_round(img: &Image) -> Self {
-        let data = img.data.iter().map(|&v| (v + 0.5).clamp(0.0, 65535.0) as u16).collect();
+        let data = img.data.par_iter().map(|&v| (v + 0.5).clamp(0.0, 65535.0) as u16).collect();
         Self { w: img.w, h: img.h, c: img.c, data }
     }
 }

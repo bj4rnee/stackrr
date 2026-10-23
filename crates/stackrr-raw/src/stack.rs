@@ -1,4 +1,4 @@
-use crate::cfa::{CfaCodec, CfaSource, HotPixels, RawMerge, cfa_mosaic, full_to_plane, mosaic_scale, plane_to_full, rgb_planes};
+use crate::cfa::{CfaCodec, CfaSource, Defects, RawMerge, cfa_mosaic, full_to_plane, mosaic_scale, plane_to_full, rgb_planes};
 use crate::decode::{RawFile, crop_rect, decode};
 use crate::dng::stacked_raw;
 use crate::linear::linear_raw;
@@ -26,11 +26,14 @@ pub struct RawStack {
     /// Area covered by all frames in half-resolution plane coordinates.
     pub crop: Option<Rect>,
     pub warnings: Vec<Warning>,
+    /// Hot and dead pixels fixed in every frame.
+    pub defects: Defects,
 }
 
 /// Stack raw files in the CFA domain. With `params.auto_crop` the crop area of the raw shrinks to
-/// the area covered by all frames. Known transforms in `params` are in plane coordinates.
-pub fn stack_raw(files: Vec<PathBuf>, params: &Params, hot_pixels: Option<HotPixels>, merge: RawMerge, progress: &dyn Progress) -> Result<RawStack> {
+/// the area covered by all frames. Known transforms in `params` are in plane coordinates. With
+/// `hot_pixels` the stack's hot and dead pixels are fixed.
+pub fn stack_raw(files: Vec<PathBuf>, params: &Params, hot_pixels: bool, merge: RawMerge, progress: &dyn Progress) -> Result<RawStack> {
     let first = decode(&files[0])?;
     let src = Prefetch::new(CfaSource::new(files, &first, hot_pixels, merge)?, 3);
     let mut p = Params { auto_crop: false, ..params.clone() };
@@ -57,7 +60,8 @@ pub fn stack_raw(files: Vec<PathBuf>, params: &Params, hot_pixels: Option<HotPix
     let depth = plane_depth
         .as_ref()
         .map(|d| d.cropped(Rect { x1: area.x1 / 2, y1: area.y1 / 2, x2: area.x2 / 2, y2: area.y2 / 2 }).oriented(first.orientation()));
-    Ok(RawStack { first, raw, planes, linear, codec: src.codec.clone(), depth, plane_depth, transforms, crop, warnings: out.warnings })
+    let (codec, defects) = (src.codec.clone(), src.defects.clone());
+    Ok(RawStack { first, raw, planes, linear, codec, depth, plane_depth, transforms, crop, warnings: out.warnings, defects })
 }
 
 /// 2×2 mean.

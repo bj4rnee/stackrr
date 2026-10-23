@@ -29,6 +29,7 @@ fn accelerator(s: KeyboardShortcut) -> Option<Accelerator> {
         Key::R => Code::KeyR,
         Key::S => Code::KeyS,
         Key::Z => Code::KeyZ,
+        Key::Q => Code::KeyQ,
         Key::Num0 => Code::Digit0,
         Key::Num1 => Code::Digit1,
         Key::Num2 => Code::Digit2,
@@ -62,6 +63,8 @@ impl NativeMenu {
             copyright: Some(format!("© 2026 bj4rnee\nLicensed under {}", env!("CARGO_PKG_LICENSE"))),
             ..Default::default()
         };
+        // Not the predefined Quit, which ends the app without asking while files are saved.
+        let quit = MenuItem::with_id(format!("{:?}", Command::Quit), Command::Quit.label(), true, Command::Quit.shortcut().and_then(accelerator));
         let app_items: [&dyn IsMenuItem; 9] = [
             &PredefinedMenuItem::about(Some(Command::About.label()), Some(about)),
             &PredefinedMenuItem::separator(),
@@ -71,12 +74,12 @@ impl NativeMenu {
             &PredefinedMenuItem::hide_others(None),
             &PredefinedMenuItem::show_all(None),
             &PredefinedMenuItem::separator(),
-            &PredefinedMenuItem::quit(None),
+            &quit,
         ];
         let _ = app.append_items(&app_items);
         let _ = menu.append(&app);
 
-        let mut items = Vec::new();
+        let mut items = vec![Bound { command: Command::Quit, item: Item::Plain(quit), applied: None }];
         for (title, entries) in MENUS {
             let sub = Submenu::new(*title, true);
             // About lives in the app menu here, so drop it and the separator before it.

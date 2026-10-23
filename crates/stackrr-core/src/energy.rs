@@ -61,32 +61,54 @@ fn convolve(img: &Image, gain: f32) -> Image {
 
 /// Filtered, then every second pixel and line.
 fn reduce(img: &Image) -> Image {
-    let f = convolve(img, 1.0);
-    let (w, h, c) = (img.w.div_ceil(2), img.h.div_ceil(2), img.c);
-    let mut out = Image::new(w, h, c);
-    out.data.par_chunks_mut(w * c).enumerate().for_each(|(y, row)| {
-        for x in 0..w {
-            row[x * c..(x + 1) * c].copy_from_slice(f.px(2 * x, 2 * y));
+    let (w, h, c) = (img.w, img.h, img.c);
+    let (ow, oh) = (w.div_ceil(2), h.div_ceil(2));
+    // The full filter sampled at even rows and columns: rows filtered at the even columns only.
+    let mut tmp = Image::new(ow, h, c);
+    tmp.data.par_chunks_mut(ow * c).zip(img.data.par_chunks(w * c)).for_each(|(row, src)| {
+        for x in 0..ow {
+            let xs: [usize; 5] = std::array::from_fn(|t| reflect((2 * x) as isize + t as isize - 2, w) * c);
+            for ch in 0..c {
+                row[x * c + ch] = taps(xs.map(|o| src[o + ch]));
+            }
+        }
+    });
+    let mut out = Image::new(ow, oh, c);
+    out.data.par_chunks_mut(ow * c).enumerate().for_each(|(y, row)| {
+        let rows: [&[f32]; 5] = std::array::from_fn(|t| {
+            let r = reflect((2 * y) as isize + t as isize - 2, h);
+            &tmp.data[r * ow * c..(r + 1) * ow * c]
+        });
+        for (i, o) in row.iter_mut().enumerate() {
+            *o = 1.0 * taps(rows.map(|r| r[i]));
         }
     });
     out
 }
 
-/// Zeros inserted between pixels and lines, filtered with gain 4 and cut to `w × h`.
+/// Zeros inserted between pixels and lines, filtered with gain 4 and cut to `w × h`. The zeros
+/// are not stored: only even rows and columns of the stuffed image hold samples.
 fn expand(img: &Image, w: usize, h: usize) -> Image {
-    let c = img.c;
-    let mut z = Image::new(2 * img.w, 2 * img.h, c);
-    z.data.par_chunks_mut(2 * img.w * c).step_by(2).zip(img.data.par_chunks(img.w * c)).for_each(|(row, src)| {
-        for x in 0..img.w {
-            row[2 * x * c..(2 * x + 1) * c].copy_from_slice(&src[x * c..(x + 1) * c]);
+    let (c, zw, zh) = (img.c, 2 * img.w, 2 * img.h);
+    let mut tmp = Image::new(w, img.h, c);
+    tmp.data.par_chunks_mut(w * c).zip(img.data.par_chunks(img.w * c)).for_each(|(row, src)| {
+        for x in 0..w {
+            let xs: [usize; 5] = std::array::from_fn(|t| reflect(x as isize + t as isize - 2, zw));
+            for ch in 0..c {
+                row[x * c + ch] = taps(xs.map(|o| if o.is_multiple_of(2) { src[o / 2 * c + ch] } else { 0.0 }));
+            }
         }
     });
-    let f = convolve(&z, 4.0);
-    if (f.w, f.h) == (w, h) {
-        return f;
-    }
     let mut out = Image::new(w, h, c);
-    out.data.par_chunks_mut(w * c).enumerate().for_each(|(y, row)| row.copy_from_slice(&f.data[y * f.w * c..(y * f.w + w) * c]));
+    out.data.par_chunks_mut(w * c).enumerate().for_each(|(y, row)| {
+        let rows: [Option<&[f32]>; 5] = std::array::from_fn(|t| {
+            let r = reflect(y as isize + t as isize - 2, zh);
+            r.is_multiple_of(2).then(|| &tmp.data[r / 2 * w * c..(r / 2 + 1) * w * c])
+        });
+        for (i, o) in row.iter_mut().enumerate() {
+            *o = 4.0 * taps(rows.map(|r| r.map_or(0.0, |r| r[i])));
+        }
+    });
     out
 }
 

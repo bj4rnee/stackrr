@@ -9,8 +9,8 @@ use crate::blur::blur;
 use crate::depth::{self, DepthAccum};
 use crate::energy;
 use crate::error::{Error, Result};
-use crate::focus::{contrast_map, detection_scale, grey, grey_reduced};
-use crate::frame::{Encoding, Frame, FrameSource};
+use crate::focus::contrast_map;
+use crate::frame::{Encoding, Frame, FrameSource, Request, detection};
 use crate::image::{Image, Image16, Plane16};
 use crate::params::{Method, Params};
 use crate::progress::{Progress, Stage, check};
@@ -65,8 +65,6 @@ pub fn stack(src: &dyn FrameSource, p: &Params, progress: &dyn Progress) -> Resu
 struct Prepared {
     frame: Frame,
     grey: Plane16,
-    /// Accumulated transform at detection scale.
-    reduced: Transform,
     full: Transform,
 }
 
@@ -79,15 +77,17 @@ struct Registration {
 impl Registration {
     fn new(p: &Params) -> Self {
         let limits = p.align.or_else(|| p.transforms.as_ref().map(|_| Limits::gui_default()));
-        Self { aligner: limits.map(|l| Aligner::new(AlignConfig::new(l))), dims: (0, 0), scale: 0.5 }
+        Self { aligner: limits.map(|l| Aligner::new(AlignConfig { refine: p.fixes.align_refine, ..AlignConfig::new(l) })), dims: (0, 0), scale: 0.5 }
     }
 
     fn prepare(&mut self, mut frame: Frame, p: &Params, k: usize) -> Result<Prepared> {
-        let (w, h) = (frame.image.w, frame.image.h);
-        let (grey, scale) = match frame.detect.take() {
-            Some(d) => d,
-            None => (grey_reduced(&grey(&frame.image, frame.bits)), detection_scale(w)),
-        };
+        let (grey, scale) = detection(&mut frame);
+        let (_, full) = self.register(&grey, scale, (frame.image.w, frame.image.h), p, k)?;
+        Ok(Prepared { frame, grey, full })
+    }
+
+    /// Frame `k`'s transform at detection scale and at full resolution.
+    fn register(&mut self, grey: &Plane16, scale: f32, (w, h): (usize, usize), p: &Params, k: usize) -> Result<(Transform, Transform)> {
         if k == 0 {
             self.dims = (w, h);
             self.scale = scale;
@@ -100,14 +100,13 @@ impl Registration {
             if let Some(a) = &mut self.aligner {
                 a.add_known(reduced, grey.w, grey.h);
             }
-            return Ok(Prepared { frame, grey, reduced, full });
+            return Ok((reduced, full));
         }
         let reduced = match &mut self.aligner {
-            Some(a) => a.add_frame(&grey),
+            Some(a) => a.add_frame(grey),
             None => Transform::zero(),
         };
-        let full = reduced.scaled(1.0f32 / self.scale);
-        Ok(Prepared { frame, grey, reduced, full })
+        Ok((reduced, reduced.scaled(1.0f32 / self.scale)))
     }
 
     fn crop(&self) -> Option<Rect> {
@@ -162,8 +161,7 @@ fn warp_frame(img: &Image, p: &Transform, f: &Frame, kernel: Kernel) -> Image {
         None => align::warp(img, &q, kernel),
     };
     if !plain && p.brightness != 1.0 {
-        let (e, b) = (f.encoding, p.brightness);
-        out.data.par_iter_mut().for_each(|v| *v = e.apply_gain(*v, b));
+        f.encoding.apply_gain_all(&mut out.data, p.brightness);
     }
     out
 }
@@ -182,15 +180,23 @@ fn weights_c(lap: &[Image], smoothing: f64, full: &Transform, clamp: bool) -> (V
             if i == n - 1 {
                 wp.data.fill(0xffff);
             } else {
-                let mut nw = 0usize;
-                for (o, px) in wp.data.iter_mut().zip(l.data.chunks(l.c)) {
-                    let s: f32 = px.iter().map(|v| v.abs()).sum();
-                    let v = (s * 21845.0) as i32;
-                    if v > 0xffff {
-                        nw += 1;
-                    }
-                    *o = if clamp { v.min(0xffff) as u16 } else { v as u16 };
-                }
+                let nw: usize = wp
+                    .data
+                    .par_chunks_mut(l.w)
+                    .zip(l.data.par_chunks(l.w * l.c))
+                    .map(|(orow, lrow)| {
+                        let mut nw = 0usize;
+                        for (o, px) in orow.iter_mut().zip(lrow.chunks(l.c)) {
+                            let s: f32 = px.iter().map(|v| v.abs()).sum();
+                            let v = (s * 21845.0) as i32;
+                            if v > 0xffff {
+                                nw += 1;
+                            }
+                            *o = if clamp { v.min(0xffff) as u16 } else { v as u16 };
+                        }
+                        nw
+                    })
+                    .sum();
                 wrapped.fetch_add(nw, Ordering::Relaxed);
             }
             if nblur >= 1 {
@@ -209,6 +215,7 @@ const INV65535: f32 = 1.525_902_2e-5;
 
 fn pyramid_select(src: &dyn FrameSource, p: &Params, progress: &dyn Progress) -> Result<StackOutput> {
     let n = src.len();
+    src.plan(&(0..n).map(Request::Full).collect::<Vec<_>>());
     let is_a = p.method == Method::A;
     let mut reg = Registration::new(p);
     let mut levels = 0;
@@ -248,21 +255,25 @@ fn pyramid_select(src: &dyn FrameSource, p: &Params, progress: &dyn Progress) ->
         let first = k == 0;
 
         for i in 0..levels {
-            let l = &lap[i];
-            let wv = &wpyr[i];
-            let depth_level = i == 1 || levels == 1;
-            let a = &mut acc[i];
-            let aw = &mut accw[i];
-            let mut dl = if depth_level { Some(&mut depth.data) } else { None };
-            for (j, (o, px)) in a.data.chunks_mut(nc).zip(l.data.chunks(nc)).enumerate() {
-                let wn = wv.data[j] as f32 * INV65535;
-                if first || wn > aw[j] {
-                    o.copy_from_slice(px);
-                    aw[j] = wn;
-                    if let Some(d) = dl.as_deref_mut() {
-                        d[j] = code;
+            let (l, wv, w) = (&lap[i], &wpyr[i], lap[i].w);
+            // Keep the sample of the frame with the largest weight so far.
+            let merge = |o: &mut [f32], px: &[f32], wr: &[u16], awr: &mut [f32], mut dr: Option<&mut [u16]>| {
+                for (j, (o, px)) in o.chunks_mut(nc).zip(px.chunks(nc)).enumerate() {
+                    let wn = wr[j] as f32 * INV65535;
+                    if first || wn > awr[j] {
+                        o.copy_from_slice(px);
+                        awr[j] = wn;
+                        if let Some(d) = dr.as_deref_mut() {
+                            d[j] = code;
+                        }
                     }
                 }
+            };
+            let rows = acc[i].data.par_chunks_mut(w * nc).zip(l.data.par_chunks(w * nc)).zip(wv.data.par_chunks(w)).zip(accw[i].par_chunks_mut(w));
+            if i == 1 || levels == 1 {
+                rows.zip(depth.data.par_chunks_mut(w)).for_each(|((((o, px), wr), awr), dr)| merge(o, px, wr, awr, Some(dr)));
+            } else {
+                rows.for_each(|(((o, px), wr), awr)| merge(o, px, wr, awr, None));
             }
         }
         if !is_a && p.fixes.c_base_average {
@@ -343,6 +354,7 @@ fn median(v: &[f32]) -> f32 {
 /// the canvas.
 fn energy_select(src: &dyn FrameSource, p: &Params, progress: &dyn Progress) -> Result<StackOutput> {
     let n = src.len();
+    src.plan(&(0..n).map(Request::Full).collect::<Vec<_>>());
     let blend = blend_floor(p.smoothing);
     let mut reg = Registration::new(p);
     let mut acc: Vec<Image> = Vec::new();
@@ -389,53 +401,24 @@ fn energy_select(src: &dyn FrameSource, p: &Params, progress: &dyn Progress) -> 
             (best_e, best_d) = (ent, dev);
         } else {
             let nc = top.c;
-            let mut slots: Vec<Option<&mut Vec<u16>>> = (0..acc.len()).map(|_| None).collect();
-            if let Some(s) = slots.get_mut(depth_level) {
-                *s = Some(&mut depth.data);
+            for (i, ((a, b), (l, e))) in acc.iter_mut().zip(best.iter_mut()).zip(lap.iter().zip(&energies)).enumerate() {
+                let w = l.w;
+                let blend = den.get_mut(i).map(|dn| (dn, &covers[i], floors[i]));
+                let d = (i == depth_level).then_some(&mut depth.data);
+                let rows = a.data.par_chunks_mut(w * nc).zip(l.data.par_chunks(w * nc)).zip(b.par_chunks_mut(w)).zip(e.par_chunks(w));
+                let merge = |((o, px), bv), ev, d, bl| merge_energy_row(o, px, bv, ev, d, bl, nc, code);
+                match (blend, d) {
+                    (None, None) => rows.for_each(|(r, ev)| merge(r, ev, None, None)),
+                    (None, Some(d)) => rows.zip(d.par_chunks_mut(w)).for_each(|((r, ev), dr)| merge(r, ev, Some(dr), None)),
+                    (Some((dn, cv, fl)), None) => rows
+                        .zip(dn.par_chunks_mut(w).zip(cv.par_chunks(w)))
+                        .for_each(|((r, ev), (dnr, cvr))| merge(r, ev, None, Some((dnr, cvr, fl)))),
+                    (Some((dn, cv, fl)), Some(d)) => rows
+                        .zip(d.par_chunks_mut(w))
+                        .zip(dn.par_chunks_mut(w).zip(cv.par_chunks(w)))
+                        .for_each(|(((r, ev), dr), (dnr, cvr))| merge(r, ev, Some(dr), Some((dnr, cvr, fl)))),
+                }
             }
-            let mut dens: Vec<Option<&mut Vec<f32>>> = den.iter_mut().map(Some).collect();
-            dens.resize_with(acc.len(), || None);
-            acc.par_iter_mut()
-                .zip(best.par_iter_mut())
-                .zip(lap.par_iter().zip(energies.par_iter()))
-                .zip(slots.par_iter_mut().zip(dens.par_iter_mut()))
-                .zip(covers.par_iter().enumerate())
-                .for_each(|((((a, b), (l, e)), (d, dn)), (i, cv))| {
-                    let rows = a.data.chunks_mut(nc).zip(l.data.chunks(nc)).zip(b.iter_mut().zip(e));
-                    match dn.as_deref_mut() {
-                        None => {
-                            for (j, ((o, px), (bv, &ev))) in rows.enumerate() {
-                                if ev > *bv {
-                                    *bv = ev;
-                                    o.copy_from_slice(px);
-                                    if let Some(d) = d.as_deref_mut() {
-                                        d[j] = code;
-                                    }
-                                }
-                            }
-                        }
-                        Some(dn) => {
-                            let fl = floors[i];
-                            for (j, (((o, px), (bv, &ev)), (dv, &m))) in rows.zip(dn.iter_mut().zip(cv)).enumerate() {
-                                if ev > *bv {
-                                    // A new best frame: rescale the sum so weights stay relative to it.
-                                    let r = pow8((*bv + fl) / (ev + fl));
-                                    o.iter_mut().zip(px).for_each(|(ov, &lv)| *ov = ov.mul_add(r, lv));
-                                    *dv = dv.mul_add(r, 1.0);
-                                    *bv = ev;
-                                    if let Some(d) = d.as_deref_mut() {
-                                        d[j] = code;
-                                    }
-                                } else if m > 0.0 {
-                                    let s = *bv + fl;
-                                    let q = if s > 0.0 { pow8((ev + fl) / s) } else { 1.0 };
-                                    o.iter_mut().zip(px).for_each(|(ov, &lv)| *ov = q.mul_add(lv, *ov));
-                                    *dv += q;
-                                }
-                            }
-                        }
-                    }
-                });
             for (j, px) in top.data.chunks(nc).enumerate() {
                 if ent[j] > best_e[j] {
                     best_e[j] = ent[j];
@@ -475,24 +458,74 @@ fn energy_select(src: &dyn FrameSource, p: &Params, progress: &dyn Progress) -> 
     Ok(StackOutput { image, depth: depth_out, transforms: reg.transforms(), crop: reg.crop(), warnings: reg.warnings() })
 }
 
+/// One row of a Method D level: take or blend in the new frame's samples by local energy.
+#[allow(clippy::too_many_arguments)]
+fn merge_energy_row(
+    o: &mut [f32],
+    px: &[f32],
+    bv: &mut [f32],
+    ev: &[f32],
+    mut d: Option<&mut [u16]>,
+    blend: Option<(&mut [f32], &[f32], f32)>,
+    nc: usize,
+    code: u16,
+) {
+    let rows = o.chunks_mut(nc).zip(px.chunks(nc)).zip(bv.iter_mut().zip(ev));
+    match blend {
+        None => {
+            for (j, ((o, px), (bv, &ev))) in rows.enumerate() {
+                if ev > *bv {
+                    *bv = ev;
+                    o.copy_from_slice(px);
+                    if let Some(d) = d.as_deref_mut() {
+                        d[j] = code;
+                    }
+                }
+            }
+        }
+        Some((dn, cv, fl)) => {
+            for (j, (((o, px), (bv, &ev)), (dv, &m))) in rows.zip(dn.iter_mut().zip(cv)).enumerate() {
+                if ev > *bv {
+                    // A new best frame: rescale the sum so weights stay relative to it.
+                    let r = pow8((*bv + fl) / (ev + fl));
+                    o.iter_mut().zip(px).for_each(|(ov, &lv)| *ov = ov.mul_add(r, lv));
+                    *dv = dv.mul_add(r, 1.0);
+                    *bv = ev;
+                    if let Some(d) = d.as_deref_mut() {
+                        d[j] = code;
+                    }
+                } else if m > 0.0 {
+                    let s = *bv + fl;
+                    let q = if s > 0.0 { pow8((ev + fl) / s) } else { 1.0 };
+                    o.iter_mut().zip(px).for_each(|(ov, &lv)| *ov = q.mul_add(lv, *ov));
+                    *dv += q;
+                }
+            }
+        }
+    }
+}
+
 fn depth_stack(src: &dyn FrameSource, p: &Params, pyramid_merge: bool, progress: &dyn Progress) -> Result<StackOutput> {
     let n = src.len();
     let step = depth::depth_step(n);
     let mut reg = Registration::new(p);
     let pass1 = if pyramid_merge { 0.35 } else { 0.4 };
+    // Analysis forward, merge backward.
+    src.plan(&(0..n).map(Request::Analysis).chain((0..n).rev().map(Request::Full)).collect::<Vec<_>>());
 
     let mut accum: Option<DepthAccum> = None;
     let mut fulls = Vec::with_capacity(n);
     let mut nc = 3;
     for k in 0..n {
         check(progress)?;
-        let pr = reg.prepare(src.load(k)?, p, k)?;
-        nc = pr.frame.image.c;
-        let o = contrast_map(&pr.grey, p.radius, p.radius);
-        let o = align::resample_contrast(&o, &pr.reduced);
+        let an = src.load_analysis(k)?;
+        let (reduced, full) = reg.register(&an.grey, an.scale, (an.w, an.h), p, k)?;
+        nc = an.c;
+        let o = contrast_map(&an.grey, p.radius, p.radius);
+        let o = align::resample_contrast(&o, &reduced);
         let a = accum.get_or_insert_with(|| DepthAccum::new(o.w, o.h, n));
         a.add(&o, k as u32 * step);
-        fulls.push(pr.full);
+        fulls.push(full);
         progress.report(Stage::Analyse, (k + 1) as f32 / n as f32 * pass1);
     }
     let dims = reg.dims;

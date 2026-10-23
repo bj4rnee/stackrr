@@ -356,7 +356,7 @@ fn request_aligned_source(app: &mut App) {
         return;
     }
     let (Some(path), Some(t)) = (path, d.result.transforms.get(k).copied()) else { return };
-    let raw = d.raw.clone().map(|r| (r, d.result.raw.as_ref().and_then(|x| x.hot_pixels)));
+    let raw = d.raw.clone().map(|r| (r, d.result.raw.as_ref().map(|x| x.defects.clone()).unwrap_or_default()));
     app.jobs.align_source(id, k, path, t, d.result.crop, display, raw);
 }
 

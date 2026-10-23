@@ -169,10 +169,11 @@ impl Limits {
 }
 
 /// limits: reference app's plus rotation up to 1°. Handheld brackets turn and frames that stay rotated against their neighbors give doubled
-/// hairs and halos.
+/// hairs and halos. Scale up to 10 %: lenses focused by their ring change magnification by more
+/// than the 8 % the reference app's 5 % reach.
 impl Default for Limits {
     fn default() -> Self {
-        Self { rotation: 1.0, ..Self::gui_default() }
+        Self { rotation: 1.0, scale: 10.0, ..Self::gui_default() }
     }
 }
 
@@ -237,12 +238,24 @@ pub struct AlignConfig {
     pub max_points: i32,
     /// Align every frame to the first one instead of to its predecessor.
     pub align_to_first: bool,
+    /// At full detection resolution, refine the transform continuously instead of searching the
+    /// grid. The grid search stays the fallback.
+    pub refine: bool,
 }
 
 impl AlignConfig {
     pub fn new(limits: Limits) -> Self {
-        Self { limits, rect: [0.1, 0.1, 0.9, 0.9], n: 3, max_points: 10000, align_to_first: false }
+        Self { limits, rect: [0.1, 0.1, 0.9, 0.9], n: 3, max_points: 10000, align_to_first: false, refine: false }
     }
+}
+
+/// Work done by the search, for comparisons independent of the machine's speed.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SearchWork {
+    /// Candidate transforms times sample points of the grid search.
+    pub grid: u64,
+    /// Sample points times iterations of the refinement.
+    pub refine: u64,
 }
 
 pub struct Aligner {
@@ -262,6 +275,7 @@ pub struct Aligner {
     pub abnormal_magnification: Option<usize>,
     /// Area covered by all frames so far, canvas coordinates at detection scale.
     pub valid: Rect,
+    pub work: SearchWork,
 }
 
 impl Aligner {
@@ -278,6 +292,7 @@ impl Aligner {
             mag_hist: [0.0, 0.0],
             abnormal_magnification: None,
             valid: Rect { x1: 0, y1: 0, x2: 0, y2: 0 },
+            work: SearchWork::default(),
         }
     }
 
@@ -404,7 +419,7 @@ impl Aligner {
             (1.0, 1.0)
         };
         let limits = [lim.horizontal as f32 / 100.0, lim.vertical as f32 / 100.0, lim.scale as f32 / 100.0, lim.rotation as f32];
-        let mut out = align_pyramid(cur, &self.ref_pyr, limits, b_prev / b_cur, self.cfg.n, self.cfg.max_points, rect);
+        let mut out = align_pyramid(cur, &self.ref_pyr, limits, b_prev / b_cur, &self.cfg, rect, &mut self.work);
         if lim.brightness {
             out.brightness = if b_cur > f32::EPSILON { self.b_first / b_cur } else { 1.0 };
             if !self.cfg.align_to_first {
@@ -441,15 +456,29 @@ fn transform_rect(d: &Mapping, r: [i32; 4]) -> Rect {
     Rect { x1: x1.ceil() as i32, y1: y1.ceil() as i32, x2: x2.floor() as i32, y2: y2.floor() as i32 }
 }
 
-fn align_pyramid(cur: &[Plane16], refp: &[Plane16], mut limits: [f32; 4], bratio: f32, n: i32, max_points: i32, rect: Rect) -> Transform {
+fn align_pyramid(
+    cur: &[Plane16],
+    refp: &[Plane16],
+    limits: [f32; 4],
+    bratio: f32,
+    cfg: &AlignConfig,
+    rect: Rect,
+    work: &mut SearchWork,
+) -> Transform {
     let (w0, h0) = (cur[0].w as f32, cur[0].h as f32);
     let mut start = Transform::identity_at(w0 * 0.5, h0 * 0.5);
     let levels = cur.len().min(refp.len());
+    let free = limits.map(|l| l > 0.0);
+    let mut lim = limits;
     for l in (0..levels).rev() {
         let f = (-(l as f32)).exp2();
         start = start.scaled(f);
         let rl = rect.scaled(f as f64);
-        let res = align_one_layer(&cur[l], &refp[l], &mut limits, bratio, n, max_points, rl, start, f);
+        let refined = if cfg.refine && l == 0 { refine_layer(&cur[l], &refp[l], bratio, rl, start, free, &mut work.refine) } else { None };
+        let res = match refined {
+            Some(r) => r,
+            None => align_one_layer(&cur[l], &refp[l], &mut lim, bratio, cfg.n, cfg.max_points, rl, start, f, &mut work.grid),
+        };
         start = res;
         start.src = [res.src[0] / f, res.src[1] / f];
         start.dst = [res.dst[0] / f, res.dst[1] / f];
@@ -521,6 +550,7 @@ fn align_one_layer(
     rect: Rect,
     init: Transform,
     f: f32,
+    work: &mut u64,
 ) -> Transform {
     let prec = if f == 1.0 { 0.2f32 } else { 0.5 };
     let radius = ((cur.w.max(cur.h) as i32) / 2) as f32;
@@ -530,7 +560,7 @@ fn align_one_layer(
         if var.total() <= 1 {
             return cur_p;
         }
-        cur_p = best_candidate(cur, refl, bratio, &var, max_points, rect);
+        cur_p = best_candidate(cur, refl, bratio, &var, max_points, rect, work);
         for (d, l) in lim.iter_mut().enumerate() {
             if var.n[d] >= 2 {
                 let h = *l * 0.5;
@@ -540,7 +570,7 @@ fn align_one_layer(
     }
 }
 
-fn best_candidate(cur: &Plane16, refl: &Plane16, bratio: f32, var: &Variations, max_points: i32, rect: Rect) -> Transform {
+fn best_candidate(cur: &Plane16, refl: &Plane16, bratio: f32, var: &Variations, max_points: i32, rect: Rect, work: &mut u64) -> Transform {
     let total = var.total();
     let cands: Vec<Mapping> = (0..total).map(|i| var.params(i).mapping()).collect();
 
@@ -562,6 +592,7 @@ fn best_candidate(cur: &Plane16, refl: &Plane16, bratio: f32, var: &Variations, 
     let (wc, hc) = (wf + -1.001f32, hf + -1.001f32);
 
     let rows: Vec<i32> = (r.y1..r.y2).step_by(stepy.max(1) as usize).collect();
+    *work += (rows.len() * ((r.x2 - r.x1 + stepx - 1) / stepx) as usize * cands.len()) as u64;
     let partial: Vec<Vec<(u32, i64, i64)>> = rows
         .par_iter()
         .map(|&y| {
@@ -623,6 +654,197 @@ fn best_candidate(cur: &Plane16, refl: &Plane16, bratio: f32, var: &Variations, 
     var.params(best as i32)
 }
 
+/// Sample points of the refinement.
+const REFINE_POINTS: f64 = 200_000.0;
+
+/// How far the refinement may move the frame from the coarser level's estimate, pixels.
+const REFINE_REACH: f32 = 8.0;
+
+/// Gauss-Newton refinement on one level: minimizes the grid search's cost (the squared difference
+/// up to a constant offset) continuously, for shift, scale and rotation where `free`. `None` if the
+/// cost does not drop or the frame would move more than [`REFINE_REACH`].
+fn refine_layer(cur: &Plane16, refl: &Plane16, bratio: f32, rect: Rect, init: Transform, free: [bool; 4], work: &mut u64) -> Option<Transform> {
+    let mut r = rect;
+    if !r.is_valid() {
+        r = Rect::full(refl.w, refl.h);
+    }
+    r.clamp_to(cur.w, cur.h);
+    r.clamp_to(refl.w, refl.h);
+    if !r.is_valid() || refl.w < 3 || refl.h < 3 {
+        return None;
+    }
+    let (gx, gy) = gradients(refl);
+    let area = ((r.x2 - r.x1) * (r.y2 - r.y1)) as f64;
+    let step = (area / REFINE_POINTS).sqrt().max(1.0) as usize;
+    let rows: Vec<usize> = (r.y1 as usize..r.y2 as usize).step_by(step).collect();
+    let xs: Vec<usize> = (r.x1 as usize..r.x2 as usize).step_by(step).collect();
+    // One unit of every parameter moves the frame's edge by about one pixel.
+    let radius = (cur.w.max(cur.h) / 2) as f32;
+    let unit = [1.0f32, 1.0, 1.0 / radius, (1.0 / radius).to_degrees()];
+    let moved = |p: &Transform, i: usize, d: f32| {
+        let mut q = *p;
+        match i {
+            0 => q.dst[0] += d,
+            1 => q.dst[1] += d,
+            2 => q.mag = [q.mag[0] + d, q.mag[1] + d],
+            _ => q.rotation += d,
+        }
+        q
+    };
+    let (wl, hl) = ((refl.w - 1) as f32, (refl.h - 1) as f32);
+    let mut best = init;
+    let mut best_cost = f64::MAX;
+    let mut p = init;
+    let mut damping = 1.0f32;
+    for _ in 0..30 {
+        let m = p.mapping();
+        let dm: [Mapping; 4] = std::array::from_fn(|i| moved(&p, i, unit[i]).mapping());
+        *work += (rows.len() * xs.len()) as u64;
+        let acc = rows
+            .par_iter()
+            .map(|&y| {
+                let mut a = [0f64; 23];
+                let row = cur.row(y);
+                let yf = y as f32;
+                for &x in &xs {
+                    let xf = x as f32;
+                    let (sx, sy) = m.inverse(xf, yf);
+                    if !(sx >= 0.0 && sy >= 0.0 && sx < wl && sy < hl) {
+                        continue;
+                    }
+                    let e = bilinear(&refl.data, refl.w, sx, sy) - row[x] as f32 * bratio;
+                    let (ex, ey) = (bilinear(&gx, refl.w, sx, sy), bilinear(&gy, refl.w, sx, sy));
+                    let mut j = [0f32; 5];
+                    for (i, d) in dm.iter().enumerate() {
+                        if free[i] {
+                            let (tx, ty) = d.inverse(xf, yf);
+                            j[i] = ex * (tx - sx) + ey * (ty - sy);
+                        }
+                    }
+                    j[4] = -1.0;
+                    let mut k = 0;
+                    for u in 0..5 {
+                        for v in u..5 {
+                            a[k] += (j[u] * j[v]) as f64;
+                            k += 1;
+                        }
+                        a[15 + u] += (j[u] * e) as f64;
+                    }
+                    a[20] += 1.0;
+                    a[21] += e as f64;
+                    a[22] += (e * e) as f64;
+                }
+                a
+            })
+            .reduce(
+                || [0f64; 23],
+                |mut a, b| {
+                    a.iter_mut().zip(b).for_each(|(x, y)| *x += y);
+                    a
+                },
+            );
+        let n = acc[20];
+        if n < 16.0 {
+            break;
+        }
+        let mean = acc[21] / n;
+        let cost = acc[22] / n - mean * mean;
+        if cost < best_cost {
+            best_cost = cost;
+            best = p;
+        } else {
+            p = best;
+            damping *= 0.5;
+            if damping < 0.1 {
+                break;
+            }
+            continue;
+        }
+        // `acc` holds the upper triangle row by row.
+        let tri = |u: usize, v: usize| 5 * u - u * (u.max(1) - 1) / 2 + v - u;
+        let mut h: [[f64; 5]; 5] = std::array::from_fn(|u| std::array::from_fn(|v| acc[tri(u.min(v), u.max(v))]));
+        let mut g: [f64; 5] = std::array::from_fn(|u| -acc[15 + u]);
+        for (i, &f) in free.iter().enumerate() {
+            if !f {
+                h[i] = [0.0; 5];
+                h.iter_mut().for_each(|row| row[i] = 0.0);
+                h[i][i] = 1.0;
+                g[i] = 0.0;
+            }
+        }
+        let Some(q) = solve5(h, g) else { break };
+        let mut next = p;
+        for i in 0..4 {
+            next = moved(&next, i, q[i] as f32 * damping * unit[i]);
+        }
+        p = next;
+        if q[..4].iter().all(|v| v.abs() < 1e-3) {
+            break;
+        }
+    }
+    let (m0, m1) = (init.mapping(), best.mapping());
+    let corners = [(r.x1, r.y1), (r.x2, r.y1), (r.x1, r.y2), (r.x2, r.y2)];
+    let moved = corners.iter().any(|&(x, y)| {
+        let (a, b) = (m0.inverse(x as f32, y as f32), m1.inverse(x as f32, y as f32));
+        (a.0 - b.0).hypot(a.1 - b.1) > REFINE_REACH
+    });
+    (best != init && !moved).then_some(best)
+}
+
+/// Central differences, one-sided at the borders.
+fn gradients(p: &Plane16) -> (Vec<f32>, Vec<f32>) {
+    let (w, h) = (p.w, p.h);
+    let mut gx = vec![0f32; w * h];
+    let mut gy = vec![0f32; w * h];
+    gx.par_chunks_mut(w).zip(gy.par_chunks_mut(w)).enumerate().for_each(|(y, (rx, ry))| {
+        let (ym, yp) = (y.saturating_sub(1), (y + 1).min(h - 1));
+        let (r, rm, rp) = (p.row(y), p.row(ym), p.row(yp));
+        let fy = 1.0 / (yp - ym) as f32;
+        for x in 0..w {
+            let (xm, xp) = (x.saturating_sub(1), (x + 1).min(w - 1));
+            rx[x] = (r[xp] as f32 - r[xm] as f32) / (xp - xm) as f32;
+            ry[x] = (rp[x] as f32 - rm[x] as f32) * fy;
+        }
+    });
+    (gx, gy)
+}
+
+#[inline]
+fn bilinear<T: Copy + Into<f32>>(data: &[T], w: usize, sx: f32, sy: f32) -> f32 {
+    let (ix, iy) = (sx as usize, sy as usize);
+    let (fx, fy) = (sx - ix as f32, sy - iy as f32);
+    let i = iy * w + ix;
+    let top = data[i].into() + (data[i + 1].into() - data[i].into()) * fx;
+    let bottom = data[i + w].into() + (data[i + w + 1].into() - data[i + w].into()) * fx;
+    top + (bottom - top) * fy
+}
+
+/// Gaussian elimination with partial pivoting.
+fn solve5(mut a: [[f64; 5]; 5], mut b: [f64; 5]) -> Option<[f64; 5]> {
+    for c in 0..5 {
+        let p = (c..5).max_by(|&i, &j| a[i][c].abs().total_cmp(&a[j][c].abs()))?;
+        if a[p][c].abs() < 1e-12 {
+            return None;
+        }
+        a.swap(c, p);
+        b.swap(c, p);
+        for r in c + 1..5 {
+            let f = a[r][c] / a[c][c];
+            let pivot = a[c];
+            for (x, &pv) in a[r][c..].iter_mut().zip(&pivot[c..]) {
+                *x -= f * pv;
+            }
+            b[r] -= f * b[c];
+        }
+    }
+    let mut x = [0f64; 5];
+    for c in (0..5).rev() {
+        let s: f64 = (c + 1..5).map(|k| a[c][k] * x[k]).sum();
+        x[c] = (b[c] - s) / a[c][c];
+    }
+    Some(x)
+}
+
 /// Mean of every `step`-th row inside the rectangle (default: the central 80 %).
 pub fn total_brightness(img: &Plane16, rect: Option<Rect>) -> f32 {
     let (w, h) = (img.w as i32, img.h as i32);
@@ -682,45 +904,111 @@ pub fn warp_phased(img: &Image, p: &Transform, kernel: Kernel, phases: &[[f32; 2
     out
 }
 
-/// Per-pixel inverse mapping with the 2-D product kernel, edges clamped.
+/// Rotated warp in two 1-D passes (Catmull-Smith), exact for affine maps: every source row is
+/// resampled at the columns where the canvas columns cross it, then every canvas column is
+/// resampled down those rows. Edges are clamped.
 fn warp_rotated(img: &Image, p: &Transform, kernel: Kernel) -> Image {
-    let d = p.mapping();
-    let c = img.c;
-    let mut out = Image::new(img.w, img.h, c);
-    let rad = kernel.support().ceil() as i32;
-    let table = kernel.table();
-    let sup = kernel.support();
-    out.data.par_chunks_mut(img.w * c).enumerate().for_each(|(y, row)| {
-        let mut acc = vec![0f32; c];
-        for x in 0..img.w {
-            let (sx, sy) = d.forward(x as f32, y as f32);
-            let (ix, iy) = (sx.floor() as i32, sy.floor() as i32);
-            acc.iter_mut().for_each(|a| *a = 0.0);
-            let mut wsum = 0f32;
-            for jy in iy - rad + 1..=iy + rad {
-                let wy = Kernel::lookup(&table, sup, sy - jy as f32);
-                if wy == 0.0 {
-                    continue;
+    // Canvas (x, y) to frame: (a x + b y + c, d x + e y + f).
+    let th = (p.rotation as f64).to_radians();
+    let (sn, cs) = th.sin_cos();
+    let (m0, m1) = (p.mag[0] as f64, p.mag[1] as f64);
+    let (a, b, d, e) = (m0 * cs, m0 * sn, -m1 * sn, m1 * cs);
+    let (src, dst) = (p.src.map(f64::from), p.dst.map(f64::from));
+    let c = dst[0] - a * src[0] - b * src[1];
+    let f = dst[1] - d * src[0] - e * src[1];
+    // Where canvas column x crosses frame row j: frame x = ax * x + aj * j + a0.
+    let (ax, aj, a0) = (a - b * d / e, b / e, c - b * f / e);
+    let ch = img.c;
+    let (w, h) = (img.w, img.h);
+    let ph = Phases::new(kernel);
+    let nt = ph.taps;
+    let mut mid = Image::new(w, h, ch);
+    mid.data.par_chunks_mut(w * ch).enumerate().for_each(|(j, row)| {
+        let srow = img.row(j);
+        let base = aj * j as f64 + a0;
+        for x in 0..w {
+            let (first, wts) = ph.at(ax * x as f64 + base);
+            let o = &mut row[x * ch..(x + 1) * ch];
+            if first >= 0 && first as usize + nt <= w {
+                let s = &srow[first as usize * ch..(first as usize + nt) * ch];
+                for (wt, px) in wts.iter().zip(s.chunks_exact(ch)) {
+                    for (v, &s) in o.iter_mut().zip(px) {
+                        *v += wt * s;
+                    }
                 }
-                let yy = jy.clamp(0, img.h as i32 - 1) as usize;
-                for jx in ix - rad + 1..=ix + rad {
-                    let wgt = wy * Kernel::lookup(&table, sup, sx - jx as f32);
-                    if wgt == 0.0 {
-                        continue;
+            } else {
+                for (t, &wt) in wts.iter().enumerate() {
+                    let sx = (first + t as i64).clamp(0, w as i64 - 1) as usize;
+                    for (v, &s) in o.iter_mut().zip(&srow[sx * ch..(sx + 1) * ch]) {
+                        *v += wt * s;
                     }
-                    let xx = jx.clamp(0, img.w as i32 - 1) as usize;
-                    for (a, &v) in acc.iter_mut().zip(img.px(xx, yy)) {
-                        *a += wgt * v;
-                    }
-                    wsum += wgt;
                 }
             }
-            for ch in 0..c {
-                row[x * c + ch] = if wsum != 0.0 { acc[ch] / wsum } else { 0.0 };
+        }
+    });
+    let mut out = Image::new(w, h, ch);
+    out.data.par_chunks_mut(w * ch).enumerate().for_each(|(y, row)| {
+        let base = e * y as f64 + f;
+        for x in 0..w {
+            let (first, wts) = ph.at(d * x as f64 + base);
+            let o = &mut row[x * ch..(x + 1) * ch];
+            if first >= 0 && first as usize + nt <= h {
+                let mut i = (first as usize * w + x) * ch;
+                for &wt in wts {
+                    for (v, &s) in o.iter_mut().zip(&mid.data[i..i + ch]) {
+                        *v += wt * s;
+                    }
+                    i += w * ch;
+                }
+            } else {
+                for (t, &wt) in wts.iter().enumerate() {
+                    let sy = (first + t as i64).clamp(0, h as i64 - 1) as usize;
+                    let m = &mid.data[(sy * w + x) * ch..(sy * w + x + 1) * ch];
+                    for (v, &s) in o.iter_mut().zip(m) {
+                        *v += wt * s;
+                    }
+                }
             }
         }
     });
     out
+}
+
+/// Normalized kernel weights for 1024 sub-pixel phases.
+struct Phases {
+    taps: usize,
+    rad: i64,
+    w: Vec<f32>,
+}
+
+impl Phases {
+    const N: usize = 1024;
+
+    fn new(kernel: Kernel) -> Self {
+        let rad = kernel.support().ceil() as i64;
+        let taps = 2 * rad as usize;
+        let (table, sup) = (kernel.table(), kernel.support());
+        let mut w = vec![0f32; (Self::N + 1) * taps];
+        for (i, ws) in w.chunks_exact_mut(taps).enumerate() {
+            let frac = i as f32 / Self::N as f32;
+            for (t, v) in ws.iter_mut().enumerate() {
+                *v = Kernel::lookup(&table, sup, frac + (rad - 1) as f32 - t as f32);
+            }
+            let sum: f32 = ws.iter().sum();
+            if sum != 0.0 {
+                ws.iter_mut().for_each(|v| *v /= sum);
+            }
+        }
+        Self { taps, rad, w }
+    }
+
+    /// First source index and the weights for sampling at `pos`.
+    #[inline]
+    fn at(&self, pos: f64) -> (i64, &[f32]) {
+        let fl = pos.floor();
+        let i = ((pos - fl) * Self::N as f64).round() as usize;
+        (fl as i64 - self.rad + 1, &self.w[i * self.taps..(i + 1) * self.taps])
+    }
 }
 
 /// Bilinear sample with 8-bit fractions, `background` outside.
@@ -807,6 +1095,73 @@ pub fn fill_margins_black(img: &mut Plane16, p: &Transform, src_w: usize, src_h:
 mod tests {
     use super::*;
 
+    /// Per-pixel inverse mapping with the 2-D product kernel, edges clamped.
+    fn warp_rotated_2d(img: &Image, p: &Transform, kernel: Kernel) -> Image {
+        let d = p.mapping();
+        let c = img.c;
+        let mut out = Image::new(img.w, img.h, c);
+        let rad = kernel.support().ceil() as i32;
+        let table = kernel.table();
+        let sup = kernel.support();
+        out.data.par_chunks_mut(img.w * c).enumerate().for_each(|(y, row)| {
+            let mut acc = vec![0f32; c];
+            for x in 0..img.w {
+                let (sx, sy) = d.forward(x as f32, y as f32);
+                let (ix, iy) = (sx.floor() as i32, sy.floor() as i32);
+                acc.iter_mut().for_each(|a| *a = 0.0);
+                let mut wsum = 0f32;
+                for jy in iy - rad + 1..=iy + rad {
+                    let wy = Kernel::lookup(&table, sup, sy - jy as f32);
+                    if wy == 0.0 {
+                        continue;
+                    }
+                    let yy = jy.clamp(0, img.h as i32 - 1) as usize;
+                    for jx in ix - rad + 1..=ix + rad {
+                        let wgt = wy * Kernel::lookup(&table, sup, sx - jx as f32);
+                        if wgt == 0.0 {
+                            continue;
+                        }
+                        let xx = jx.clamp(0, img.w as i32 - 1) as usize;
+                        for (a, &v) in acc.iter_mut().zip(img.px(xx, yy)) {
+                            *a += wgt * v;
+                        }
+                        wsum += wgt;
+                    }
+                }
+                for ch in 0..c {
+                    row[x * c + ch] = if wsum != 0.0 { acc[ch] / wsum } else { 0.0 };
+                }
+            }
+        });
+        out
+    }
+
+    #[test]
+    fn two_pass_rotation_matches_the_2d_kernel() {
+        let (w, h) = (300usize, 200usize);
+        let mut img = Image::new(w, h, 2);
+        for y in 0..h {
+            for x in 0..w {
+                let (xf, yf) = (x as f32, y as f32);
+                img.data[(y * w + x) * 2] = 0.5 + 0.4 * (xf * 0.21).sin() * (yf * 0.17).cos();
+                img.data[(y * w + x) * 2 + 1] = 0.5 + 0.4 * (xf * 0.05 + yf * 0.09).sin();
+            }
+        }
+        let p = Transform { src: [150.0, 100.0], dst: [152.3, 98.6], rotation: 0.7, mag: [0.97, 0.97], brightness: 1.0 };
+        for k in [Kernel::Triangle, Kernel::Cubic, Kernel::Lanczos3] {
+            let (a, b) = (warp_rotated(&img, &p, k), warp_rotated_2d(&img, &p, k));
+            let mut worst = 0f32;
+            for y in 10..h - 10 {
+                for x in 10..w - 10 {
+                    for c in 0..2 {
+                        worst = worst.max((a.data[(y * w + x) * 2 + c] - b.data[(y * w + x) * 2 + c]).abs());
+                    }
+                }
+            }
+            assert!(worst < 0.004, "{k:?}: {worst}");
+        }
+    }
+
     #[test]
     fn compose_applies_both_transforms() {
         let a = Transform { src: [100.0, 80.0], dst: [101.5, 79.0], rotation: 0.0, mag: [0.99, 0.99], brightness: 1.0 };
@@ -834,6 +1189,41 @@ mod tests {
     fn search_grid_size() {
         let v = Variations::new(Transform::identity_at(1189.0, 909.0), &[0.05, 0.05, 0.03, 0.0], 0.2, 1189.0, 3);
         assert_eq!(v.n, [7, 7, 7, 1]);
+    }
+
+    #[test]
+    fn refinement_recovers_rotation_to_a_tenth_of_a_pixel() {
+        let (w, h) = (640usize, 480usize);
+        let tex = |x: f32, y: f32| -> f32 {
+            let v = (x * 0.11).sin() * (y * 0.07).cos() + (x * 0.031 + y * 0.047).sin() + ((x * 0.013).cos() * (y * 0.019).sin());
+            (v * 9000.0 + 30000.0).clamp(0.0, 65535.0)
+        };
+        let truth = Transform { src: [320.0, 240.0], dst: [323.2, 237.9], rotation: 0.8, mag: [1.012, 1.012], brightness: 1.0 };
+        let d = truth.mapping();
+        let mut a = Plane16::new(w, h);
+        let mut b = Plane16::new(w, h);
+        for y in 0..h {
+            for x in 0..w {
+                a.data[y * w + x] = tex(x as f32, y as f32) as u16;
+                let (cx, cy) = d.inverse(x as f32, y as f32);
+                b.data[y * w + x] = tex(cx, cy) as u16;
+            }
+        }
+        let worst = |refine: bool| {
+            let mut al = Aligner::new(AlignConfig { refine, ..AlignConfig::new(Limits { brightness: false, ..Limits::default() }) });
+            al.add_frame(&a);
+            let p = al.add_frame(&b).mapping();
+            [(40.0f32, 40.0f32), (600.0, 40.0), (40.0, 440.0), (600.0, 440.0)]
+                .iter()
+                .map(|&(x, y)| {
+                    let (f, t) = (p.forward(x, y), d.forward(x, y));
+                    (f.0 - t.0).hypot(f.1 - t.1)
+                })
+                .fold(0.0, f32::max)
+        };
+        let (grid, refined) = (worst(false), worst(true));
+        assert!(refined < 0.1, "refined {refined}, grid {grid}");
+        assert!(grid < 1.0, "grid {grid}");
     }
 
     #[test]

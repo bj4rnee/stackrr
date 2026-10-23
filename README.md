@@ -41,7 +41,7 @@ bar; Help | Keyboard Shortcuts lists the shortcuts.
 
 On macOS, `scripts/bundle-macos.sh` builds `target/release/stackrr.app`. Its icon is compiled from
 `assets/stackrr.icon` (Icon Composer), so macOS draws the squircle and the dark and tinted looks.
-needs Xcode 26, without it the bundle uses the pre-drawn `assets/stackrr.icns`.
+This needs Xcode 26. Without it the bundle uses the pre-drawn `assets/stackrr.icns`.
 
 ## Command line
 
@@ -69,8 +69,8 @@ hashes (`STACKRR_BLESS=1` records them anew). The corpus tests compare stacks of
 with renders of Helicon Focus 9 and run when `STACKRR_CORPUS` names a folder with the frames in
 `samples24tif/` and the renders in `ref/`. They use `--preset reference`, which turns off the
 corrections stackrr makes by default: rounded 8-bit output, exact expansion of 8-bit input, the
-mean of all frames as Method C's base level, clamped Method C weights and depth maps smoothed with
-a registered guide.
+mean of all frames as Method C's base level, clamped Method C weights, depth maps smoothed with
+a registered guide and alignment refined below the search grid's steps.
 
 ## Crates
 

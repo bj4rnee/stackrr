@@ -1,6 +1,7 @@
 use anyhow::{Context, Result, bail};
 use image::{DynamicImage, ImageDecoder, ImageReader};
 use stackrr_core::{Error, Frame, FrameSource, Image};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 pub const IMAGE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "tif", "tiff"];
@@ -51,12 +52,16 @@ pub fn read_icc(path: &Path) -> Option<Vec<u8>> {
     decoder(path).ok()?.icc_profile().ok().flatten()
 }
 
-/// Files of a stack: explicit files, or the stackable files of a directory sorted by name.
+/// Files of a stack: explicit files, or the stackable files of a directory sorted by name. Images
+/// of a directory named like one of its raws are left out: the camera's JPEGs of raw + JPEG
+/// shots, or exports of the raws.
 pub fn collect_inputs(inputs: &[PathBuf]) -> Result<Vec<PathBuf>> {
     let mut out = Vec::new();
     for p in inputs {
         if p.is_dir() {
             let mut v: Vec<PathBuf> = std::fs::read_dir(p)?.filter_map(|e| e.ok().map(|e| e.path())).filter(|q| is_stackable(q)).collect();
+            let raws: HashSet<_> = v.iter().filter(|q| is_raw_path(q)).filter_map(|q| q.file_stem().map(|s| s.to_owned())).collect();
+            v.retain(|q| is_raw_path(q) || q.file_stem().is_none_or(|s| !raws.contains(s)));
             v.sort();
             out.extend(v);
         } else {
@@ -78,5 +83,22 @@ impl FrameSource for PathSource {
 
     fn load(&self, index: usize) -> stackrr_core::Result<Frame> {
         load_frame(&self.0[index]).map_err(Error::source)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn directories_leave_out_images_named_like_their_raws() {
+        let dir = std::env::temp_dir().join(format!("stackrr-inputs-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in ["a.NEF", "a.JPG", "b.NEF", "b.jpg", "c.tif", "a.NEF.xmp"] {
+            std::fs::write(dir.join(f), b"").unwrap();
+        }
+        let names: Vec<_> = collect_inputs(std::slice::from_ref(&dir)).unwrap().iter().map(|p| p.file_name().unwrap().to_owned()).collect();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(names, ["a.NEF", "b.NEF", "c.tif"]);
     }
 }

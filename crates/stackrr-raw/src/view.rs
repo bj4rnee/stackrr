@@ -1,4 +1,4 @@
-use crate::cfa::{CfaCodec, HotPixels, aligned_planes, cfa_mosaic, fix_hot_pixels, mosaic_scale};
+use crate::cfa::{CfaCodec, Defects, aligned_planes, cfa_mosaic, mosaic_scale};
 use crate::decode::decode;
 use crate::develop::develop;
 use crate::look::Look;
@@ -13,7 +13,7 @@ pub enum FrameView<'a> {
     /// Colour images, warped and cropped like the result.
     Images { crop: Option<Rect> },
     /// Raws, merged into the mosaic of the stacked raw and developed like it.
-    Raw { codec: &'a CfaCodec, hot_pixels: Option<HotPixels>, stacked: &'a RawImage, look: Look, orientation: Orientation },
+    Raw { codec: &'a CfaCodec, defects: &'a Defects, stacked: &'a RawImage, look: Look, orientation: Orientation },
 }
 
 impl FrameView<'_> {
@@ -28,11 +28,9 @@ impl FrameView<'_> {
                     None => warped,
                 })
             }
-            FrameView::Raw { codec, hot_pixels, stacked, look, orientation } => {
+            FrameView::Raw { codec, defects, stacked, look, orientation } => {
                 let mut file = decode(path)?;
-                if let Some(h) = hot_pixels {
-                    fix_hot_pixels(&mut file.image, *h)?;
-                }
+                defects.fix(&mut file.image)?;
                 let planes = aligned_planes(&file.image, codec, t)?;
                 let mut raw = (*stacked).clone();
                 raw.data = RawImageData::Integer(cfa_mosaic(&planes, codec, stacked, mosaic_scale(codec.white))?);

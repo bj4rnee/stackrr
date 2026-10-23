@@ -12,6 +12,7 @@ use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, 
 use stackrr_core::Method;
 use stackrr_core::depth::LayerAlpha;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub fn side(app: &mut App, ui: &mut Ui) {
     if app.mode != Mode::Export {
@@ -303,12 +304,7 @@ fn stack_settings(app: &mut App, ui: &mut Ui) {
 
     if raw {
         egui::CollapsingHeader::new(RichText::new(icons::with_label(Icon::Aperture, "Raw")).strong()).default_open(true).show(ui, |ui| {
-            check_row(ui, &mut st.hot_pixels, "Fix hot pixels");
-            if st.hot_pixels {
-                let mut t = st.hot_threshold as f64;
-                slider_row(ui, "Threshold", &mut t, 0.01..=0.5, 0.01, "Minimum level as a fraction of the raw range");
-                st.hot_threshold = t as f32;
-            }
+            check_row(ui, &mut st.hot_pixels, "Fix hot pixels").on_hover_text("Pixels that stand out from their neighbors in every frame, bright or dark");
             check_row(ui, &mut st.raw_planes, "Merge color planes").on_hover_text("Faster half-resolution merge. Thin detail can break up");
             ui.label(RichText::new("The result is sampled back into the sensor's color mosaic and saved as DNG, so demosaicing, denoising and lens corrections stay in your raw editor.").size(12.0).color(theme::TEXT_DIM));
         });
@@ -558,7 +554,7 @@ pub fn save_frames(app: &mut App, id: usize, layers: Option<PathBuf>, animation:
     let Some(d) = o.done() else { return };
     let (files, transforms, crop) = (o.files.clone(), d.result.transforms.clone(), d.result.crop);
     let (method, mode) = (o.settings.method, app.prefs.layer_alpha);
-    let raw = d.result.raw.as_ref().zip(d.raw.clone()).map(|(r, edit)| (r.stacked.clone(), r.first.orientation(), r.hot_pixels, edit));
+    let raw = d.result.raw.as_ref().zip(d.raw.clone()).map(|(r, edit)| (r.stacked.clone(), r.first.orientation(), r.defects.clone(), edit));
     let edited = d.edits.is_edited().then(|| (d.edits.current.clone(), d.edits.edited_rects()));
     let shown = match (&d.raw, &edited) {
         (Some(_), Some(_)) => None,
@@ -568,10 +564,11 @@ pub fn save_frames(app: &mut App, id: usize, layers: Option<PathBuf>, animation:
     let depth = d.shown_depth().map(|(dm, _)| dm);
     let icc = app.session.as_ref().and_then(|s| s.icc.clone()).filter(|_| raw.is_none());
     let stem = default_name(o, "tif", "").trim_end_matches(".tif").to_string();
-    app.jobs.save(None, move || {
+    let target = layers.clone().or_else(|| animation.clone()).unwrap_or_default();
+    app.save(None, &target, move |progress| {
         let view = match &raw {
-            Some((stacked, orientation, hot_pixels, edit)) => {
-                stackrr_raw::FrameView::Raw { codec: &edit.codec, hot_pixels: *hot_pixels, stacked, look: edit.look, orientation: *orientation }
+            Some((stacked, orientation, defects, edit)) => {
+                stackrr_raw::FrameView::Raw { codec: &edit.codec, defects, stacked, look: edit.look, orientation: *orientation }
             }
             None => stackrr_raw::FrameView::Images { crop },
         };
@@ -583,7 +580,12 @@ pub fn save_frames(app: &mut App, id: usize, layers: Option<PathBuf>, animation:
             _ => anyhow::bail!("no image to export"),
         };
         let n = files.len();
-        let frame = |k: usize| view.frame(&files[k], &transforms.get(k).copied().unwrap_or_else(stackrr_core::Transform::zero));
+        let done = AtomicUsize::new(0);
+        let frame = |k: usize| {
+            let f = view.frame(&files[k], &transforms.get(k).copied().unwrap_or_else(stackrr_core::Transform::zero));
+            progress.set((done.fetch_add(1, Ordering::Relaxed) + 1) as f32 / (n + 1) as f32);
+            f
+        };
         if let Some(dir) = layers {
             let depth = depth.map(|dm| {
                 if (dm.w, dm.h) == (result.w, result.h) {
@@ -640,7 +642,7 @@ pub fn save_output(app: &mut App, id: usize, path: PathBuf) {
         .map(|(r, edit)| (r.stacked.clone(), r.first.clone(), r.look, edit, r.linear.clone(), r.planes.clone()));
     let description = format!("Stacked from {} images, method {}", o.files.len(), o.settings.label());
     let software = format!("stackrr {}", env!("CARGO_PKG_VERSION"));
-    app.jobs.save(Some(id), move || {
+    app.save(Some(id), &path.clone(), move |_| {
         let opts = stackrr_io::SaveOptions {
             bits: format.bits(),
             round8: true,
@@ -695,7 +697,7 @@ pub fn save_depth_dialog(app: &mut App, id: usize) {
 pub fn save_depth(app: &mut App, id: usize, path: PathBuf) {
     let Some(o) = app.outputs.iter().find(|o| o.id == id) else { return };
     let Some(depth) = o.done().and_then(|d| d.shown_depth().map(|(d, _)| d).or_else(|| d.result.depth.clone())) else { return };
-    app.jobs.save(None, move || {
+    app.save(None, &path.clone(), move |_| {
         stackrr_io::save_gray16(&depth, &path)?;
         Ok(path)
     });
@@ -713,7 +715,7 @@ pub fn save_transforms(app: &mut App, id: usize, path: PathBuf) {
     let Some(o) = app.outputs.iter().find(|o| o.id == id) else { return };
     let Some(d) = o.done() else { return };
     let (files, transforms) = (o.files.clone(), d.result.transforms.clone());
-    app.jobs.save(None, move || {
+    app.save(None, &path.clone(), move |_| {
         stackrr_io::transforms::save_transforms(&path, &files, &transforms)?;
         Ok(path)
     });
