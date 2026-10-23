@@ -117,36 +117,35 @@ fn run_params(name: &str, p: Params) {
 
 #[test]
 fn method_a() {
-    run("a", Method::A, Fixes::default());
+    run("a", Method::A, Fixes::reference());
 }
 
 #[test]
 fn method_b() {
-    run("b", Method::B, Fixes::default());
+    run("b", Method::B, Fixes::reference());
 }
 
 #[test]
 fn method_b_legacy() {
-    run("bl", Method::BLegacy, Fixes::default());
+    run("bl", Method::BLegacy, Fixes::reference());
 }
 
 #[test]
 fn method_c() {
-    run("c", Method::C, Fixes::default());
+    run("c", Method::C, Fixes::reference());
 }
 
 #[test]
 fn method_d() {
-    run("d", Method::D, Fixes::default());
+    run("d", Method::D, Fixes::reference());
 }
 
 #[test]
 fn method_d_single_frames() {
-    run_params("d_s1", Params { method: Method::D, smoothing: 1.0, depth_map: true, ..Params::default() });
+    run_params("d_s1", Params { method: Method::D, smoothing: 1.0, depth_map: true, fixes: Fixes::reference(), ..Params::default() });
 }
 
 #[test]
-fn all_fixes() {
-    run("b_fixed", Method::B, Fixes::all());
-    run("c_fixed", Method::C, Fixes::all());
+fn corrections() {
+    run("c_fixed", Method::C, Fixes::default());
 }

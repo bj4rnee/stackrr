@@ -131,9 +131,9 @@ fn depth_map_finds_the_sharp_frame() {
 }
 
 #[test]
-fn fixes_change_method_a() {
-    let base = run(Method::A, Fixes::default());
-    let fixed = run(Method::A, Fixes::all());
+fn corrections_change_method_c() {
+    let base = run(Method::C, Fixes::reference());
+    let fixed = run(Method::C, Fixes::default());
     assert_ne!(base.image.data, fixed.image.data);
     let (sharp, _) = frames();
     assert!(interior_mae(&fixed.image, &sharp) < 0.1);

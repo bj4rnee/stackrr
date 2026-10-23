@@ -7,9 +7,9 @@ use rawler::RawImageData;
 use rawler::dng::writer::DngWriter;
 use rawler::dng::{CropMode, DNG_VERSION_V1_4, DngCompression, DngPhotometricConversion};
 use rawler::formats::tiff::writer::DirectoryWriter;
-use rawler::formats::tiff::{CompressionMethod, PhotometricInterpretation, PreviewColorSpace, Rational, Value};
+use rawler::formats::tiff::{CompressionMethod, PhotometricInterpretation, PreviewColorSpace, Rational, SRational, Value};
 use rawler::imgop::{Dim2, Point, Rect as RawRect};
-use rawler::rawimage::{BlackLevel, WhiteLevel};
+use rawler::rawimage::{BlackLevel, RawPhotometricInterpretation, WhiteLevel};
 use rawler::tags::{DngTag, ExifTag, TiffCommonTag};
 use stackrr_core::{Image, Rect};
 use std::path::Path;
@@ -26,6 +26,11 @@ const ROOT_COPY: &[u16] = &[
 const RAW_COPY: &[u16] = &[0xc740, 0xc741, 0xc74e, 0xc62d, 0xc631, 0xc632, 0xc761];
 
 const NOISE_PROFILE: u16 = 0xc761;
+
+/// BaselineExposure of LinearRaw output from sources without one: Hardcode Adobes value for the OM-1. 
+/// Mixed results in raw viewers... Apples RAW engine renders mosaics of cameras it knows with own value
+/// but takes LinearRaw at face value. E.g. darktable ignores it.
+const LINEAR_BASELINE_EXPOSURE: SRational = SRational { n: 37, d: 100 };
 
 pub struct DngOut<'a> {
     pub source: &'a RawFile,
@@ -70,7 +75,8 @@ fn jpeg_ifd(ifd: &mut DirectoryWriter, img: &image::DynamicImage, offset: u32, l
     ifd.add_tag(DngTag::PreviewColorSpace, PreviewColorSpace::SRgb);
 }
 
-/// Write a stacked raw (see [`stacked_raw`]) as a CFA DNG with a JPEG thumbnail and preview.
+/// Write a stacked raw (the mosaic from [`stacked_raw`] or LinearRaw from [`crate::linear`]) as a
+/// DNG with a JPEG thumbnail and preview.
 pub fn write_cfa_dng(path: &Path, image: &RawImage, out: &DngOut) -> Result<()> {
     stackrr_io::write_atomic(path, |file| write_dng(file, image, out))
 }
@@ -108,6 +114,9 @@ fn write_dng(file: std::io::BufWriter<std::fs::File>, image: &RawImage, out: &Dn
     }
     let root: Vec<(u16, Value)> = out.source.dng_root.iter().filter(|(t, _)| ROOT_COPY.contains(t)).cloned().collect();
     dng.root_ifd_mut().copy_with_override(root.iter().map(|(t, v)| (t, v)));
+    if image.photometric == RawPhotometricInterpretation::LinearRaw && !dng.root_ifd().contains(DngTag::BaselineExposure) {
+        dng.root_ifd_mut().add_tag(DngTag::BaselineExposure, LINEAR_BASELINE_EXPOSURE);
+    }
     if let Some(x) = &out.source.xpacket {
         dng.xpacket(x)?;
     }

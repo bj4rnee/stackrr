@@ -277,7 +277,7 @@ fn paint_output(app: &mut App, ui: &mut Ui, pane: Rect) {
             let Some(o) = app.outputs.iter_mut().find(|o| o.id == id) else { return };
             let title = format!("Output {}  |  {}", o.id, o.settings.label());
             let k = selected.and_then(|(sid, key)| o.frame_index(sid, key));
-            let (method, fixes, n) = (o.settings.method, o.settings.fixes, o.frames.len());
+            let (method, n) = (o.settings.method, o.frames.len());
             match &mut o.state {
                 OutputState::Done(d) => {
                     let layer: &mut Layer = if depth { d.depth_layer.as_mut().unwrap_or(&mut d.layer) } else { &mut d.layer };
@@ -292,8 +292,8 @@ fn paint_output(app: &mut App, ui: &mut Ui, pane: Rect) {
                         o.assembly = None;
                     }
                     if let (true, Some(k)) = (source_map, k) {
-                        let step = frame_code(method, &fixes, 1, n).max(1);
-                        paint_source_map(ui, &painter, &app.view, pane, d, frame_code(method, &fixes, k, n), step);
+                        let step = frame_code(method, 1, n).max(1);
+                        paint_source_map(ui, &painter, &app.view, pane, d, frame_code(method, k, n), step);
                     }
                     let mut text = title;
                     if depth {
@@ -367,7 +367,7 @@ fn paint_stroke(app: &mut App, start: bool, stop: bool, at: Option<Pos2>) {
     let shown = app.shown;
     let Some(o) = app.outputs.iter_mut().find(|o| Shown::Output(o.id) == shown) else { return };
     let k = o.frame_index(sid, key);
-    let (method, fixes, n) = (o.settings.method, o.settings.fixes, o.frames.len());
+    let (method, n) = (o.settings.method, o.frames.len());
     let Some(d) = o.done_mut() else { return };
     let pixel = at.and_then(|at| d.pixel_at(at));
     let per_pixel = d.image_scale();
@@ -410,7 +410,7 @@ fn paint_stroke(app: &mut App, start: bool, stop: bool, at: Option<Pos2>) {
                 texture_only: false,
                 preview: false,
             };
-            let code = k.map(|k| frame_code(method, &fixes, k, n)).unwrap_or(0);
+            let code = k.map(|k| frame_code(method, k, n)).unwrap_or(0);
             if let Some(r) = d.edits.add_point(point, code) {
                 d.refresh(&display, r);
             }
@@ -435,13 +435,13 @@ fn retouch_keys(app: &mut App, ui: &Ui) {
     let hover = app.hover;
     let shown = app.shown;
     let Some(o) = app.outputs.iter_mut().find(|o| Shown::Output(o.id) == shown) else { return };
-    let (method, fixes, frames) = (o.settings.method, o.settings.fixes, o.frames.clone());
+    let (method, frames) = (o.settings.method, o.frames.clone());
     let Some(d) = o.done_mut() else { return };
     if pick
         && let Some((x, y)) = hover.and_then(|h| d.pixel_at(h))
         && let Some(depth) = d.edits.depth.as_ref().filter(|dm| x >= 0 && y >= 0 && (x as usize) < dm.w && (y as usize) < dm.h)
     {
-        let k = frame_at(method, &fixes, depth.get(x as usize, y as usize), frames.len());
+        let k = frame_at(method, depth.get(x as usize, y as usize), frames.len());
         if let Some(s) = app.session.as_mut() {
             s.select_key(frames[k]);
         }

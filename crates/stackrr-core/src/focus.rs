@@ -5,35 +5,25 @@ use crate::image::{Image, Plane16};
 use crate::resample::{Kernel, resize_u16};
 use rayon::prelude::*;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum GreyMode {
-    /// `(R + G + B) / 3` in the integer form of the source bit depth.
-    Mean,
-    /// Rec. 709 luma.
-    Luma709,
-}
-
-/// 16-bit grey image. `bits` is the source bit depth: 8-bit sources use `Σ * 85`, 16-bit
-/// sources `(Σ * 85) >> 8` (which is `Σ/3 * 255/256`).
-pub fn grey(frame: &Image, bits: u8, mode: GreyMode) -> Plane16 {
+/// 16-bit grey image `(R + G + B) / 3` in the integer form of the source bit depth. `bits` is the
+/// source bit depth: 8-bit sources use `Σ * 85`, 16-bit sources `(Σ * 85) >> 8` (which is
+/// `Σ/3 * 255/256`).
+pub fn grey(frame: &Image, bits: u8) -> Plane16 {
     assert!(frame.c >= 3);
     let c = frame.c;
     let mut out = Plane16::new(frame.w, frame.h);
     out.data.par_iter_mut().enumerate().for_each(|(i, o)| {
         let p = &frame.data[i * c..i * c + 3];
-        *o = match mode {
-            GreyMode::Mean => match bits {
-                8 => {
-                    let s: u32 = p.iter().map(|&v| (v * 255.0).round() as u32).sum();
-                    (s * 85) as u16
-                }
-                16 => {
-                    let s: u32 = p.iter().map(|&v| (v * 65535.0).round() as u32).sum();
-                    ((s * 85) >> 8) as u16
-                }
-                _ => ((p[0] + p[1] + p[2]) * 21845.0).clamp(0.0, 65535.0) as u16,
-            },
-            GreyMode::Luma709 => ((0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]) * 65535.0 + 0.5).clamp(0.0, 65535.0) as u16,
+        *o = match bits {
+            8 => {
+                let s: u32 = p.iter().map(|&v| (v * 255.0).round() as u32).sum();
+                (s * 85) as u16
+            }
+            16 => {
+                let s: u32 = p.iter().map(|&v| (v * 65535.0).round() as u32).sum();
+                ((s * 85) >> 8) as u16
+            }
+            _ => ((p[0] + p[1] + p[2]) * 21845.0).clamp(0.0, 65535.0) as u16,
         };
     });
     out

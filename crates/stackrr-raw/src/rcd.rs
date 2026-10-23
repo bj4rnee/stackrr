@@ -212,6 +212,7 @@ fn interior(cfa: &[f32], w: usize, h: usize, color: [usize; 4]) -> [Vec<f32>; 3]
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::develop::DEVELOP_MARGIN;
 
     #[test]
     fn flat_grey_stays_flat() {
@@ -231,6 +232,34 @@ mod tests {
             for x in 0..w {
                 let c = color[(y % 2) * 2 + x % 2];
                 assert!((rgb[(y * w + x) * 3 + c] - m[y * w + x]).abs() < 1e-6, "{x},{y}");
+            }
+        }
+    }
+
+    /// A sub-mosaic with `DEVELOP_MARGIN` pixels around a region demosaics that region exactly
+    /// like the whole mosaic (the GUI develops retouched patches that way).
+    #[test]
+    fn sub_mosaic_matches_full() {
+        let (w, h) = (160, 128);
+        let mut s = 12345u32;
+        let m: Vec<f32> = (0..w * h)
+            .map(|_| {
+                s = s.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                (s >> 8) as f32 / (1u32 << 24) as f32
+            })
+            .collect();
+        let color = [0, 1, 1, 2];
+        let full = rcd(&m, w, h, color);
+        let (x0, y0, x1, y1) = (60usize, 50usize, 100usize, 80usize);
+        let (mx0, my0, mx1, my1) = (x0 - DEVELOP_MARGIN, y0 - DEVELOP_MARGIN, x1 + DEVELOP_MARGIN, y1 + DEVELOP_MARGIN);
+        let sw = mx1 - mx0;
+        let sub: Vec<f32> = (my0..my1).flat_map(|y| m[y * w + mx0..y * w + mx1].iter().copied()).collect();
+        let part = rcd(&sub, sw, my1 - my0, color);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                for c in 0..3 {
+                    assert_eq!(full[(y * w + x) * 3 + c], part[((y - my0) * sw + x - mx0) * 3 + c], "{x},{y},{c}");
+                }
             }
         }
     }

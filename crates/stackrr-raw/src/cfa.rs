@@ -91,9 +91,13 @@ impl CfaCodec {
 
     #[inline]
     pub fn decode(&self, z: f32, pos: usize) -> f32 {
-        let y = z.max(0.0).powf(self.gamma);
-        let lin = y * (1.0 + self.pedestal) - self.pedestal;
-        lin / self.mult[pos] * (self.white - self.black[pos]) + self.black[pos]
+        self.decode_linear(z) / self.mult[pos] * (self.white - self.black[pos]) + self.black[pos]
+    }
+
+    /// Inverse of [`Self::encode_linear`].
+    #[inline]
+    pub fn decode_linear(&self, z: f32) -> f32 {
+        z.max(0.0).powf(self.gamma) * (1.0 + self.pedestal) - self.pedestal
     }
 
     /// Sample phase of each position relative to the quad centre, in plane pixels (±¼).

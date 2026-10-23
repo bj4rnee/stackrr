@@ -3,7 +3,7 @@ use clap::ValueEnum;
 use stackrr_core::depth::{LayerAlpha, layer_alpha};
 use stackrr_core::resample::Kernel;
 use stackrr_core::resample::resize_to_u16;
-use stackrr_core::{Fixes, Image, Limits, Method, Params, Plane16, Prefetch, Progress, Rect, Stage, Transform, Warning, stack};
+use stackrr_core::{Fixes, Image, Image16, Limits, Method, Params, Plane16, Prefetch, Progress, Rect, Stage, Transform, Warning, stack};
 use stackrr_io::export::{write_animation, write_layers};
 use stackrr_io::transforms::{load_transforms, save_transforms};
 use stackrr_io::{PathSource, SaveOptions, collect_inputs, is_raw_path, read_icc, read_metadata, save_gray16, save_image};
@@ -27,37 +27,19 @@ enum MethodArg {
 
 #[derive(Clone, Copy, ValueEnum, PartialEq)]
 enum PresetArg {
-    /// Reference behavior
+    /// stackrr's corrections: rounded 8-bit output, exact 8-bit input, Method C with the mean of
+    /// all frames as base level and clamped weights, depth maps smoothed with a registered guide
     Default,
-    /// Every fix enabled
-    Fixed,
-}
-
-#[derive(Clone, Copy, ValueEnum, PartialEq)]
-enum FixArg {
-    /// Method A: weighted average with weights w^(11 - smoothing) instead of maximum selection
-    AWeighted,
-    /// Method A: contrast not scaled by the frame's brightness factor
-    AContrastUnscaled,
-    /// Method C: coarsest level is the mean of all frames
-    CBaseAverage,
-    /// Method C: clamp weights instead of wrapping at 65536
-    CWeightsClamp,
-    /// Rec. 709 luma for the focus measure
-    Luma,
-    /// Method B depth codes span 0..=65535
-    DepthFullRange,
-    /// A/C depth map smoothed with a guide of matching resolution
-    DepthGuide,
-    /// Round instead of truncate when writing 8-bit output
-    Round8,
-    /// Methods A/C: expand 8-bit sources by 257
-    Exact8bit,
+    /// The reference stacker's behavior without these corrections and with its alignment limits
+    /// (no rotation), for regression checks
+    Reference,
 }
 
 #[derive(Clone, Copy, ValueEnum, PartialEq)]
 enum AlignArg {
-    /// Shift 3 %, rotation 0°, scale 5 %, brightness on
+    /// Shift 3 %, rotation 1°, scale 5 %, brightness on (the default)
+    Standard,
+    /// Shift 3 %, rotation 0°, scale 5 %, brightness on (the default of --preset reference)
     Gui,
     /// Shift 5 %, rotation 0°, scale 3 %, brightness on
     Cli,
@@ -77,6 +59,14 @@ enum RawMergeArg {
     Demosaiced,
     /// Merge the four color planes at half resolution (faster, thin detail can break up)
     Planes,
+}
+
+#[derive(Clone, Copy, ValueEnum, PartialEq)]
+enum DngArg {
+    /// The sensor's color mosaic. Raw editors demosaic, denoise and correct it as usual
+    Mosaic,
+    /// Demosaiced camera colors. Keeps more fine detail (and some raw viewers show it more accurately)
+    Linear,
 }
 
 #[derive(Clone, Copy, ValueEnum, PartialEq)]
@@ -110,11 +100,8 @@ pub struct Args {
     feathering: f64,
     #[arg(long, value_enum, default_value = "default")]
     preset: PresetArg,
-    /// Enable individual fixes (comma separated)
-    #[arg(long, value_enum, value_delimiter = ',')]
-    fix: Vec<FixArg>,
-    #[arg(long, value_enum, default_value = "gui")]
-    align: AlignArg,
+    #[arg(long, value_enum)]
+    align: Option<AlignArg>,
     /// Alignment limits: horizontal,vertical,rotation,scale,brightness (e.g. 3,3,0,5,1)
     #[arg(long, value_delimiter = ',')]
     align_limits: Option<Vec<f64>>,
@@ -139,6 +126,9 @@ pub struct Args {
     /// Raw stacks: how frames are aligned and merged
     #[arg(long, value_enum, default_value = "demosaiced")]
     raw_merge: RawMergeArg,
+    /// Raw stacks: what a .dng output holds
+    #[arg(long, value_enum, default_value = "mosaic")]
+    dng: DngArg,
     /// Frame warp kernel (default: cubic, lanczos3 for raw stacks)
     #[arg(long, value_enum)]
     warp_kernel: Option<KernelArg>,
@@ -174,27 +164,11 @@ impl Progress for Report {
     }
 }
 
-fn fixes(a: &Args) -> Fixes {
-    let mut f = if a.preset == PresetArg::Fixed { Fixes::all() } else { Fixes::default() };
-    for fix in &a.fix {
-        match fix {
-            FixArg::AWeighted => f.a_weighted_average = true,
-            FixArg::AContrastUnscaled => f.a_contrast_unscaled = true,
-            FixArg::CBaseAverage => f.c_base_average = true,
-            FixArg::CWeightsClamp => f.c_weights_clamp = true,
-            FixArg::Luma => f.luma_grey = true,
-            FixArg::DepthFullRange => f.depth_full_range = true,
-            FixArg::DepthGuide => f.depth_guide_registered = true,
-            FixArg::Round8 => f.round_8bit = true,
-            FixArg::Exact8bit => f.exact_8bit = true,
-        }
-    }
-    f
-}
-
 fn params(a: &Args) -> Params {
-    let align = match (&a.align_limits, a.align) {
+    let reference = a.preset == PresetArg::Reference;
+    let align = match (&a.align_limits, a.align.unwrap_or(if reference { AlignArg::Gui } else { AlignArg::Standard })) {
         (Some(v), _) => Some(Limits { horizontal: v[0], vertical: v[1], rotation: v[2], scale: v[3], brightness: v[4] != 0.0 }),
+        (None, AlignArg::Standard) => Some(Limits::default()),
         (None, AlignArg::Gui) => Some(Limits::gui_default()),
         (None, AlignArg::Cli) => Some(Limits::cli_default()),
         (None, AlignArg::None) => None,
@@ -210,7 +184,7 @@ fn params(a: &Args) -> Params {
         radius: a.radius,
         smoothing: a.smoothing,
         feathering: a.feathering,
-        fixes: fixes(a),
+        fixes: if reference { Fixes::reference() } else { Fixes::default() },
         depth_map: a.depth_out.is_some() || (a.layers_out.is_some() && a.layer_alpha != LayerAlphaArg::Opaque),
         align,
         auto_crop: !a.no_autocrop,
@@ -317,11 +291,17 @@ fn run_raw(a: &Args, files: Vec<PathBuf>, mut p: Params, progress: &Report) -> R
     let look = stackrr_raw::camera_look(&s.first);
     let metadata = stackrr_raw::metadata(&s.first);
     let software = software();
-    let opts = SaveOptions { bits: a.bits, round8: true, metadata: metadata.as_ref(), software: Some(&software), ..Default::default() };
+    let opts = SaveOptions { bits: a.bits, round8: p.fixes.round_8bit, metadata: metadata.as_ref(), software: Some(&software), ..Default::default() };
     let developed = || -> Result<Image> { Ok(stackrr_raw::develop(&s.raw, &look, None)?.oriented(s.first.orientation())) };
     if is_dng(&a.output) {
-        let dout = DngOut { source: &s.first, look, software: software.clone(), copy_raw_tags: true, description: Some(desc) };
-        stackrr_raw::write_cfa_dng(&a.output, &s.raw, &dout)?;
+        let linear = a.dng == DngArg::Linear;
+        let dout = DngOut { source: &s.first, look, software: software.clone(), copy_raw_tags: !linear, description: Some(desc) };
+        if linear {
+            let lin = s.linear.clone().unwrap_or_else(|| stackrr_raw::linear_from_planes(&s.raw, &Image16::from_unit(&s.planes), &s.codec));
+            stackrr_raw::write_cfa_dng(&a.output, &lin, &dout)?;
+        } else {
+            stackrr_raw::write_cfa_dng(&a.output, &s.raw, &dout)?;
+        }
     } else {
         save_image(&developed()?, &a.output, &opts)?;
     }
@@ -357,7 +337,7 @@ fn export_frames(
         };
         let depth =
             depth.map(|d| if (d.w, d.h) == (result.w, result.h) { d.clone() } else { resize_to_u16(d, result.w, result.h, Kernel::Triangle) });
-        let alpha = |k: usize| depth.as_ref().and_then(|d| layer_alpha(d, p.method, &p.fixes, k, n, mode));
+        let alpha = |k: usize| depth.as_ref().and_then(|d| layer_alpha(d, p.method, k, n, mode));
         let stem = a.output.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "stack".into());
         let written = write_layers(dir, &stem, &a.layer_format, n, frame, alpha, opts)?;
         eprintln!("  {} layers in {}", written.len(), dir.display());

@@ -168,9 +168,11 @@ impl Limits {
     }
 }
 
+/// limits: reference app's plus rotation up to 1°. Handheld brackets turn and frames that stay rotated against their neighbors give doubled
+/// hairs and halos.
 impl Default for Limits {
     fn default() -> Self {
-        Self::gui_default()
+        Self { rotation: 1.0, ..Self::gui_default() }
     }
 }
 

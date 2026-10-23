@@ -43,43 +43,31 @@ impl Method {
     }
 }
 
-/// Deviations from the reference behaviour, all off in the default preset.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Corrections of the reference stacker behaviour, all on by default. [`Fixes::reference`]
+/// turns them off to reproduce the reference stacker exactly, for regression checks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Fixes {
-    /// Method A: weighted average per level with weights `w^(11 - smoothing)` instead of
-    /// maximum selection.
-    pub a_weighted_average: bool,
-    /// Method A: contrast not scaled by the frame's brightness factor.
-    pub a_contrast_unscaled: bool,
     /// Method C: coarsest level is the mean of all frames instead of the first frame.
     pub c_base_average: bool,
     /// Method C: clamp weights instead of letting them wrap at 65536.
     pub c_weights_clamp: bool,
-    /// Rec. 709 luma instead of `(R + G + B)/3` for the focus measure.
-    pub luma_grey: bool,
-    /// Method B depth codes span `0..=65535` like A and C.
-    pub depth_full_range: bool,
     /// A/C depth map smoothed with a guide of matching resolution.
     pub depth_guide_registered: bool,
     /// Round instead of truncate when writing 8-bit output.
     pub round_8bit: bool,
-    /// Methods A/C: expand 8-bit sources by 257 instead of shifting by 8.
+    /// Methods A, C and D: expand 8-bit sources by 257 instead of shifting by 8.
     pub exact_8bit: bool,
 }
 
+impl Default for Fixes {
+    fn default() -> Self {
+        Self { c_base_average: true, c_weights_clamp: true, depth_guide_registered: true, round_8bit: true, exact_8bit: true }
+    }
+}
+
 impl Fixes {
-    pub fn all() -> Self {
-        Self {
-            a_weighted_average: true,
-            a_contrast_unscaled: true,
-            c_base_average: true,
-            c_weights_clamp: true,
-            luma_grey: true,
-            depth_full_range: true,
-            depth_guide_registered: true,
-            round_8bit: true,
-            exact_8bit: true,
-        }
+    pub fn reference() -> Self {
+        Self { c_base_average: false, c_weights_clamp: false, depth_guide_registered: false, round_8bit: false, exact_8bit: false }
     }
 }
 

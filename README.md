@@ -7,11 +7,12 @@ Focus stacking for macro and product photography: a desktop app and a command li
 - Methods A (weighted average), B (depth map), C (pyramid) and D (pyramid by local energy), plus B legacy (depth map merged at full resolution)
 - Alignment of shift, scale, rotation and brightness between neighboring frames, auto crop,
   transforms saved as JSON and reusable
-- Camera raws demosaiced (RCD) for alignment and merging, sampled back into the sensor's color
-  mosaic and saved as DNG, so demosaicing, denoising and lens corrections stay in the raw editor (a
-  faster merge of the half-resolution color planes is optional); hot-pixel correction. Raws are
-  shown, previewed in the DNG and exported as TIFF with a tone curve fitted to the camera's own JPEG
-  rendering
+- Camera raws demosaiced (RCD) for alignment and merging, saved as DNG in two ways: sampled back
+  into the sensor's color mosaic, so demosaicing, denoising and lens corrections stay in the raw
+  editor, or as linear DNG with the merged colors, which keeps more fine detail. A faster merge of
+  the half-resolution color planes is optional, hot pixels can be corrected. Raws are shown,
+  previewed in the DNG and exported as TIFF with RCD and a tone curve fitted to the camera's own
+  JPEG rendering
 - TIFF, PNG and JPEG in and out, 8 or 16 bit, with ICC profile and camera EXIF carried over
 - 16-bit depth maps, aligned frames as layers (opaque, effective regions or a blend pyramid) and
   animations of the frames (WebP, or GIF with a shared dithered palette)
@@ -47,6 +48,7 @@ needs Xcode 26, without it the bundle uses the pre-drawn `assets/stackrr.icns`.
 ```sh
 stackrr stack photos/ -o stacked.tif -m b -r 8 -s 4
 stackrr stack raws/ -o stacked.dng
+stackrr stack raws/ -o stacked.dng --dng linear
 stackrr stack raws/ -o stacked.dng --raw-merge planes
 stackrr stack photos/ -o stacked.tif --depth-out depth.png --transforms-out transforms.json
 stackrr stack photos/ -o stacked.tif --layers-out layers/ --layer-alpha regions --animation-out stack.webp
@@ -65,7 +67,10 @@ STACKRR_CORPUS=path/to/corpus cargo test --release -p stackrr-cli --test corpus
 `stackrr-core/tests/golden.rs` checks every method on a synthetic stack against recorded result
 hashes (`STACKRR_BLESS=1` records them anew). The corpus tests compare stacks of 24 TIFF frames
 with renders of Helicon Focus 9 and run when `STACKRR_CORPUS` names a folder with the frames in
-`samples24tif/` and the renders in `ref/`.
+`samples24tif/` and the renders in `ref/`. They use `--preset reference`, which turns off the
+corrections stackrr makes by default: rounded 8-bit output, exact expansion of 8-bit input, the
+mean of all frames as Method C's base level, clamped Method C weights and depth maps smoothed with
+a registered guide.
 
 ## Crates
 

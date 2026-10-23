@@ -1,6 +1,7 @@
 use crate::cfa::{CfaCodec, CfaSource, HotPixels, RawMerge, cfa_mosaic, full_to_plane, mosaic_scale, plane_to_full, rgb_planes};
 use crate::decode::{RawFile, crop_rect, decode};
 use crate::dng::stacked_raw;
+use crate::linear::linear_raw;
 use anyhow::Result;
 use rawler::RawImage;
 use stackrr_core::{Image, Params, Plane16, Prefetch, Progress, Rect, Transform, Warning, stack};
@@ -12,6 +13,9 @@ pub struct RawStack {
     pub raw: RawImage,
     /// The merged CFA planes the mosaic of `raw` was made from (half resolution, encoded).
     pub planes: Image,
+    /// The merged full-resolution RGB as LinearRaw with the geometry of `raw`. `None` for the
+    /// planes merge.
+    pub linear: Option<RawImage>,
     pub codec: CfaCodec,
     /// Half resolution, display orientation, cropped like `raw`.
     pub depth: Option<Plane16>,
@@ -36,22 +40,24 @@ pub fn stack_raw(files: Vec<PathBuf>, params: &Params, hot_pixels: Option<HotPix
     }
     let out = stack(&src, &p, progress)?;
     let src = src.inner();
-    let (planes, plane_depth, transforms, crop) = if full {
+    let (planes, rgb, plane_depth, transforms, crop) = if full {
         let crop = out.crop.map(|r| Rect { x1: (r.x1 + 1) / 2, y1: (r.y1 + 1) / 2, x2: r.x2 / 2, y2: r.y2 / 2 });
-        (rgb_planes(&out.image, &src.codec), out.depth.as_ref().map(half), out.transforms.iter().map(full_to_plane).collect(), crop)
+        let planes = rgb_planes(&out.image, &src.codec);
+        (planes, Some(out.image), out.depth.as_ref().map(half), out.transforms.iter().map(full_to_plane).collect(), crop)
     } else {
-        (out.image, out.depth, out.transforms, out.crop)
+        (out.image, None, out.depth, out.transforms, out.crop)
     };
     let template = src.decode_frame(0)?;
     let scale = mosaic_scale(src.codec.white);
     let mosaic = cfa_mosaic(&planes, &src.codec, &template, scale)?;
     let mosaic_crop = crop.filter(|_| params.auto_crop).map(|r| Rect { x1: 2 * r.x1, y1: 2 * r.y1, x2: 2 * r.x2, y2: 2 * r.y2 });
     let raw = stacked_raw(&template, mosaic, scale, mosaic_crop);
+    let linear = rgb.map(|rgb| linear_raw(&raw, &rgb, &src.codec));
     let area = crop_rect(&raw);
     let depth = plane_depth
         .as_ref()
         .map(|d| d.cropped(Rect { x1: area.x1 / 2, y1: area.y1 / 2, x2: area.x2 / 2, y2: area.y2 / 2 }).oriented(first.orientation()));
-    Ok(RawStack { first, raw, planes, codec: src.codec.clone(), depth, plane_depth, transforms, crop, warnings: out.warnings })
+    Ok(RawStack { first, raw, planes, linear, codec: src.codec.clone(), depth, plane_depth, transforms, crop, warnings: out.warnings })
 }
 
 /// 2×2 mean.

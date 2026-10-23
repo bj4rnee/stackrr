@@ -9,8 +9,8 @@ use crate::settings::{ExportFormat, StackSettings};
 use crate::theme;
 use crate::viewer::FULL_UV;
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, Sense, Slider, Ui, vec2};
+use stackrr_core::Method;
 use stackrr_core::depth::LayerAlpha;
-use stackrr_core::{Fixes, Method};
 use std::path::PathBuf;
 
 pub fn side(app: &mut App, ui: &mut Ui) {
@@ -262,7 +262,7 @@ fn stack_settings(app: &mut App, ui: &mut Ui) {
             "Size of the area analyzed around every pixel. Small values keep fine detail, large values reduce halos.",
         );
     }
-    if st.method.uses_smoothing() || st.fixes.a_weighted_average {
+    if st.method.uses_smoothing() {
         slider_row(
             ui,
             "Smoothing",
@@ -301,34 +301,6 @@ fn stack_settings(app: &mut App, ui: &mut Ui) {
         check_row(ui, &mut st.auto_crop, "Crop to the area covered by all frames");
     });
 
-    egui::CollapsingHeader::new(RichText::new(icons::with_label(Icon::WandSparkles, "Corrections")).strong()).default_open(false).show(ui, |ui| {
-        let reference = st.fixes == Fixes::default();
-        let all = st.fixes == Fixes::all();
-        ui.horizontal(|ui| {
-            if ui.selectable_label(reference, "Reference").on_hover_text("Reproduce the reference stacker exactly").clicked() {
-                st.fixes = Fixes::default();
-            }
-            if ui.selectable_label(all, "All fixes").clicked() {
-                st.fixes = Fixes::all();
-            }
-            if !reference && !all {
-                ui.label(RichText::new("Custom").color(theme::TEXT_DIM));
-            }
-        });
-        let f = &mut st.fixes;
-        check_row(ui, &mut f.a_weighted_average, "A: weighted average")
-            .on_hover_text("Blend levels with weights w^(11 − smoothing) instead of picking the maximum");
-        check_row(ui, &mut f.a_contrast_unscaled, "A: contrast without brightness gain");
-        check_row(ui, &mut f.c_base_average, "C: average base level")
-            .on_hover_text("The coarsest level is the mean of all frames instead of the first frame");
-        check_row(ui, &mut f.c_weights_clamp, "C: clamp weights").on_hover_text("Strong edges no longer wrap around to zero weight");
-        check_row(ui, &mut f.luma_grey, "Luma focus measure").on_hover_text("Rec. 709 luma instead of (R + G + B) / 3");
-        check_row(ui, &mut f.depth_full_range, "B: full-range depth map");
-        check_row(ui, &mut f.depth_guide_registered, "A/C: registered depth guide");
-        check_row(ui, &mut f.exact_8bit, "A/C: exact 8-bit expansion");
-        check_row(ui, &mut f.round_8bit, "Round 8-bit output");
-    });
-
     if raw {
         egui::CollapsingHeader::new(RichText::new(icons::with_label(Icon::Aperture, "Raw")).strong()).default_open(true).show(ui, |ui| {
             check_row(ui, &mut st.hot_pixels, "Fix hot pixels");
@@ -347,7 +319,7 @@ fn stack_settings(app: &mut App, ui: &mut Ui) {
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         check_row(ui, &mut app.prefs.live, "Live preview");
-        let sizes = [(800, "Small"), (1200, "Medium"), (1800, "Large"), (2600, "Huge")];
+        let sizes = [(800, "Small"), (1800, "Large"), (2600, "Huge")];
         let current = sizes.iter().find(|s| s.0 == app.prefs.preview_side).map(|s| s.1).unwrap_or("Custom");
         ui.name_inputs("Preview size", |ui| {
             egui::ComboBox::from_id_salt("preview-size").selected_text(current).width(90.0).show_ui(ui, |ui| {
@@ -490,7 +462,7 @@ fn export(app: &mut App, ui: &mut Ui) {
     });
     ui.add_space(10.0);
     let formats: &[ExportFormat] = if raw {
-        &[ExportFormat::Dng, ExportFormat::Tiff16, ExportFormat::Tiff8, ExportFormat::Jpeg]
+        &[ExportFormat::Dng, ExportFormat::DngLinear, ExportFormat::Tiff16, ExportFormat::Tiff8, ExportFormat::Jpeg]
     } else {
         &[ExportFormat::Tiff16, ExportFormat::Tiff8, ExportFormat::Png16, ExportFormat::Jpeg]
     };
@@ -511,6 +483,12 @@ fn export(app: &mut App, ui: &mut Ui) {
     if raw && *format == ExportFormat::Dng {
         ui.label(
             RichText::new("The DNG keeps the color mosaic of the sensor. Demosaicing, denoising and lens corrections stay in your raw editor.")
+                .size(12.0)
+                .color(theme::TEXT_DIM),
+        );
+    } else if raw && *format == ExportFormat::DngLinear {
+        ui.label(
+            RichText::new("The DNG holds demosaiced camera colors. It keeps more fine detail, and raw viewers show it more accurately. Raw-only tools such as demosaic choice and raw denoising are not available.")
                 .size(12.0)
                 .color(theme::TEXT_DIM),
         );
@@ -579,7 +557,7 @@ pub fn save_frames(app: &mut App, id: usize, layers: Option<PathBuf>, animation:
     let Some(o) = app.outputs.iter().find(|o| o.id == id) else { return };
     let Some(d) = o.done() else { return };
     let (files, transforms, crop) = (o.files.clone(), d.result.transforms.clone(), d.result.crop);
-    let (method, fixes, mode) = (o.settings.method, o.settings.fixes, app.prefs.layer_alpha);
+    let (method, mode) = (o.settings.method, app.prefs.layer_alpha);
     let raw = d.result.raw.as_ref().zip(d.raw.clone()).map(|(r, edit)| (r.stacked.clone(), r.first.orientation(), r.hot_pixels, edit));
     let edited = d.edits.is_edited().then(|| (d.edits.current.clone(), d.edits.edited_rects()));
     let shown = match (&d.raw, &edited) {
@@ -614,7 +592,7 @@ pub fn save_frames(app: &mut App, id: usize, layers: Option<PathBuf>, animation:
                     stackrr_core::resample::resize_to_u16(&dm, result.w, result.h, stackrr_core::resample::Kernel::Triangle)
                 }
             });
-            let alpha = |k: usize| depth.as_ref().and_then(|dm| stackrr_core::depth::layer_alpha(dm, method, &fixes, k, n, mode));
+            let alpha = |k: usize| depth.as_ref().and_then(|dm| stackrr_core::depth::layer_alpha(dm, method, k, n, mode));
             let opts = stackrr_io::SaveOptions { bits: 16, icc: icc.as_deref(), ..Default::default() };
             stackrr_io::export::write_layers(&dir, &stem, "tif", n, frame, alpha, &opts)?;
             return Ok(dir);
@@ -648,20 +626,44 @@ pub fn save_output(app: &mut App, id: usize, path: PathBuf) {
         Some(r) => stackrr_raw::metadata(&r.first),
         None => o.files.first().and_then(|f| stackrr_io::read_metadata(f)),
     };
-    let round8 = o.settings.fixes.round_8bit;
     let edited = d.edits.is_edited().then(|| (d.edits.current.clone(), d.edits.edited_rects()));
     let image = match (&d.raw, &edited) {
         (Some(_), Some(_)) => None,
         (Some(_), None) => Some(d.result.image.to_unit()),
         (None, _) => Some(d.edits.current.to_unit()),
     };
-    let raw_data = d.result.raw.as_ref().zip(d.raw.clone()).map(|(r, edit)| (r.stacked.clone(), r.first.clone(), r.look, edit));
+    let raw_data = d
+        .result
+        .raw
+        .as_ref()
+        .zip(d.raw.clone())
+        .map(|(r, edit)| (r.stacked.clone(), r.first.clone(), r.look, edit, r.linear.clone(), r.planes.clone()));
     let description = format!("Stacked from {} images, method {}", o.files.len(), o.settings.label());
     let software = format!("stackrr {}", env!("CARGO_PKG_VERSION"));
     app.jobs.save(Some(id), move || {
-        let opts =
-            stackrr_io::SaveOptions { bits: format.bits(), round8, icc: icc.as_deref(), metadata: metadata.as_ref(), software: Some(&software) };
-        if let Some((stacked, first, look, edit)) = raw_data {
+        let opts = stackrr_io::SaveOptions {
+            bits: format.bits(),
+            round8: true,
+            icc: icc.as_deref(),
+            metadata: metadata.as_ref(),
+            software: Some(&software),
+        };
+        if let Some((stacked, first, look, edit, linear, planes)) = raw_data {
+            if format == ExportFormat::DngLinear {
+                let lin = match (linear, &edited) {
+                    (Some(l), None) => (*l).clone(),
+                    (Some(l), Some((edited, rects))) => {
+                        let mut l = (*l).clone();
+                        stackrr_raw::patch_linear(&mut l, edited, &planes, &edit.codec, rects);
+                        l
+                    }
+                    (None, e) => stackrr_raw::linear_from_planes(&stacked, e.as_ref().map_or(&planes, |(p, _)| p), &edit.codec),
+                };
+                let out =
+                    stackrr_raw::DngOut { source: &first, look, software: software.clone(), copy_raw_tags: false, description: Some(description) };
+                stackrr_raw::write_cfa_dng(&path, &lin, &out)?;
+                return Ok(path);
+            }
             let stacked = match edited {
                 Some((planes, rects)) => edit.raw(&planes, &rects)?,
                 None => stacked,

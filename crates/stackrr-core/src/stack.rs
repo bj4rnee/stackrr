@@ -9,7 +9,7 @@ use crate::blur::blur;
 use crate::depth::{self, DepthAccum};
 use crate::energy;
 use crate::error::{Error, Result};
-use crate::focus::{GreyMode, contrast_map, detection_scale, grey, grey_reduced};
+use crate::focus::{contrast_map, detection_scale, grey, grey_reduced};
 use crate::frame::{Encoding, Frame, FrameSource};
 use crate::image::{Image, Image16, Plane16};
 use crate::params::{Method, Params};
@@ -84,10 +84,9 @@ impl Registration {
 
     fn prepare(&mut self, mut frame: Frame, p: &Params, k: usize) -> Result<Prepared> {
         let (w, h) = (frame.image.w, frame.image.h);
-        let mode = if p.fixes.luma_grey { GreyMode::Luma709 } else { GreyMode::Mean };
         let (grey, scale) = match frame.detect.take() {
             Some(d) => d,
-            None => (grey_reduced(&grey(&frame.image, frame.bits, mode)), detection_scale(w)),
+            None => (grey_reduced(&grey(&frame.image, frame.bits)), detection_scale(w)),
         };
         if k == 0 {
             self.dims = (w, h);
@@ -211,13 +210,10 @@ const INV65535: f32 = 1.525_902_2e-5;
 fn pyramid_select(src: &dyn FrameSource, p: &Params, progress: &dyn Progress) -> Result<StackOutput> {
     let n = src.len();
     let is_a = p.method == Method::A;
-    let weighted = is_a && p.fixes.a_weighted_average;
-    let gamma = (11.0 - p.smoothing) as f32;
     let mut reg = Registration::new(p);
     let mut levels = 0;
     let mut acc: Vec<Image> = Vec::new();
     let mut accw: Vec<Vec<f32>> = Vec::new();
-    let mut den: Vec<Vec<f32>> = Vec::new();
     let mut depth = Plane16::new(0, 0);
     let mut base_sum: Option<Image> = None;
     let mut wrapped_total = 0usize;
@@ -233,9 +229,6 @@ fn pyramid_select(src: &dyn FrameSource, p: &Params, progress: &dyn Progress) ->
             let ld = level_dims(w, h, levels);
             acc = ld.iter().map(|&(w, h)| Image::new(w, h, nc)).collect();
             accw = ld.iter().map(|&(w, h)| vec![0.0; w * h]).collect();
-            if weighted {
-                den = ld.iter().map(|&(w, h)| vec![0.0; w * h]).collect();
-            }
             let (dw, dh) = if levels > 1 { ld[1] } else { ld[0] };
             depth = Plane16::new(dw, dh);
         }
@@ -244,7 +237,7 @@ fn pyramid_select(src: &dyn FrameSource, p: &Params, progress: &dyn Progress) ->
         let wpyr = if is_a {
             let o = contrast_map(&pr.grey, p.radius, p.radius);
             let o = resize_to_u16(&o, w, h, Kernel::Triangle);
-            let o = align::warp_plane(&o, &pr.full, !p.fixes.a_contrast_unscaled);
+            let o = align::warp_plane(&o, &pr.full, true);
             pyramid::gaussian_u16(o, levels, Kernel::Gauss666)
         } else {
             let (wp, nw) = weights_c(&lap, p.smoothing, &pr.full, p.fixes.c_weights_clamp);
@@ -261,36 +254,13 @@ fn pyramid_select(src: &dyn FrameSource, p: &Params, progress: &dyn Progress) ->
             let a = &mut acc[i];
             let aw = &mut accw[i];
             let mut dl = if depth_level { Some(&mut depth.data) } else { None };
-            if weighted {
-                let dn = &mut den[i];
-                for (j, (o, px)) in a.data.chunks_mut(nc).zip(l.data.chunks(nc)).enumerate() {
-                    let wn = wv.data[j] as f32 * INV65535;
-                    let wg = wn.powf(gamma) + 1e-20;
-                    for (ov, &lv) in o.iter_mut().zip(px) {
-                        *ov += wg * lv;
-                    }
-                    dn[j] += wg;
-                    if first || wn > aw[j] {
-                        aw[j] = wn;
-                    }
-                }
-                if let Some(d) = dl {
-                    for (j, dv) in d.iter_mut().enumerate() {
-                        let wn = wv.data[j] as f32 * INV65535;
-                        if first || wn >= aw[j] {
-                            *dv = code;
-                        }
-                    }
-                }
-            } else {
-                for (j, (o, px)) in a.data.chunks_mut(nc).zip(l.data.chunks(nc)).enumerate() {
-                    let wn = wv.data[j] as f32 * INV65535;
-                    if first || wn > aw[j] {
-                        o.copy_from_slice(px);
-                        aw[j] = wn;
-                        if let Some(d) = dl.as_deref_mut() {
-                            d[j] = code;
-                        }
+            for (j, (o, px)) in a.data.chunks_mut(nc).zip(l.data.chunks(nc)).enumerate() {
+                let wn = wv.data[j] as f32 * INV65535;
+                if first || wn > aw[j] {
+                    o.copy_from_slice(px);
+                    aw[j] = wn;
+                    if let Some(d) = dl.as_deref_mut() {
+                        d[j] = code;
                     }
                 }
             }
@@ -306,13 +276,6 @@ fn pyramid_select(src: &dyn FrameSource, p: &Params, progress: &dyn Progress) ->
     }
     check(progress)?;
 
-    if weighted {
-        for (a, dn) in acc.iter_mut().zip(&den) {
-            for (o, &d) in a.data.chunks_mut(nc).zip(dn) {
-                o.iter_mut().for_each(|v| *v /= d);
-            }
-        }
-    }
     if let Some(mut s) = base_sum {
         s.data.iter_mut().for_each(|v| *v /= n as f32);
         acc[levels - 1] = s;
@@ -355,7 +318,7 @@ fn coverage(t: &Transform, level: usize, w: usize, h: usize) -> Vec<f32> {
 /// Noise floor of Method D's blending in multiples of the first frame's median energy on a
 /// level: `None` (smoothing 1) keeps the single frame with the largest energy.
 fn blend_floor(smoothing: f64) -> Option<f32> {
-    (smoothing >= 2.0).then(|| (smoothing - 2.0) as f32)
+    (smoothing >= 2.0).then_some((smoothing - 2.0) as f32)
 }
 
 /// `x^8`, the sharpness of Method D's blending weights.
@@ -402,7 +365,7 @@ fn energy_select(src: &dyn FrameSource, p: &Params, progress: &dyn Progress) -> 
         img.data.par_iter_mut().for_each(|v| *v *= max);
         let mut lap = energy::laplacian(img, energy::levels(w, h));
         let top = lap.pop().expect("Gaussian top level");
-        let code = depth::frame_code(Method::D, &p.fixes, k, n);
+        let code = depth::frame_code(Method::D, k, n);
         let covers: Vec<Vec<f32>> = lap.par_iter().enumerate().map(|(i, l)| coverage(&pr.full, i, l.w, l.h)).collect();
         let energies: Vec<Vec<f32>> =
             lap.par_iter().zip(covers.par_iter()).map(|(l, c)| energy::energy(l).into_iter().zip(c).map(|(e, m)| e * m).collect()).collect();
@@ -571,13 +534,5 @@ fn depth_stack(src: &dyn FrameSource, p: &Params, pyramid_merge: bool, progress:
         acc.to_unit_max(max)
     };
 
-    let depth_out = if p.fixes.depth_full_range {
-        let top = (n.max(2) as u32 - 1) * step;
-        let mut d = depth_full;
-        d.data.iter_mut().for_each(|v| *v = ((*v as u64 * 65535 + top as u64 / 2) / top as u64).min(65535) as u16);
-        d
-    } else {
-        depth_full
-    };
-    Ok(StackOutput { image, depth: Some(depth_out), transforms: reg.transforms(), crop: reg.crop(), warnings: reg.warnings() })
+    Ok(StackOutput { image, depth: Some(depth_full), transforms: reg.transforms(), crop: reg.crop(), warnings: reg.warnings() })
 }

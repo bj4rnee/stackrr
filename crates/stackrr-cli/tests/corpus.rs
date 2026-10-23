@@ -27,6 +27,7 @@ fn case(id: &str, method: &str, radius: u32, smoothing: u32, feathering: u32, mi
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_stackrr"));
     cmd.arg("stack").arg(root.join("samples24tif")).arg("-o").arg(&out);
     cmd.args(["-m", method, "-r", &radius.to_string(), "-s", &smoothing.to_string(), "-f", &feathering.to_string(), "--align", "cli", "--bits", "8"]);
+    cmd.args(["--preset", "reference"]);
     if min_depth_db.is_some() {
         cmd.arg("--depth-out").arg(&depth);
     }

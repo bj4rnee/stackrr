@@ -1,5 +1,6 @@
 use crate::decode::{RawFile, pixels_u16};
 use crate::look::Look;
+use crate::rcd::rcd;
 use anyhow::{Result, anyhow};
 use rawler::RawImage;
 use rawler::imgop::chromatic_adaption::adapt_bradford;
@@ -22,9 +23,13 @@ fn fit(img: Image, max_side: Option<usize>) -> Image {
     }
 }
 
-/// Default development (PPG demosaic, white balance, camera matrix, default crop) in linear
-/// sRGB, sensor orientation, downscaled to `max_side` if given.
+/// Default development (RCD demosaic of the white-balanced mosaic, camera matrix, default crop)
+/// in linear sRGB, sensor orientation, downscaled to `max_side` if given. Layouts other than 2×2
+/// Bayer go through rawler's development.
 pub fn develop_linear(raw: &RawImage, max_side: Option<usize>) -> Result<Image> {
+    if let Some(img) = develop_bayer(raw)? {
+        return Ok(fit(img, max_side));
+    }
     use ProcessingStep::*;
     let steps = [Rescale, Demosaic, FujiRotate, CropActiveArea, WhiteBalance, Calibrate, CropDefault];
     let img = match RawDevelop::new_with(&steps).develop_intermediate(raw)? {
@@ -33,6 +38,58 @@ pub fn develop_linear(raw: &RawImage, max_side: Option<usize>) -> Result<Image> 
         Intermediate::FourColor(_) => return Err(anyhow!("unsupported raw layout")),
     };
     Ok(fit(img, max_side))
+}
+
+/// Mosaic pixels around a region that its development needs. A sub-mosaic with this margin
+/// develops the region exactly like the whole mosaic, and the default crop never starts in RCD's
+/// bilinear border.
+pub const DEVELOP_MARGIN: usize = 16;
+
+/// RCD on the white-balanced 2×2 Bayer mosaic, then the camera matrix and rawler's highlight
+/// clipping, cropped to the default crop. `None` for other layouts.
+fn develop_bayer(raw: &RawImage) -> Result<Option<Image>> {
+    let RawPhotometricInterpretation::Cfa(cfg) = &raw.photometric else {
+        return Ok(None);
+    };
+    if cfg.cfa.width != 2 || cfg.cfa.height != 2 || (0..4).any(|i| cfg.cfa.color_at(i / 2, i % 2) > 2) || raw.fuji_rotation_width.is_some() {
+        return Ok(None);
+    }
+    let px = pixels_u16(raw)?;
+    let rw = raw.width;
+    let color: [usize; 4] = std::array::from_fn(|i| cfg.cfa.color_at(i / 2, i % 2));
+    let black = raw.blacklevel.as_bayer_array();
+    let white = raw.whitelevel.as_bayer_array();
+    let wb = if raw.wb_coeffs[0].is_nan() { [1.0; 4] } else { raw.wb_coeffs };
+    let wmax = wb[0].max(wb[1]).max(wb[2]);
+    let full = |r: rawler::imgop::Rect| (r.p.x, r.p.y, r.p.x + r.d.w, r.p.y + r.d.h);
+    let active = raw.active_area.map(full).unwrap_or((0, 0, raw.width, raw.height));
+    let (cx0, cy0, cx1, cy1) = raw.crop_area.map(full).unwrap_or(active);
+    let x0 = cx0.saturating_sub(DEVELOP_MARGIN).max(active.0) & !1;
+    let y0 = cy0.saturating_sub(DEVELOP_MARGIN).max(active.1) & !1;
+    let x1 = (cx1 + DEVELOP_MARGIN).min(active.2);
+    let y1 = (cy1 + DEVELOP_MARGIN).min(active.3);
+    let (w, h) = (x1 - x0, y1 - y0);
+    let mut lin = vec![0f32; w * h];
+    lin.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+        let src = &px[(y0 + y) * rw + x0..];
+        for (x, o) in row.iter_mut().enumerate() {
+            let pos = (y % 2) * 2 + x % 2;
+            *o = (src[x] as f32 - black[pos]) / (white[pos] - black[pos]) * wb[color[pos]] / wmax;
+        }
+    });
+    let rgb = rcd(&lin, w, h, color);
+    let m = camera_to_srgb(raw);
+    let (ow, oh) = (cx1 - cx0, cy1 - cy0);
+    let mut out = Image::new(ow, oh, 3);
+    out.data.par_chunks_mut(ow * 3).enumerate().for_each(|(y, row)| {
+        let src = &rgb[((cy0 - y0 + y) * w + cx0 - x0) * 3..];
+        for (o, p) in row.chunks_mut(3).zip(src.chunks(3)) {
+            let cam = [p[0] * wmax, p[1] * wmax, p[2] * wmax];
+            let srgb: [f32; 3] = std::array::from_fn(|i| m[i][0] * cam[0] + m[i][1] * cam[1] + m[i][2] * cam[2]);
+            o.copy_from_slice(&clip_euclidean_norm_avg(&srgb));
+        }
+    });
+    Ok(Some(out))
 }
 
 /// [`develop_linear`] rendered with `look`: sRGB-encoded.

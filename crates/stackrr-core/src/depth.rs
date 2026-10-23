@@ -2,7 +2,7 @@
 
 use crate::blur::guided_blur;
 use crate::image::{Image, Image16, Plane16};
-use crate::params::{Fixes, Method};
+use crate::params::Method;
 use rayon::prelude::*;
 
 /// Distance in depth codes between neighbouring frames, `65535 / (n - 1)` truncated.
@@ -10,21 +10,11 @@ pub fn depth_step(n_frames: usize) -> u32 {
     65535 / (n_frames.max(2) as u32 - 1)
 }
 
-/// Depth code of frame `k`. `full_range` rounds `k * 65535/(n - 1)` so the last frame is 65535.
-pub fn depth_code(k: usize, n_frames: usize, full_range: bool) -> u32 {
-    if full_range {
-        let d = n_frames.max(2) as u64 - 1;
-        ((k as u64 * 65535 + d / 2) / d) as u32
-    } else {
-        k as u32 * depth_step(n_frames)
-    }
-}
-
 /// Depth code of frame `k` in the depth map a method produces.
-pub fn frame_code(method: Method, fixes: &Fixes, k: usize, n_frames: usize) -> u16 {
+pub fn frame_code(method: Method, k: usize, n_frames: usize) -> u16 {
     match method {
         Method::A | Method::C | Method::D => ((k * 65535) / (n_frames.max(2) - 1)) as u16,
-        _ => depth_code(k, n_frames, fixes.depth_full_range) as u16,
+        _ => (k as u32 * depth_step(n_frames)) as u16,
     }
 }
 
@@ -40,10 +30,10 @@ pub enum LayerAlpha {
 }
 
 /// Alpha `0..=65535` of layer `k` from a depth map, `None` for opaque layers.
-pub fn layer_alpha(depth: &Plane16, method: Method, fixes: &Fixes, k: usize, n_frames: usize, mode: LayerAlpha) -> Option<Plane16> {
-    let code = frame_code(method, fixes, k, n_frames) as f32;
+pub fn layer_alpha(depth: &Plane16, method: Method, k: usize, n_frames: usize, mode: LayerAlpha) -> Option<Plane16> {
+    let code = frame_code(method, k, n_frames) as f32;
     let step = match method {
-        Method::B | Method::BLegacy if !fixes.depth_full_range => depth_step(n_frames) as f32,
+        Method::B | Method::BLegacy => depth_step(n_frames) as f32,
         _ => 65535.0 / (n_frames.max(2) - 1) as f32,
     };
     let curve: fn(f32) -> f32 = match mode {
@@ -56,10 +46,10 @@ pub fn layer_alpha(depth: &Plane16, method: Method, fixes: &Fixes, k: usize, n_f
 }
 
 /// The frame whose depth code is nearest to `code`.
-pub fn frame_at(method: Method, fixes: &Fixes, code: u16, n_frames: usize) -> usize {
+pub fn frame_at(method: Method, code: u16, n_frames: usize) -> usize {
     let last = n_frames.max(2) - 1;
     let k = match method {
-        Method::BLegacy | Method::B if !fixes.depth_full_range => code as f32 / depth_step(n_frames) as f32,
+        Method::BLegacy | Method::B => code as f32 / depth_step(n_frames) as f32,
         _ => code as f32 / 65535.0 * last as f32,
     };
     (k.round().max(0.0) as usize).min(n_frames.saturating_sub(1))
@@ -278,10 +268,10 @@ mod tests {
 
     #[test]
     fn frame_codes_round_trip() {
-        for (m, fixes) in [(Method::A, Fixes::default()), (Method::B, Fixes::default()), (Method::B, Fixes::all()), (Method::C, Fixes::all())] {
+        for m in [Method::A, Method::B, Method::C, Method::D] {
             for n in [2, 5, 24] {
                 for k in 0..n {
-                    assert_eq!(frame_at(m, &fixes, frame_code(m, &fixes, k, n), n), k, "{m:?} n={n} k={k}");
+                    assert_eq!(frame_at(m, frame_code(m, k, n), n), k, "{m:?} n={n} k={k}");
                 }
             }
         }
@@ -292,17 +282,11 @@ mod tests {
         let n = 5;
         let step = depth_step(n);
         let d = Plane16 { w: 3, h: 1, data: vec![0, (2 * step) as u16, (2 * step + step / 2) as u16] };
-        let a = layer_alpha(&d, Method::B, &Fixes::default(), 2, n, LayerAlpha::Pyramid).unwrap();
+        let a = layer_alpha(&d, Method::B, 2, n, LayerAlpha::Pyramid).unwrap();
         assert_eq!(a.data, vec![0, 65535, 65535]);
-        let r = layer_alpha(&d, Method::B, &Fixes::default(), 2, n, LayerAlpha::Regions).unwrap();
+        let r = layer_alpha(&d, Method::B, 2, n, LayerAlpha::Regions).unwrap();
         assert_eq!(r.data[1], 65535);
         assert!((r.data[2] as i32 - 32768).abs() < 50);
-        assert!(layer_alpha(&d, Method::B, &Fixes::default(), 0, n, LayerAlpha::Opaque).is_none());
-    }
-
-    #[test]
-    fn full_range_codes_end_at_white() {
-        assert_eq!(depth_code(23, 24, true), 65535);
-        assert_eq!(depth_code(23, 24, false), 23 * 2849);
+        assert!(layer_alpha(&d, Method::B, 0, n, LayerAlpha::Opaque).is_none());
     }
 }

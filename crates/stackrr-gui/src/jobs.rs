@@ -52,6 +52,8 @@ pub struct RawRender {
     pub codec: CfaCodec,
     /// The merged CFA planes.
     pub planes: Image16,
+    /// The merged RGB as LinearRaw, `None` for the planes merge.
+    pub linear: Option<Arc<rawler::RawImage>>,
     pub plane_depth: Option<Plane16>,
     pub hot_pixels: Option<HotPixels>,
 }
@@ -401,6 +403,7 @@ fn render_raw(job: &RenderJob, progress: &RenderProgress) -> anyhow::Result<Rend
         look: job.look,
         codec: s.codec,
         planes: Image16::from_unit(&s.planes),
+        linear: s.linear.map(Arc::new),
         plane_depth: s.plane_depth,
         hot_pixels: job.hot_pixels,
     };

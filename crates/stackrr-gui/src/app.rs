@@ -84,7 +84,8 @@ fn window_title(s: &Session) -> Option<String> {
 impl App {
     pub fn new(cc: &eframe::CreationContext, open: Vec<PathBuf>) -> Self {
         theme::install(&cc.egui_ctx);
-        let prefs: Prefs = cc.storage.and_then(|s| eframe::get_value(s, eframe::APP_KEY)).unwrap_or_default();
+        let mut prefs: Prefs = cc.storage.and_then(|s| eframe::get_value(s, eframe::APP_KEY)).unwrap_or_default();
+        prefs.migrate();
         let mut app = Self {
             prefs,
             jobs: Jobs::new(cc.egui_ctx.clone()),
@@ -297,13 +298,13 @@ impl App {
         let display = self.session.as_ref().map(|s| s.display.clone()).unwrap_or_default();
         let Some(o) = self.outputs.iter_mut().find(|o| o.id == id) else { return };
         let Some(records) = o.restore.clone() else { return };
-        let (method, fixes, n, files) = (o.settings.method, o.settings.fixes, o.frames.len(), o.files.clone());
+        let (method, n, files) = (o.settings.method, o.frames.len(), o.files.clone());
         let Some(d) = o.done_mut() else { return };
         let needed: BTreeSet<usize> = records.iter().filter(|r| r.tool == Tool::CopySource).filter_map(|r| r.frame).collect();
         let missing: Vec<usize> = needed.into_iter().filter(|k| !d.edits.sources.contains_key(k)).collect();
         if missing.is_empty() {
             let raw = d.raw.clone();
-            d.edits.replay(&records, |k| frame_code(method, &fixes, k, n), |img| raw.as_ref().map(|r| r.rgb(img)));
+            d.edits.replay(&records, |k| frame_code(method, k, n), |img| raw.as_ref().map(|r| r.rgb(img)));
             d.refresh_all(&display);
             o.restore = None;
             return;

@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use stackrr_core::depth::LayerAlpha;
-use stackrr_core::{Fixes, Limits, Method, Params};
+use stackrr_core::{Limits, Method, Params};
 use stackrr_raw::{HotPixels, RawMerge};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -13,7 +13,6 @@ pub struct StackSettings {
     pub align: bool,
     pub limits: Limits,
     pub auto_crop: bool,
-    pub fixes: Fixes,
     pub hot_pixels: bool,
     pub hot_threshold: f32,
     /// Merge raws as half-resolution colour planes instead of demosaiced frames.
@@ -28,9 +27,8 @@ impl Default for StackSettings {
             smoothing: 4.0,
             feathering: 3.0,
             align: true,
-            limits: Limits::gui_default(),
+            limits: Limits::default(),
             auto_crop: true,
-            fixes: Fixes::default(),
             hot_pixels: false,
             hot_threshold: HotPixels::default().threshold,
             raw_planes: false,
@@ -45,7 +43,6 @@ impl StackSettings {
             radius: self.radius,
             smoothing: self.smoothing,
             feathering: self.feathering,
-            fixes: self.fixes,
             depth_map: true,
             align: self.align.then_some(self.limits),
             auto_crop: self.auto_crop,
@@ -92,6 +89,7 @@ pub enum ExportFormat {
     Png16,
     Jpeg,
     Dng,
+    DngLinear,
 }
 
 impl ExportFormat {
@@ -101,7 +99,8 @@ impl ExportFormat {
             ExportFormat::Tiff8 => "TIFF 8-bit",
             ExportFormat::Png16 => "PNG 16-bit",
             ExportFormat::Jpeg => "JPEG",
-            ExportFormat::Dng => "DNG (CFA raw)",
+            ExportFormat::Dng => "DNG (mosaic)",
+            ExportFormat::DngLinear => "DNG (linear)",
         }
     }
 
@@ -110,7 +109,7 @@ impl ExportFormat {
             ExportFormat::Tiff16 | ExportFormat::Tiff8 => "tif",
             ExportFormat::Png16 => "png",
             ExportFormat::Jpeg => "jpg",
-            ExportFormat::Dng => "dng",
+            ExportFormat::Dng | ExportFormat::DngLinear => "dng",
         }
     }
 
@@ -122,9 +121,15 @@ impl ExportFormat {
     }
 }
 
+/// Version of the stored preferences, raised when a changed default should reach existing users.
+const PREFS_VERSION: u32 = 1;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {
+    /// 0 for preferences saved before versions were stored.
+    #[serde(default)]
+    pub version: u32,
     pub preview_side: usize,
     pub layout: Layout,
     pub show_legacy: bool,
@@ -141,7 +146,8 @@ pub struct Prefs {
 impl Default for Prefs {
     fn default() -> Self {
         Self {
-            preview_side: 1200,
+            version: PREFS_VERSION,
+            preview_side: 1800,
             layout: Layout::SideBySide,
             show_legacy: false,
             live: true,
@@ -153,5 +159,42 @@ impl Default for Prefs {
             layer_alpha: LayerAlpha::Pyramid,
             stack: StackSettings::default(),
         }
+    }
+}
+
+impl Prefs {
+    /// Preferences saved by an older version with the defaults changed since.
+    pub fn migrate(&mut self) {
+        if self.version < 1 {
+            // 0.4: rotation is aligned by default, the 1200 px preview size is gone
+            if self.stack.limits.rotation == 0.0 {
+                self.stack.limits.rotation = Limits::default().rotation;
+            }
+            if self.preview_side == 1200 {
+                self.preview_side = 1800;
+            }
+        }
+        self.version = PREFS_VERSION;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_preferences_get_the_new_defaults() {
+        let mut old: Prefs = serde_json::from_str(
+            r#"{"preview_side": 1200, "stack": {"limits": {"horizontal": 3.0, "vertical": 3.0, "rotation": 0.0, "scale": 5.0, "brightness": true}}}"#,
+        )
+        .unwrap();
+        assert_eq!(old.version, 0);
+        old.migrate();
+        assert_eq!((old.stack.limits.rotation, old.preview_side), (1.0, 1800));
+        let mut chosen = Prefs::default();
+        chosen.stack.limits.rotation = 0.0;
+        chosen.preview_side = 800;
+        chosen.migrate();
+        assert_eq!((chosen.stack.limits.rotation, chosen.preview_side), (0.0, 800));
     }
 }

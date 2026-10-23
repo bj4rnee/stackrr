@@ -2,7 +2,7 @@ use crate::display::{self, DisplayTransform};
 use eframe::egui::{ColorImage, Pos2, pos2};
 use rawler::{RawImage, RawImageData};
 use stackrr_core::{Image16, Orientation, Plane16, Rect};
-use stackrr_raw::{CfaCodec, Look, cfa_mosaic_region, mosaic_scale};
+use stackrr_raw::{CfaCodec, DEVELOP_MARGIN, Look, cfa_mosaic_region, mosaic_scale};
 
 /// A raw output for retouching: edits happen on its CFA planes (half resolution, sensor
 /// orientation), the canvas shows the developed default crop in display orientation.
@@ -17,8 +17,6 @@ pub struct RawEdit {
     /// The stacked mosaic, for samples the planes do not cover.
     template: RawImage,
 }
-
-const MARGIN: usize = 8;
 
 impl RawEdit {
     pub fn new(stacked: &RawImage, codec: CfaCodec, look: Look, orientation: Orientation) -> Self {
@@ -73,10 +71,10 @@ impl RawEdit {
         let (bx, by) = self.orientation.stored_point(dx1 as f32, dy1 as f32, w, h);
         let (sx0, sy0) = (ax.min(bx).round() as usize + self.crop.x1 as usize, ay.min(by).round() as usize + self.crop.y1 as usize);
         let (sx1, sy1) = (ax.max(bx).round() as usize + self.crop.x1 as usize, ay.max(by).round() as usize + self.crop.y1 as usize);
-        let mx0 = sx0.saturating_sub(MARGIN) & !1;
-        let my0 = sy0.saturating_sub(MARGIN) & !1;
-        let mx1 = ((sx1 + MARGIN + 1) & !1).min(self.header.width);
-        let my1 = ((sy1 + MARGIN + 1) & !1).min(self.header.height);
+        let mx0 = sx0.saturating_sub(DEVELOP_MARGIN) & !1;
+        let my0 = sy0.saturating_sub(DEVELOP_MARGIN) & !1;
+        let mx1 = ((sx1 + DEVELOP_MARGIN + 1) & !1).min(self.header.width);
+        let my1 = ((sy1 + DEVELOP_MARGIN + 1) & !1).min(self.header.height);
         let scale = mosaic_scale(self.codec.white);
         let mosaic = cfa_mosaic_region(planes, &self.codec, &self.template, scale, mx0..mx1, my0..my1).ok()?;
         let mut sub = self.header.clone();
