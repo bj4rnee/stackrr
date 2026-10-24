@@ -10,6 +10,7 @@ use crate::retouch::{Brush, Edits, Tool};
 use crate::session::{Session, Source};
 use crate::settings::{Layout, Prefs, SortOrder, StackSettings};
 use crate::theme;
+use crate::view3d::View3d;
 use crate::viewer::{Layer, View};
 use eframe::egui::{self, Align, Frame, Key, Margin, RichText, TextureHandle, TextureOptions, Ui, vec2};
 use stackrr_core::Transform;
@@ -24,6 +25,7 @@ pub enum Mode {
     Stack,
     Retouch,
     Export,
+    View3d,
 }
 
 pub struct Live {
@@ -32,6 +34,12 @@ pub struct Live {
     due: Option<Instant>,
     running: Option<(u64, Cancel)>,
     pub result: Option<LiveResult>,
+}
+
+impl LiveResult {
+    pub fn keys(&self) -> &[usize] {
+        &self.keys
+    }
 }
 
 impl Live {
@@ -76,6 +84,7 @@ pub struct App {
     pub show_depth: bool,
     pub show_source_map: bool,
     pub show_shortcuts: bool,
+    pub view3d: View3d,
     #[cfg(not(target_os = "macos"))]
     about: crate::about::About,
     pub status: Option<Status>,
@@ -117,6 +126,7 @@ impl App {
             show_depth: false,
             show_source_map: false,
             show_shortcuts: false,
+            view3d: View3d::new(cc.wgpu_render_state.as_ref().map(|r| r.target_format)),
             #[cfg(not(target_os = "macos"))]
             about: Default::default(),
             status: None,
@@ -462,6 +472,7 @@ impl App {
                     Err(e) => self.notify(format!("Saving failed: {e}"), true),
                 }
             }
+            Msg::Relief { id, result, elapsed } => self.view3d.finish(id, result, elapsed),
         }
     }
 
@@ -569,6 +580,7 @@ impl App {
             Command::Stack => (true, self.mode == Mode::Stack),
             Command::Retouch => (true, self.mode == Mode::Retouch),
             Command::Export => (true, self.mode == Mode::Export),
+            Command::View3d => (true, self.mode == Mode::View3d),
             Command::SideBySide => (true, self.prefs.layout == Layout::SideBySide),
             Command::Stacked => (true, self.prefs.layout == Layout::Stacked),
             Command::ResultOnly => (true, self.prefs.layout == Layout::Single),
@@ -638,6 +650,7 @@ impl App {
             Command::Stack => self.mode = Mode::Stack,
             Command::Retouch => self.mode = Mode::Retouch,
             Command::Export => self.mode = Mode::Export,
+            Command::View3d => self.mode = Mode::View3d,
             Command::SideBySide | Command::Stacked | Command::ResultOnly => {
                 self.prefs.layout = match c {
                     Command::SideBySide => Layout::SideBySide,
@@ -649,6 +662,12 @@ impl App {
             Command::DepthMap => self.show_depth = !self.show_depth,
             Command::SourceMap => self.show_source_map = !self.show_source_map,
             Command::LivePreview => self.prefs.live = !self.prefs.live,
+            Command::ZoomIn | Command::ZoomOut | Command::Fit if self.mode == Mode::View3d => match c {
+                Command::ZoomIn => self.view3d.zoom_by(1.25),
+                Command::ZoomOut => self.view3d.zoom_by(0.8),
+                _ => self.view3d.reset_view(),
+            },
+            Command::ActualPixels if self.mode == Mode::View3d => {}
             Command::ZoomIn => {
                 self.view.zoom = (self.view.zoom * 1.25).min(32.0);
                 self.view.fit = false;
@@ -771,14 +790,19 @@ impl App {
                 self.run(&ctx, Command::Render);
             }
 
-            let width = 300.0;
+            let width = 396.0;
             let x = ui.max_rect().center().x - width / 2.0;
             if ui.cursor().min.x < x {
                 ui.add_space(x - ui.cursor().min.x);
             }
             Frame::new().fill(theme::CANVAS).corner_radius(8.0).inner_margin(Margin::same(3)).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
-                for (c, icon) in [(Command::Stack, Icon::Layers), (Command::Retouch, Icon::Brush), (Command::Export, Icon::Download)] {
+                for (c, icon) in [
+                    (Command::Stack, Icon::Layers),
+                    (Command::Retouch, Icon::Brush),
+                    (Command::Export, Icon::Download),
+                    (Command::View3d, Icon::Rotate3d),
+                ] {
                     let selected = self.command_state(c).1;
                     let text = RichText::new(icons::with_label(icon, c.label())).color(if selected { theme::TEXT } else { theme::TEXT_DIM });
                     let b = egui::Button::selectable(selected, text).min_size(vec2(94.0, 26.0)).corner_radius(6.0);
@@ -801,6 +825,10 @@ impl App {
                     ui.separator();
                     ui.label(RichText::new(format!("stackrr {}", env!("CARGO_PKG_VERSION"))).size(12.0).color(theme::TEXT_DIM));
                 });
+                // Panes and the depth map have no effect on the 3D view.
+                if self.mode == Mode::View3d {
+                    return;
+                }
                 ui.add_space(6.0);
                 for (c, icon) in [(Command::Stacked, Icon::Rows2), (Command::SideBySide, Icon::Columns2), (Command::ResultOnly, Icon::Square)] {
                     if icons::toggle(ui, self.command_state(c).1, icon, c.label()).clicked() {
@@ -838,7 +866,7 @@ impl App {
                 ui.label(RichText::new(&st.text).size(12.0).color(color));
                 ui.ctx().request_repaint_after(Duration::from_secs(1));
             }
-            if self.session.is_none() && self.outputs.is_empty() {
+            if (self.session.is_none() && self.outputs.is_empty()) || self.mode == Mode::View3d {
                 return;
             }
             let ctx = ui.ctx().clone();
@@ -1000,7 +1028,7 @@ fn shortcut_help(ui: &mut Ui) {
         (key(Command::OpenImages), "Open images"),
         (key(Command::Render), "Render"),
         (key(Command::Save), "Save the selected output"),
-        (format!("{}  |  {}", key(Command::Stack), key(Command::Export)), "Stack, retouch or export"),
+        (format!("{}  |  {}", key(Command::Stack), key(Command::View3d)), "Stack, retouch, export or 3D"),
         ("↑ ↓ | Page Up/Down".into(), "Previous or next source"),
         ("D".into(), "Depth map"),
         ("Double-click".into(), "Fit or actual pixels"),
@@ -1048,6 +1076,9 @@ impl eframe::App for App {
         }
         self.shortcuts(ui);
         self.schedule_live(&ctx);
+        if self.mode != Mode::View3d && !self.view3d.is_idle() {
+            self.view3d.leave();
+        }
         self.confirm_quit(&ctx);
 
         let bar = Frame::new().fill(theme::PANEL).inner_margin(Margin::symmetric(8, 6));

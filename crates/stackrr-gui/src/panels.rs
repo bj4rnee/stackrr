@@ -38,6 +38,7 @@ pub fn side(app: &mut App, ui: &mut Ui) {
             Mode::Stack => stack_settings(app, ui),
             Mode::Retouch => retouch(app, ui),
             Mode::Export => export(app, ui),
+            Mode::View3d => crate::view3d::panel(app, ui),
         }
     });
 }
@@ -226,7 +227,7 @@ fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, items: &[(T, &str,
 }
 
 /// A labeled slider. Callers leave out sliders that have no effect instead of disabling them.
-fn slider_row(ui: &mut Ui, label: &str, value: &mut f64, range: std::ops::RangeInclusive<f64>, step: f64, tip: &str) {
+pub fn slider_row(ui: &mut Ui, label: &str, value: &mut f64, range: std::ops::RangeInclusive<f64>, step: f64, tip: &str) {
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(vec2(78.0, 20.0), Sense::hover());
         ui.painter().text(rect.left_center(), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(13.5), theme::TEXT);

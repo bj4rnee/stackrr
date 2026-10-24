@@ -26,6 +26,7 @@ pub enum Command {
     Stack,
     Retouch,
     Export,
+    View3d,
     SideBySide,
     Stacked,
     ResultOnly,
@@ -90,6 +91,7 @@ pub const MENUS: &[(&str, &[Entry])] = &[
             Item(Stack),
             Item(Retouch),
             Item(Export),
+            Item(View3d),
             Separator,
             Item(SideBySide),
             Item(Stacked),
@@ -133,6 +135,7 @@ impl Command {
             Stack => "Stack",
             Retouch => "Retouch",
             Export => "Export",
+            View3d => "3D",
             SideBySide => "Source Beside Result",
             Stacked => "Source Above Result",
             ResultOnly => "Result Only",
@@ -159,6 +162,7 @@ impl Command {
                 | Stack
                 | Retouch
                 | Export
+                | View3d
                 | SideBySide
                 | Stacked
                 | ResultOnly
@@ -183,6 +187,7 @@ impl Command {
             Stack => cmd(Key::Num1),
             Retouch => cmd(Key::Num2),
             Export => cmd(Key::Num3),
+            View3d => cmd(Key::Num4),
             ZoomIn => cmd(Key::Equals),
             ZoomOut => cmd(Key::Minus),
             Fit => cmd(Key::Num0),

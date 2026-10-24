@@ -12,6 +12,7 @@ pub mod image;
 pub mod params;
 pub mod progress;
 pub mod pyramid;
+pub mod relief;
 pub mod resample;
 pub mod retouch;
 pub mod stack;

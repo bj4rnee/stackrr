@@ -60,7 +60,7 @@ fn empty_state(app: &mut App, ui: &mut Ui, rect: Rect) {
     });
 }
 
-fn centered_note(ui: &Ui, pane: Rect, text: &str, spinner: bool) {
+pub fn centered_note(ui: &Ui, pane: Rect, text: &str, spinner: bool) {
     let p = ui.painter();
     if spinner {
         let t = ui.input(|i| i.time) as f32;
@@ -81,6 +81,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     if app.session.is_none() {
         empty_state(app, ui, full);
         return;
+    }
+    if app.mode == Mode::View3d {
+        app.hover = None;
+        return crate::view3d::show(app, ui, full);
     }
     let sid = app.session.as_ref().map(|s| s.id).unwrap_or(0);
     let retouchable = app.mode == Mode::Retouch && app.shown_output().is_some_and(|o| o.session == sid && o.done().is_some());

@@ -34,6 +34,7 @@ fn accelerator(s: KeyboardShortcut) -> Option<Accelerator> {
         Key::Num1 => Code::Digit1,
         Key::Num2 => Code::Digit2,
         Key::Num3 => Code::Digit3,
+        Key::Num4 => Code::Digit4,
         Key::Equals => Code::Equal,
         Key::Minus => Code::Minus,
         _ => return None,

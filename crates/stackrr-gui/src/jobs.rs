@@ -43,6 +43,8 @@ pub struct PreviewResult {
     pub depth_levels: Option<Vec<ColorImage>>,
     pub elapsed: Duration,
     pub warnings: Vec<Warning>,
+    /// Frame transforms at preview size, for 3D view
+    pub transforms: Vec<Transform>,
 }
 
 pub struct RawRender {
@@ -116,6 +118,11 @@ pub enum Msg {
         id: usize,
         output: Option<usize>,
         result: Result<PathBuf, String>,
+    },
+    Relief {
+        id: u64,
+        result: Result<Box<crate::view3d::Mesh>, String>,
+        elapsed: Duration,
     },
 }
 
@@ -293,10 +300,25 @@ impl Jobs {
                         depth_levels,
                         elapsed: t0.elapsed(),
                         warnings: out.warnings,
+                        transforms: out.transforms,
                     }))
                 }
             };
             let _ = tx.send(Msg::Preview { generation, result });
+        });
+    }
+
+    /// Measure the relief of preview frames for the 3D view.
+    pub fn relief(&self, id: u64, frames: Vec<Arc<Frame>>, params: Params, cancel: Cancel) {
+        self.spawn("relief", move |tx| {
+            let t0 = Instant::now();
+            let preview_w = frames.first().map_or(1, |f| f.image.w);
+            let result = match stackrr_core::relief::relief(&ArcSource(frames), &params, &cancel) {
+                Err(stackrr_core::Error::Cancelled) => return,
+                Err(e) => Err(e.to_string()),
+                Ok(r) => Ok(Box::new(crate::view3d::Mesh::new(id, &r, preview_w))),
+            };
+            let _ = tx.send(Msg::Relief { id, result, elapsed: t0.elapsed() });
         });
     }
 

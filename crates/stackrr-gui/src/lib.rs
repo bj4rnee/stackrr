@@ -20,6 +20,7 @@ mod retouch;
 mod session;
 mod settings;
 mod theme;
+mod view3d;
 mod viewer;
 
 pub use app::{App, Mode};
