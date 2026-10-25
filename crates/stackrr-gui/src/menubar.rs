@@ -1,6 +1,6 @@
 use crate::menu::{Command, Entry, MENUS};
 use eframe::egui::{Context, Key, KeyboardShortcut};
-use muda::accelerator::{Accelerator, Code, Modifiers};
+use muda::accelerator::{Key as Logical, KeyAccelerator, Modifiers};
 use muda::{AboutMetadata, CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
 use std::sync::mpsc::{Receiver, channel};
 
@@ -23,22 +23,21 @@ pub struct NativeMenu {
     events: Receiver<MenuId>,
 }
 
-fn accelerator(s: KeyboardShortcut) -> Option<Accelerator> {
-    let code = match s.logical_key {
-        Key::O => Code::KeyO,
-        Key::R => Code::KeyR,
-        Key::S => Code::KeyS,
-        Key::Z => Code::KeyZ,
-        Key::Q => Code::KeyQ,
-        Key::Num0 => Code::Digit0,
-        Key::Num1 => Code::Digit1,
-        Key::Num2 => Code::Digit2,
-        Key::Num3 => Code::Digit3,
-        Key::Num4 => Code::Digit4,
-        Key::Equals => Code::Equal,
-        Key::Minus => Code::Minus,
-        _ => return None,
+/// The menus key equivalent of a shortcut. Characters, not physical keys, as macOS matches
+/// them: ⌘+ is Shift and = on a US keyboard and its own key on many others.
+fn accelerator(s: KeyboardShortcut) -> Option<KeyAccelerator> {
+    let key = match s.logical_key {
+        Key::Plus => "+",
+        Key::Minus => "-",
+        Key::Equals => "=",
+        Key::Comma => ",",
+        Key::Period => ".",
+        Key::Slash => "/",
+        k => k.name(),
     };
+    if key.chars().count() != 1 {
+        return None;
+    }
     let mut m = Modifiers::empty();
     if s.modifiers.command {
         m |= Modifiers::META;
@@ -49,11 +48,30 @@ fn accelerator(s: KeyboardShortcut) -> Option<Accelerator> {
     if s.modifiers.alt {
         m |= Modifiers::ALT;
     }
-    Some(Accelerator::new(m, code))
+    Some(KeyAccelerator::new(m, Logical::Character(key.to_lowercase())))
+}
+
+fn plain(c: Command) -> MenuItem {
+    let item = MenuItem::with_id(format!("{c:?}"), c.label(), true, None);
+    let _ = item.set_key_accelerator(c.shortcut().and_then(accelerator));
+    item
+}
+
+fn item(c: Command) -> Item {
+    if !c.is_toggle() {
+        return Item::Plain(plain(c));
+    }
+    let item = CheckMenuItem::with_id(format!("{c:?}"), c.label(), true, false, None);
+    let _ = item.set_key_accelerator(c.shortcut().and_then(accelerator));
+    Item::Toggle(item)
 }
 
 impl NativeMenu {
     pub fn install(ctx: &Context) -> Self {
+        // One window, so leave out 'Show Tab Bar' and 'Show All Tabs' in View menu
+        if let Some(mtm) = objc2::MainThreadMarker::new() {
+            objc2_app_kit::NSWindow::setAllowsAutomaticWindowTabbing(false, mtm);
+        }
         let menu = Menu::new();
         let app = Submenu::new("stackrr", true);
         // The standard About panel: a real window with the app icon as the system draws it.
@@ -65,9 +83,11 @@ impl NativeMenu {
             ..Default::default()
         };
         // Not the predefined Quit, which ends the app without asking while files are saved.
-        let quit = MenuItem::with_id(format!("{:?}", Command::Quit), Command::Quit.label(), true, Command::Quit.shortcut().and_then(accelerator));
-        let app_items: [&dyn IsMenuItem; 9] = [
+        let (quit, settings) = (plain(Command::Quit), plain(Command::Settings));
+        let app_items: [&dyn IsMenuItem; 11] = [
             &PredefinedMenuItem::about(Some(Command::About.label()), Some(about)),
+            &PredefinedMenuItem::separator(),
+            &settings,
             &PredefinedMenuItem::separator(),
             &PredefinedMenuItem::services(None),
             &PredefinedMenuItem::separator(),
@@ -80,11 +100,15 @@ impl NativeMenu {
         let _ = app.append_items(&app_items);
         let _ = menu.append(&app);
 
-        let mut items = vec![Bound { command: Command::Quit, item: Item::Plain(quit), applied: None }];
+        let mut items = vec![
+            Bound { command: Command::Quit, item: Item::Plain(quit), applied: None },
+            Bound { command: Command::Settings, item: Item::Plain(settings), applied: None },
+        ];
         for (title, entries) in MENUS {
             let sub = Submenu::new(*title, true);
-            // About lives in the app menu here, so drop it and the separator before it.
-            let mut entries: Vec<&Entry> = entries.iter().filter(|e| !matches!(e, Entry::Item(Command::About))).collect();
+            // About, Settings and Quit live in the app menu here, so drop them and the separator before them.
+            let mut entries: Vec<&Entry> =
+                entries.iter().filter(|e| !matches!(e, Entry::Item(Command::About | Command::Settings | Command::Quit))).collect();
             if matches!(entries.last(), Some(Entry::Separator)) {
                 entries.pop();
             }
@@ -94,13 +118,7 @@ impl NativeMenu {
                         let _ = sub.append(&PredefinedMenuItem::separator());
                     }
                     Entry::Item(c) => {
-                        let id = format!("{c:?}");
-                        let accel = c.shortcut().and_then(accelerator);
-                        let item = if c.is_toggle() {
-                            Item::Toggle(CheckMenuItem::with_id(id, c.label(), true, false, accel))
-                        } else {
-                            Item::Plain(MenuItem::with_id(id, c.label(), true, accel))
-                        };
+                        let item = item(*c);
                         let _ = match &item {
                             Item::Plain(i) => sub.append(i),
                             Item::Toggle(i) => sub.append(i),

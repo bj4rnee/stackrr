@@ -59,6 +59,8 @@ pub struct Session {
     pub icc: Option<Vec<u8>>,
     pub display: DisplayTransform,
     pub cancel: Cancel,
+    /// Counts loads of sources' previews, see [`Session::reload`].
+    pub load: u64,
     /// Position of the selected source in `sources`.
     pub selected: usize,
     /// Selection the sources list last scrolled to.
@@ -114,11 +116,22 @@ impl Session {
             icc: None,
             display: DisplayTransform::default(),
             cancel: Cancel::default(),
+            load: 0,
             selected: 0,
             scrolled_to: None,
             order,
             reversed: false,
             look: stackrr_raw::Look::default(),
+        }
+    }
+
+    /// Start loading previews again, at a new size. Checked sources, order and selection stay.
+    pub fn reload(&mut self) {
+        self.cancel.cancel();
+        self.cancel = Cancel::default();
+        self.load += 1;
+        for s in &mut self.sources {
+            s.state = SourceState::Loading;
         }
     }
 

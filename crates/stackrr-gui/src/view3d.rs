@@ -32,6 +32,8 @@ pub struct Key {
     session: u64,
     keys: Vec<usize>,
     align: Option<Limits>,
+    /// Width of the preview frames, which change with preview size.
+    width: usize,
 }
 
 /// The relief as a grid mesh: per vertex the grid position in `0..=1`, the depth in `0..=1`
@@ -195,25 +197,26 @@ fn wanted(app: &App) -> Result<(Key, Vec<Arc<stackrr_core::Frame>>), &'static st
     let keys = match app.shown {
         Shown::Live => s.enabled_keys(),
         Shown::Output(id) => {
-            let o = app.outputs.iter().find(|o| o.id == id).ok_or("Select a result.")?;
+            let o = app.outputs.iter().find(|o| o.id == id).ok_or("Select an output below.")?;
             if o.session != s.id {
-                return Err("The sources of this result are closed. Open them again to see it in 3D.");
+                return Err("This output belongs to a stack that is no longer open.");
             }
             o.frames.clone()
         }
     };
     if s.is_loading() {
-        return Err("Waiting for the sources");
+        return Err("Loading the sources");
     }
     let frames: Vec<_> = keys.iter().filter_map(|&k| s.position(k)).filter_map(|i| s.sources[i].ready().map(|r| r.preview.clone())).collect();
     if frames.len() != keys.len() || frames.len() < 2 {
-        return Err("Select at least two sources.");
+        return Err("Select at least two input frames.");
     }
     let st = match app.shown_output() {
         Some(o) => &o.settings,
         None => &app.prefs.stack,
     };
-    Ok((Key { session: s.id, keys, align: st.align.then_some(st.limits) }, frames))
+    let width = frames[0].image.w;
+    Ok((Key { session: s.id, keys, align: st.align.then_some(st.limits), width }, frames))
 }
 
 /// Start measuring the relief of what is shown unless it is measured already. Returns whether
@@ -380,14 +383,15 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect) {
     let mesh = app.view3d.mesh.clone().filter(|_| ready);
     let Some(mesh) = mesh else {
         let (text, spin) = match (wanted(app), &app.view3d.error) {
-            (Err(why), _) => (why.to_string(), why.starts_with("Waiting")),
+            (Err(why), _) => (why.to_string(), why.starts_with("Loading")),
             (Ok(_), Some(e)) => (format!("Measuring the depth failed: {e}"), false),
-            (Ok(_), None) => ("Measuring depth".to_string(), true),
+            (Ok(_), None) => ("Measuring depth…".to_string(), true),
         };
         return crate::canvas::centered_note(ui, rect, &text, spin);
     };
     let Some(texture) = ensure_texture(app) else {
-        return crate::canvas::centered_note(ui, rect, "Waiting for the result", true);
+        let what = if app.shown == Shown::Live { "Waiting for the preview…" } else { "Waiting for the output…" };
+        return crate::canvas::centered_note(ui, rect, what, true);
     };
     let full_w = app.session.as_ref().and_then(|s| s.full_size()).map_or(mesh.preview_w, |s| s.0);
     let Some(uv) = shown_layer(app).map(|(l, _)| uv_transform(&mesh, l, full_w)) else { return };
@@ -470,23 +474,22 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
     };
     ui.label(RichText::new(status).size(12.0).color(theme::TEXT_DIM));
     ui.add_space(8.0);
-    crate::panels::slider_row(ui, "Depth", &mut v.depth, 0.0..=100.0, 1.0, "Depth range of the relief, % of the image width");
-    crate::panels::slider_row(ui, "Shading", &mut v.shading, 0.0..=100.0, 1.0, "Light from the upper left that shows the shape");
+    crate::panels::slider_row(ui, "Depth", &mut v.depth, 0.0..=100.0, 1.0, "Height of the relief in % of the image width");
+    crate::panels::slider_row(ui, "Shading", &mut v.shading, 0.0..=100.0, 1.0, "Light strength from the upper left");
     ui.add_space(4.0);
     crate::panels::check_row(ui, &mut v.swap, "Swap near and far")
-        .on_hover_text("The first frame counts as nearest when the image shrinks along the stack, as with most lenses focused from near to far.");
-    crate::panels::check_row(ui, &mut v.anaglyph, "Anaglyph").on_hover_text("Red-cyan image for 3D glasses. Red goes on the left eye.");
-    crate::panels::check_row(ui, &mut v.rock, "Rock the view").on_hover_text("Turns the view slowly back and forth.");
+        .on_hover_text("For a relief that looks inside out. stackrr guesses the near end from the magnification change along the stack.");
+    crate::panels::check_row(ui, &mut v.anaglyph, "Anaglyph").on_hover_text("Red-cyan 3D for glasses with the red filter on the left eye");
+    crate::panels::check_row(ui, &mut v.rock, "Rock the view").on_hover_text("Turns the view slowly back and forth");
     ui.add_space(8.0);
-    if ui.button("Reset view").clicked() {
+    let reset = crate::menu::Command::Fit.shortcut_text(ui.ctx()).map(|k| format!("Reset view ({k})")).unwrap_or_default();
+    if ui.button("Reset view").on_hover_text(reset).clicked() {
         v.reset_view();
     }
     ui.add_space(10.0);
-    let tip = "Drag or scroll to turn. Pinch or use the mouse wheel to zoom. Right-drag to move. Double-click resets the view.";
-    ui.label(RichText::new(tip).size(12.0).color(theme::TEXT_DIM));
+    crate::panels::notes(ui, &["Drag or scroll to turn", "Pinch or wheel to zoom", "Right-drag to move", "Double-click to reset"]);
     ui.add_space(6.0);
-    let note = "The relief is measured from the preview frames. Areas that are never sharp get the depth their faint detail points to, or that of their surroundings.";
-    ui.label(RichText::new(note).size(12.0).color(theme::TEXT_DIM));
+    // crate::panels::notes(ui, &["Depth comes from the preview frames", "Areas that are never in focus get a guessed depth"]);
 }
 
 /// One frame of the 3D view, drawn offscreen with multisampling and copied into egui's pass.

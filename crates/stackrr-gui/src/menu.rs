@@ -1,6 +1,6 @@
 //! Commands of the menu bar: the native menu bar on macOS, a menu row in the top bar elsewhere.
 
-use eframe::egui::{Key, KeyboardShortcut, Modifiers};
+use eframe::egui::{Context, Key, KeyboardShortcut, ModifierNames, Modifiers};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Command {
@@ -9,11 +9,13 @@ pub enum Command {
     OpenProject,
     SaveProject,
     Render,
+    CancelRender,
     Save,
     SaveDepth,
     SaveTransforms,
     Undo,
     Redo,
+    Settings,
     CheckAll,
     CheckEverySecond,
     CheckEveryThird,
@@ -60,15 +62,18 @@ pub const MENUS: &[(&str, &[Entry])] = &[
             Item(OpenProject),
             Separator,
             Item(Render),
+            Item(CancelRender),
             Separator,
             Item(Save),
             Item(SaveDepth),
             Item(SaveTransforms),
             Separator,
             Item(SaveProject),
+            Separator,
+            Item(Quit),
         ],
     ),
-    ("Edit", &[Item(Undo), Item(Redo)]),
+    ("Edit", &[Item(Undo), Item(Redo), Separator, Item(Settings)]),
     (
         "Selection",
         &[
@@ -118,11 +123,13 @@ impl Command {
             OpenProject => "Open Project…",
             SaveProject => "Save Project…",
             Render => "Render",
+            CancelRender => "Cancel Render",
             Save => "Save Output…",
             SaveDepth => "Save Depth Map…",
             SaveTransforms => "Save Transforms…",
             Undo => "Undo Stroke",
             Redo => "Redo Stroke",
+            Settings => "Settings…",
             CheckAll => "Check All",
             CheckEverySecond => "Check Every Second",
             CheckEveryThird => "Check Every Third",
@@ -179,20 +186,44 @@ impl Command {
             OpenFolder => cmd(Key::O),
             OpenImages => shift_cmd(Key::O),
             OpenProject => Some(KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::ALT, Key::O)),
-            SaveProject => shift_cmd(Key::S),
+            SaveProject => Some(KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::ALT, Key::S)),
             Render => cmd(Key::R),
+            CancelRender => cmd(Key::Period),
             Save => cmd(Key::S),
             Undo => cmd(Key::Z),
             Redo => shift_cmd(Key::Z),
+            Settings => cmd(Key::Comma),
+            CheckAll => cmd(Key::A),
+            UncheckAll => shift_cmd(Key::A),
             Stack => cmd(Key::Num1),
             Retouch => cmd(Key::Num2),
             Export => cmd(Key::Num3),
             View3d => cmd(Key::Num4),
-            ZoomIn => cmd(Key::Equals),
+            ZoomIn => cmd(Key::Plus),
             ZoomOut => cmd(Key::Minus),
             Fit => cmd(Key::Num0),
             ActualPixels => Some(KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::ALT, Key::Num0)),
+            Shortcuts => cmd(Key::Slash),
             Quit => cmd(Key::Q),
+            _ => None,
+        }
+    }
+
+    /// The shortcut as menus and tooltips show it: ⇧⌘O on macOS, Ctrl+Shift+O elsewhere, with
+    /// symbols for keys such as + and / everywhere.
+    pub fn shortcut_text(self, ctx: &Context) -> Option<String> {
+        let mac = ctx.os().is_mac();
+        let names = if mac { ModifierNames::SYMBOLS } else { ModifierNames { is_short: true, ..ModifierNames::NAMES } };
+        self.shortcut().map(|sc| sc.format(&names, mac))
+    }
+
+    /// A second shortcut handled by the app only: ⌘= zooms in like ⌘+ without Shift on US
+    /// keyboards, where + is Shift and =. Ctrl+Y redoes on Windows and Linux.
+    pub fn alternate_shortcut(self) -> Option<KeyboardShortcut> {
+        match self {
+            ZoomIn => Some(KeyboardShortcut::new(Modifiers::COMMAND, Key::Equals)),
+            #[cfg(not(target_os = "macos"))]
+            Redo => Some(KeyboardShortcut::new(Modifiers::COMMAND, Key::Y)),
             _ => None,
         }
     }

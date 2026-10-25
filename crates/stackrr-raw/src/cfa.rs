@@ -46,11 +46,16 @@ pub struct CfaCodec {
 
 impl CfaCodec {
     pub fn from_raw(raw: &RawImage) -> Result<Self> {
+        const INSTEAD: &str = "Stack TIFFs from your raw editor instead";
         let RawPhotometricInterpretation::Cfa(cfg) = &raw.photometric else {
-            bail!("not a CFA raw");
+            bail!("This raw has no color mosaic (monochrome or linear DNG). {INSTEAD}");
         };
         if cfg.cfa.width != 2 || cfg.cfa.height != 2 {
-            bail!("only 2×2 Bayer patterns are supported ({} is {}×{})", cfg.cfa.name, cfg.cfa.width, cfg.cfa.height);
+            let sensor = match (cfg.cfa.width, cfg.cfa.height) {
+                (6, 6) => "X-Trans".to_string(),
+                (w, h) => format!("{w}×{h} color filter"),
+            };
+            bail!("{sensor} raws are not supported yet. {INSTEAD}");
         }
         let mut color = [0usize; 4];
         for py in 0..2 {
@@ -59,7 +64,7 @@ impl CfaCodec {
             }
         }
         if color.iter().any(|&c| c > 2) {
-            bail!("unsupported CFA colors in pattern {}", cfg.cfa.name);
+            bail!("Raws with a {} color filter are not supported yet. {INSTEAD}", cfg.cfa.name);
         }
         let bl = raw.blacklevel.as_bayer_array();
         let wl = raw.whitelevel.as_bayer_array();

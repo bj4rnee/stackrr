@@ -82,6 +82,8 @@ pub struct AlignedSource {
 pub enum Msg {
     Loaded {
         session: u64,
+        /// The session's load the source belongs to: previews are loaded again when their size changes.
+        load: u64,
         key: usize,
         result: Result<Box<Loaded>, String>,
     },
@@ -250,7 +252,7 @@ impl Jobs {
     }
 
     /// Load sources in the background; `files` is indexed by source key.
-    pub fn load(&self, session: u64, files: Vec<PathBuf>, preview_side: usize, cancel: Cancel) {
+    pub fn load(&self, session: u64, load: u64, files: Vec<PathBuf>, preview_side: usize, cancel: Cancel) {
         let ctx = self.ctx.clone();
         self.spawn("load", move |tx| {
             use rayon::prelude::*;
@@ -267,7 +269,7 @@ impl Jobs {
                     return;
                 }
                 let result = load_source(path, preview_side, &look).map(Box::new).map_err(|e| format!("{e:#}"));
-                let _ = tx.send(Msg::Loaded { session, key, result });
+                let _ = tx.send(Msg::Loaded { session, load, key, result });
                 ctx.request_repaint();
             });
         });

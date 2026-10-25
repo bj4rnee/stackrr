@@ -107,13 +107,16 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     }
     let mut hover = None;
     let mut painting = None;
+    // Space-drag pans while retouching, like the hand tool in Photoshop. Not in the middle of a stroke.
+    let stroke = retouchable && shown_done(app).is_some_and(|d| d.edits.painting());
+    let space = !stroke && ui.memory(|m| m.focused().is_none()) && ui.input(|i| i.key_down(Key::Space));
     for (pane, id) in [(src_pane, "pane-src"), (Some(out_pane), "pane-out")] {
         let Some(pane) = pane else { continue };
-        let input = viewer::interact(ui, pane, Id::unique(id), &mut app.view, content, !retouchable);
+        let input = viewer::interact(ui, pane, Id::unique(id), &mut app.view, content, !retouchable || space);
         if input.hover.is_some() {
             hover = input.hover;
         }
-        if retouchable {
+        if retouchable && !space {
             let r = &input.response;
             let alt = ui.input(|i| i.modifiers.alt);
             if app.brush.tool == Tool::Clone && alt {
@@ -164,7 +167,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     p.line_segment([s - vec2(0.0, 6.0), s + vec2(0.0, 6.0)], Stroke::new(1.5, theme::accent()));
                 }
             }
-            ui.set_cursor_icon(egui::CursorIcon::Crosshair);
+            if !space {
+                ui.set_cursor_icon(egui::CursorIcon::Crosshair);
+            }
         }
     }
 }
@@ -270,7 +275,7 @@ fn paint_output(app: &mut App, ui: &mut Ui, pane: Rect) {
                 }
                 None if !app.prefs.live => centered_note(ui, pane, "Live preview is off", false),
                 None if app.session.as_ref().is_some_and(|s| !s.is_loading() && s.enabled().len() < 2) => {
-                    centered_note(ui, pane, "Select at least two sources", false)
+                    centered_note(ui, pane, "Select at least two input frames", false)
                 }
                 None => centered_note(ui, pane, "Preparing preview…", true),
             }

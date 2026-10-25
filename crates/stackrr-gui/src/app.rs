@@ -12,7 +12,7 @@ use crate::settings::{Layout, Prefs, SortOrder, StackSettings};
 use crate::theme;
 use crate::view3d::View3d;
 use crate::viewer::{Layer, View};
-use eframe::egui::{self, Align, Frame, Key, Margin, RichText, TextureHandle, TextureOptions, Ui, vec2};
+use eframe::egui::{self, Align, Frame, Key, KeyboardShortcut, Margin, RichText, TextureHandle, TextureOptions, Ui, vec2};
 use stackrr_core::Transform;
 use stackrr_core::depth::frame_code;
 use std::collections::{BTreeSet, HashMap};
@@ -84,6 +84,8 @@ pub struct App {
     pub show_depth: bool,
     pub show_source_map: bool,
     pub show_shortcuts: bool,
+    /// A text field has the keyboard: shortcuts it also uses (like modifier + Z or A) go to the field.
+    text_editing: bool,
     pub view3d: View3d,
     #[cfg(not(target_os = "macos"))]
     about: crate::about::About,
@@ -108,6 +110,8 @@ fn window_title(s: &Session) -> Option<String> {
 impl App {
     pub fn new(cc: &eframe::CreationContext, open: Vec<PathBuf>) -> Self {
         theme::install(&cc.egui_ctx);
+        // ⌘+, ⌘- and ⌘0 zoom the image. egui would also scale the whole interface with them.
+        cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let mut prefs: Prefs = cc.storage.and_then(|s| eframe::get_value(s, eframe::APP_KEY)).unwrap_or_default();
         prefs.migrate();
         let mut app = Self {
@@ -126,6 +130,7 @@ impl App {
             show_depth: false,
             show_source_map: false,
             show_shortcuts: false,
+            text_editing: false,
             view3d: View3d::new(cc.wgpu_render_state.as_ref().map(|r| r.target_format)),
             #[cfg(not(target_os = "macos"))]
             about: Default::default(),
@@ -176,7 +181,7 @@ impl App {
         };
         let raw = files.iter().filter(|f| stackrr_io::is_raw_path(f)).count();
         if raw > 0 && raw != files.len() {
-            return self.notify("Mixed raw and non-raw files cannot be stacked together", true);
+            return self.notify("Raws and other images can't be mixed in one stack", true);
         }
         if let Some(old) = &self.session {
             old.cancel.cancel();
@@ -186,7 +191,7 @@ impl App {
         }
         self.sessions += 1;
         let session = Session::new(self.sessions, files, self.prefs.sort);
-        self.jobs.load(session.id, session.files_by_key(), self.prefs.preview_side, session.cancel.clone());
+        self.jobs.load(session.id, session.load, session.files_by_key(), self.prefs.preview_side, session.cancel.clone());
         self.title = window_title(&session);
         self.session = Some(session);
         self.live.result = None;
@@ -194,6 +199,13 @@ impl App {
         self.shown = Shown::Live;
         self.view.fit = true;
         self.mode = Mode::Stack;
+    }
+
+    /// Load the previews again after the preview size changed. Outputs keep their sources.
+    pub fn reload_previews(&mut self) {
+        let Some(s) = &mut self.session else { return };
+        s.reload();
+        self.jobs.load(s.id, s.load, s.files_by_key(), self.prefs.preview_side, s.cancel.clone());
     }
 
     pub fn open_dialog(&mut self, folder: bool) {
@@ -216,7 +228,7 @@ impl App {
     pub fn render(&mut self) {
         let Some(s) = &self.session else { return };
         if s.enabled().len() < 2 {
-            return self.notify("Select at least two sources", true);
+            return self.notify("Select at least two input frames", true);
         }
         let keys = s.enabled_keys();
         self.render_frames(self.prefs.stack.clone(), keys, None);
@@ -365,8 +377,8 @@ impl App {
 
     fn handle(&mut self, ctx: &egui::Context, msg: Msg) {
         match msg {
-            Msg::Loaded { session, key, result } => {
-                if let Some(s) = self.session.as_mut().filter(|s| s.id == session) {
+            Msg::Loaded { session, load, key, result } => {
+                if let Some(s) = self.session.as_mut().filter(|s| s.id == session && s.load == load) {
                     if let (Err(e), Some(i)) = (&result, s.position(key)) {
                         self.status = Some(Status { text: format!("{}: {e}", s.sources[i].name), error: true, at: Instant::now() });
                     }
@@ -411,7 +423,12 @@ impl App {
                 o.state = match result {
                     Ok(r) => {
                         let r = *r;
-                        let offset = output_offset(&r);
+                        let edit = r.raw.as_ref().map(|raw| {
+                            let source = stackrr_raw::crop_rect(&raw.first.image);
+                            Arc::new(RawEdit::new(&raw.stacked, raw.codec.clone(), raw.look, raw.first.orientation(), source))
+                        });
+                        // Raw outputs are developed from their own crop, which lies `origin` into the sources.
+                        let offset = edit.as_ref().map_or_else(|| output_offset(&r), |e| e.origin);
                         if let Some(a) = &mut o.assembly {
                             a.finish(&r.levels, r.image.w, offset);
                         }
@@ -421,14 +438,11 @@ impl App {
                             Layer::new(format!("depth:{id}"), l, scale, offset)
                         });
                         let thumb = ctx.load_texture(format!("othumb:{id}"), r.thumb.clone(), TextureOptions::LINEAR);
-                        let (edits, raw) = match &r.raw {
-                            Some(raw) => {
-                                let edit = RawEdit::new(&raw.stacked, raw.codec.clone(), raw.look, raw.first.orientation());
-                                (Edits::new(raw.planes.clone(), raw.plane_depth.clone()), Some(Arc::new(edit)))
-                            }
-                            None => (Edits::new(r.image.clone(), r.depth.clone().filter(|d| (d.w, d.h) == (r.image.w, r.image.h))), None),
+                        let edits = match &r.raw {
+                            Some(raw) => Edits::new(raw.planes.clone(), raw.plane_depth.clone()),
+                            None => Edits::new(r.image.clone(), r.depth.clone().filter(|d| (d.w, d.h) == (r.image.w, r.image.h))),
                         };
-                        OutputState::Done(Box::new(Done { result: r, layer, depth_layer, thumb, elapsed, edits, raw, stroke_last: None }))
+                        OutputState::Done(Box::new(Done { result: r, layer, depth_layer, thumb, elapsed, edits, raw: edit, stroke_last: None }))
                     }
                     Err(_) if o.cancel.is_cancelled() => OutputState::Cancelled,
                     Err(e) => OutputState::Failed(e),
@@ -568,11 +582,14 @@ impl App {
             Command::OpenFolder | Command::OpenImages | Command::OpenProject => (!self.dialogs.is_open(), false),
             Command::SaveProject => (self.session.is_some() && !self.dialogs.is_open(), false),
             Command::Render => (self.can_render(), false),
+            Command::CancelRender => (self.outputs.iter().any(Output::is_active), false),
             Command::Save | Command::SaveDepth => (done.is_some(), false),
             Command::SaveTransforms => (done.is_some_and(|d| !d.result.transforms.is_empty()), false),
-            Command::Undo => (done.is_some_and(|d| d.edits.can_undo()), false),
-            Command::Redo => (done.is_some_and(|d| d.edits.can_redo()), false),
-            Command::CheckAll | Command::CheckEverySecond | Command::CheckEveryThird | Command::UncheckAll => (sources, false),
+            Command::Undo => (!self.text_editing && done.is_some_and(|d| d.edits.can_undo()), false),
+            Command::Redo => (!self.text_editing && done.is_some_and(|d| d.edits.can_redo()), false),
+            Command::Settings => (true, false),
+            Command::CheckAll => (sources && !self.text_editing, false),
+            Command::CheckEverySecond | Command::CheckEveryThird | Command::UncheckAll => (sources, false),
             Command::PreviousSource | Command::NextSource => (sources, false),
             Command::SortByName => (true, order == SortOrder::Name),
             Command::SortByCaptureTime => (true, order == SortOrder::CaptureTime),
@@ -587,7 +604,9 @@ impl App {
             Command::DepthMap => (true, self.show_depth),
             Command::SourceMap => (true, self.show_source_map),
             Command::LivePreview => (true, self.prefs.live),
-            Command::ZoomIn | Command::ZoomOut | Command::Fit | Command::ActualPixels => (shown, false),
+            Command::ZoomIn | Command::ZoomOut | Command::Fit => (shown, false),
+            // The 3D view has no pixels to show 1:1.
+            Command::ActualPixels => (shown && self.mode != Mode::View3d, false),
             Command::Shortcuts => (true, self.show_shortcuts),
             Command::About | Command::Quit => (true, false),
         }
@@ -609,6 +628,11 @@ impl App {
                 self.dialogs.request(Request::save(Purpose::SaveProject, file, ("stackrr project", &[crate::project::EXTENSION])));
             }
             Command::Render => self.render(),
+            Command::CancelRender => {
+                for o in self.outputs.iter().filter(|o| o.is_active()) {
+                    o.cancel.cancel();
+                }
+            }
             Command::Save | Command::SaveDepth | Command::SaveTransforms => {
                 let Shown::Output(id) = shown else { return };
                 match c {
@@ -618,6 +642,7 @@ impl App {
                 }
             }
             Command::Undo | Command::Redo => self.undo(c == Command::Redo),
+            Command::Settings => egui::Popup::open_id(ctx, settings_popup()),
             Command::CheckAll | Command::CheckEverySecond | Command::CheckEveryThird | Command::UncheckAll => {
                 if let Some(s) = &mut self.session {
                     match c {
@@ -667,7 +692,6 @@ impl App {
                 Command::ZoomOut => self.view3d.zoom_by(0.8),
                 _ => self.view3d.reset_view(),
             },
-            Command::ActualPixels if self.mode == Mode::View3d => {}
             Command::ZoomIn => {
                 self.view.zoom = (self.view.zoom * 1.25).min(32.0);
                 self.view.fit = false;
@@ -702,25 +726,32 @@ impl App {
 
     fn shortcuts(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
-        for (_, entries) in MENUS {
-            for e in entries.iter() {
-                if let Entry::Item(c) = e
-                    && let Some(sc) = c.shortcut()
-                    && ui.input_mut(|i| i.consume_shortcut(&sc))
-                {
-                    self.run(&ctx, *c);
-                }
+        // The native menu on macOS takes its shortcuts before they get here. egui ignores extra
+        // Shift and Alt when matching, so the shortcuts with the most modifiers go first: ⌘O
+        // would also take ⇧⌘O.
+        let mut bound: Vec<(KeyboardShortcut, Command)> = MENUS
+            .iter()
+            .flat_map(|(_, entries)| entries.iter())
+            .filter_map(|e| if let Entry::Item(c) = e { Some(*c) } else { None })
+            .flat_map(|c| [c.shortcut(), c.alternate_shortcut()].into_iter().flatten().map(move |sc| (sc, c)))
+            .collect();
+        bound.sort_by_key(|(sc, _)| std::cmp::Reverse(sc.modifiers.shift as u8 + sc.modifiers.alt as u8));
+        for (sc, c) in bound {
+            // Keys of disabled commands stay with the focused widget, ⌘Z and ⌘A with a text field.
+            if self.command_state(c).0 && ui.input_mut(|i| i.consume_shortcut(&sc)) {
+                self.run(&ctx, c);
             }
+        }
+        if self.show_shortcuts && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+            self.show_shortcuts = false;
         }
         if ui.memory(|m| m.focused().is_some()) {
             return;
         }
-        let (prev, next, depth) = ui.input(|i| {
-            (
-                i.key_pressed(Key::PageUp) || i.key_pressed(Key::ArrowUp),
-                i.key_pressed(Key::PageDown) || i.key_pressed(Key::ArrowDown),
-                i.key_pressed(Key::D),
-            )
+        let (prev, next, depth) = ui.input_mut(|i| {
+            // Without ⌘ or Ctrl: ⌘D is not D.
+            let mut plain = |k| i.consume_key(egui::Modifiers::NONE, k);
+            (plain(Key::PageUp) | plain(Key::ArrowUp), plain(Key::PageDown) | plain(Key::ArrowDown), plain(Key::D))
         });
         for (pressed, c) in [(prev, Command::PreviousSource), (next, Command::NextSource), (depth, Command::DepthMap)] {
             if pressed {
@@ -748,7 +779,7 @@ impl App {
                     let mark = if checked { theme::TEXT } else { egui::Color32::TRANSPARENT };
                     label.append(&icons::glyph(Icon::Check), 0.0, egui::TextFormat::simple(font.clone(), mark));
                     label.append(c.label(), 8.0, egui::TextFormat::simple(font, theme::TEXT));
-                    let shortcut = c.shortcut().map(|sc| ctx.format_shortcut(&sc)).or(c.hint().map(String::from)).unwrap_or_default();
+                    let shortcut = c.shortcut_text(&ctx).or(c.hint().map(String::from)).unwrap_or_default();
                     if ui.add_enabled(enabled, egui::Button::new(label).shortcut_text(shortcut)).clicked() {
                         chosen = Some(*c);
                     }
@@ -761,9 +792,9 @@ impl App {
     }
 
     /// Tooltip text with the shortcut of `c`.
-    fn tip(ctx: &egui::Context, text: &str, c: Command) -> String {
-        match c.shortcut() {
-            Some(sc) => format!("{text} ({})", ctx.format_shortcut(&sc)),
+    pub fn tip(ctx: &egui::Context, text: &str, c: Command) -> String {
+        match c.shortcut_text(ctx) {
+            Some(k) => format!("{text} ({k})"),
             None => text.to_string(),
         }
     }
@@ -776,7 +807,7 @@ impl App {
                 ui.scope(|ui| self.menu_row(ui));
                 ui.add_space(10.0);
             }
-            if icons::button(ui, Icon::FolderOpen, &Self::tip(&ctx, "Open a folder", Command::OpenFolder)).clicked() {
+            if icons::button(ui, Icon::FolderOpen, &Self::tip(&ctx, "Open folder", Command::OpenFolder)).clicked() {
                 self.run(&ctx, Command::OpenFolder);
             }
             if icons::button(ui, Icon::ImagePlus, &Self::tip(&ctx, "Open images", Command::OpenImages)).clicked() {
@@ -814,11 +845,11 @@ impl App {
 
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(4.0);
-                if icons::toggle(ui, self.show_shortcuts, Icon::Keyboard, "Keyboard shortcuts").clicked() {
+                if icons::toggle(ui, self.show_shortcuts, Icon::Keyboard, &Self::tip(&ctx, "Keyboard shortcuts", Command::Shortcuts)).clicked() {
                     self.run(&ctx, Command::Shortcuts);
                 }
-                let prefs = icons::button(ui, Icon::Settings, "Preferences");
-                egui::Popup::menu(&prefs).show(|ui| {
+                let settings = icons::button(ui, Icon::Settings, &Self::tip(&ctx, "Settings", Command::Settings));
+                egui::Popup::menu(&settings).id(settings_popup()).show(|ui| {
                     ui.set_min_width(220.0);
                     crate::panels::check_row(ui, &mut self.prefs.live, "Live preview");
                     crate::panels::check_row(ui, &mut self.prefs.show_legacy, "Show Method B legacy");
@@ -836,7 +867,7 @@ impl App {
                     }
                 }
                 ui.add_space(6.0);
-                if icons::toggle(ui, self.show_depth, Icon::Mountain, "Show the depth map (D)").clicked() {
+                if icons::toggle(ui, self.show_depth, Icon::Mountain, "Depth map (D)").clicked() {
                     self.run(&ctx, Command::DepthMap);
                 }
             });
@@ -873,7 +904,7 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(4.0);
                 let one = egui::Button::new(RichText::new("1:1").size(12.0)).frame_when_inactive(false).min_size(vec2(28.0, 22.0));
-                if ui.add(one).on_hover_text(Self::tip(&ctx, "Actual pixels, or double-click", Command::ActualPixels)).clicked() {
+                if ui.add(one).on_hover_text(Self::tip(&ctx, "Actual pixels", Command::ActualPixels)).clicked() {
                     self.run(&ctx, Command::ActualPixels);
                 }
                 if icons::small_button(ui, Icon::Maximize, &Self::tip(&ctx, "Fit to window", Command::Fit)).clicked() {
@@ -901,18 +932,18 @@ impl App {
     }
 
     fn status_text(&self) -> String {
-        let Some(s) = &self.session else { return "Open a folder of focus-bracketed images or raws to begin".into() };
+        let Some(s) = &self.session else { return "Open a folder or drop a focus bracket on the window".into() };
         let mut parts = Vec::new();
         if s.is_loading() {
             parts.push(format!("Loading {} of {}", s.loaded(), s.sources.len()));
         } else {
-            parts.push(format!("{} sources, {} enabled", s.sources.len(), s.enabled().len()));
+            parts.push(format!("{} sources, {} checked", s.sources.len(), s.enabled().len()));
         }
         if let Some((w, h)) = s.full_size() {
             parts.push(format!("{w} × {h}"));
         }
         if s.raw {
-            parts.push("raw (CFA)".into());
+            parts.push("raw".into());
         }
         match self.shown {
             Shown::Live => {
@@ -987,16 +1018,20 @@ impl App {
             self.quit = None;
             return;
         }
-        let names: Vec<&str> = self.saving.iter().map(|s| s.name.as_str()).collect();
+        let text = match self.saving.as_slice() {
+            [one] => format!("{} is not written yet. Quitting now leaves it incomplete.", one.name),
+            many => format!("{} files are not written yet. Quitting now leaves them incomplete.", many.len()),
+        };
         let modal = egui::Modal::new(egui::Id::unique("quit")).show(ctx, |ui| {
             ui.set_width(340.0);
             ui.label(RichText::new("Still saving").size(15.0).strong().color(theme::TEXT));
             ui.add_space(6.0);
-            ui.label(RichText::new(format!("{} is not written yet. Quitting now leaves it incomplete.", names.join(", "))).color(theme::TEXT_DIM));
+            ui.label(RichText::new(text).color(theme::TEXT_DIM));
             ui.add_space(12.0);
+            // The safe choice on the right, where macOS puts the default button.
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                let quit = ui.button("Quit Anyway").clicked();
                 let keep = ui.add(egui::Button::new(RichText::new("Keep Saving").strong())).clicked();
+                let quit = ui.button("Quit Anyway").clicked();
                 (quit, keep)
             })
             .inner
@@ -1018,34 +1053,88 @@ impl App {
     }
 }
 
+/// Id of the settings popover, opened by its button and by ⌘,.
+fn settings_popup() -> egui::Id {
+    egui::Id::unique("settings")
+}
+
 fn shortcut_help(ui: &mut Ui) {
-    ui.set_min_width(300.0);
     let ctx = ui.ctx().clone();
-    let key = |c: Command| c.shortcut().map(|sc| ctx.format_shortcut(&sc)).unwrap_or_default();
-    let clone_click = if ctx.os().is_mac() { "⌥-click" } else { "Alt-click" };
-    let rows = [
-        (key(Command::OpenFolder), "Open a folder"),
-        (key(Command::OpenImages), "Open images"),
-        (key(Command::Render), "Render"),
-        (key(Command::Save), "Save the selected output"),
-        (format!("{}  |  {}", key(Command::Stack), key(Command::View3d)), "Stack, retouch, export or 3D"),
-        ("↑ ↓ | Page Up/Down".into(), "Previous or next source"),
-        ("D".into(), "Depth map"),
-        ("Double-click".into(), "Fit or actual pixels"),
-        (format!("{}  |  {}", key(Command::ZoomIn), key(Command::ZoomOut)), "Zoom in or out"),
-        ("Wheel | pinch".into(), "Zoom"),
-        ("Trackpad | right drag".into(), "Pan"),
-        ("[ ]".into(), "Brush size"),
-        ("F9".into(), "Pick the sharpest frame under the cursor"),
-        (clone_click.into(), "Clone source"),
-        (format!("{}  |  {}", key(Command::Undo), key(Command::Redo)), "Undo or redo a stroke"),
+    let mac = ctx.os().is_mac();
+    let key = |c: Command| c.shortcut_text(&ctx).unwrap_or_default();
+    let pair = |a: Command, b: Command| format!("{}  {}", key(a), key(b));
+    let alt_click = if mac { "⌥-click" } else { "Alt-click" };
+    let left: &[(&str, Vec<(String, &str)>)] = &[
+        (
+            "Files",
+            vec![
+                (key(Command::OpenFolder), "Open folder"),
+                (key(Command::OpenImages), "Open images"),
+                (pair(Command::OpenProject, Command::SaveProject), "Open, save project"),
+                (key(Command::Render), "Render"),
+                (key(Command::CancelRender), "Cancel render"),
+                (key(Command::Save), "Save output"),
+            ],
+        ),
+        ("Sources", vec![(pair(Command::CheckAll, Command::UncheckAll), "Check, uncheck all"), ("↑  ↓".into(), "Previous, next source")]),
+        (
+            "View",
+            vec![
+                (format!("{} to {}", key(Command::Stack), key(Command::View3d)), "Stack, Retouch, Export, 3D"),
+                ("D".into(), "Depth map"),
+                (pair(Command::ZoomIn, Command::ZoomOut), "Zoom in, out"),
+                (key(Command::Fit), "Fit to window"),
+                (key(Command::ActualPixels), "Actual pixels"),
+                ("Double-click".into(), "Fit or actual pixels"),
+                ("Pinch, wheel".into(), "Zoom at the pointer"),
+                ("Scroll, right-drag".into(), "Pan"),
+            ],
+        ),
     ];
-    egui::Grid::new("shortcuts").num_columns(2).spacing(vec2(16.0, 6.0)).show(ui, |ui| {
-        for (keys, what) in rows {
-            ui.label(RichText::new(keys).monospace().color(theme::TEXT));
-            ui.label(RichText::new(what).color(theme::TEXT_DIM));
-            ui.end_row();
-        }
+    let right: &[(&str, Vec<(String, &str)>)] = &[
+        (
+            "Retouch",
+            vec![
+                ("[  ]".into(), "Brush size"),
+                ("Space-drag".into(), "Pan"),
+                (alt_click.into(), "Set the clone source"),
+                ("F9".into(), "Select the sharpest frame here"),
+                (pair(Command::Undo, Command::Redo), "Undo, redo stroke"),
+            ],
+        ),
+        (
+            "3D",
+            vec![
+                ("Drag, scroll".into(), "Turn"),
+                ("Pinch, wheel".into(), "Zoom"),
+                ("Right-drag".into(), "Move"),
+                (format!("Double-click  {}", key(Command::Fit)), "Reset the view"),
+            ],
+        ),
+        ("stackrr", vec![(key(Command::Settings), "Settings"), (key(Command::Shortcuts), "This list")]),
+    ];
+    // One grid per column, so the descriptions line up across its sections.
+    let column = |ui: &mut Ui, id: &str, groups: &[(&str, Vec<(String, &str)>)]| {
+        egui::Grid::new(id).num_columns(2).spacing(vec2(14.0, 5.0)).show(ui, |ui| {
+            for (i, (title, rows)) in groups.iter().enumerate() {
+                let top = if i == 0 { 0.0 } else { 10.0 };
+                ui.vertical(|ui| {
+                    ui.add_space(top);
+                    ui.label(RichText::new(title.to_uppercase()).size(11.0).strong().color(theme::TEXT_DIM));
+                });
+                ui.end_row();
+                for (keys, what) in rows {
+                    ui.label(RichText::new(keys).color(theme::TEXT));
+                    ui.label(RichText::new(*what).color(theme::TEXT_DIM));
+                    ui.end_row();
+                }
+            }
+        });
+    };
+    ui.horizontal_top(|ui| {
+        column(ui, "left", left);
+        ui.add_space(20.0);
+        column(ui, "right", right);
     });
 }
 
@@ -1057,6 +1146,7 @@ fn output_offset(r: &crate::jobs::Rendered) -> egui::Vec2 {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.text_editing = ctx.text_edit_focused();
         for msg in self.jobs.poll() {
             self.handle(&ctx, msg);
         }
@@ -1097,7 +1187,7 @@ impl eframe::App for App {
             .size_range(280.0..=480.0)
             .show(ui, |ui| crate::panels::side(self, ui));
         egui::CentralPanel::no_frame().show(ui, |ui| crate::canvas::show(self, ui));
-        egui::Window::new("Keyboard shortcuts")
+        egui::Window::new("Keyboard Shortcuts")
             .open(&mut self.show_shortcuts)
             .collapsible(false)
             .resizable(false)

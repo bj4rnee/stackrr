@@ -45,7 +45,7 @@ pub fn side(app: &mut App, ui: &mut Ui) {
 
 fn no_sources(app: &mut App, ui: &mut Ui) {
     section(ui, "Sources");
-    ui.label(RichText::new("Open a folder of focus-bracketed frames. JPEG, PNG, TIFF and camera raws are supported.").color(theme::TEXT_DIM));
+    ui.label(RichText::new("Open a folder of focus bracket images. JPEG, PNG, TIFF and raws from 2x2 Bayer sensors supported.").color(theme::TEXT_DIM));
     ui.add_space(8.0);
     let w = vec2(ui.available_width(), 30.0);
     if ui.add(egui::Button::new(icons::with_label(Icon::FolderOpen, "Open folder…")).min_size(w)).clicked() {
@@ -91,6 +91,17 @@ pub fn check_row(ui: &mut Ui, checked: &mut bool, label: &str) -> egui::Response
     .inner
 }
 
+/// Short notes in small text, one bullet each.
+pub fn notes(ui: &mut Ui, lines: &[&str]) {
+    for line in lines {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.label(RichText::new("\u{25B8}").size(12.0).color(theme::TEXT_DIM)); // small triangle bullet
+            ui.add(egui::Label::new(RichText::new(*line).size(12.0).color(theme::TEXT_DIM)).wrap());
+        });
+    }
+}
+
 pub fn section(ui: &mut Ui, title: &str) {
     ui.add_space(4.0);
     ui.label(RichText::new(title.to_uppercase()).size(11.0).strong().color(theme::TEXT_DIM));
@@ -107,7 +118,7 @@ fn sources(app: &mut App, ui: &mut Ui) {
         let (enabled, total) = app.session.as_ref().map(|s| (s.sources.iter().filter(|x| x.enabled).count(), s.sources.len())).unwrap_or_default();
         ui.label(RichText::new(format!("SOURCES  {enabled}/{total}")).size(11.0).strong().color(theme::TEXT_DIM));
         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-            let menu = icons::small_button(ui, Icon::Ellipsis, "Selection");
+            let menu = icons::small_button(ui, Icon::Ellipsis, "Check or uncheck");
             egui::Popup::menu(&menu).show(|ui| {
                 for c in [Command::CheckAll, Command::CheckEverySecond, Command::CheckEveryThird, Command::UncheckAll] {
                     if ui.button(c.label()).clicked() {
@@ -115,7 +126,7 @@ fn sources(app: &mut App, ui: &mut Ui) {
                     }
                 }
             });
-            let sort = icons::small_button(ui, Icon::ArrowDownWideNarrow, "Sort");
+            let sort = icons::small_button(ui, Icon::ArrowDownWideNarrow, "Sort order");
             egui::Popup::menu(&sort).show(|ui| {
                 for c in [Command::SortByName, Command::SortByCaptureTime] {
                     if ui.radio(app.command_state(c).1, c.label()).clicked() {
@@ -261,7 +272,7 @@ fn stack_settings(app: &mut App, ui: &mut Ui) {
             &mut st.radius,
             1.0..=50.0,
             1.0,
-            "Size of the area analyzed around every pixel. Small values keep fine detail, large values reduce halos.",
+            "Area judged for sharpness around each pixel. Lower keeps finer detail. Higher reduces halos.",
         );
     }
     if st.method.uses_smoothing() {
@@ -271,15 +282,24 @@ fn stack_settings(app: &mut App, ui: &mut Ui) {
             &mut st.smoothing,
             1.0..=10.0,
             1.0,
-            if st.method == Method::D {
-                "Blends frames of similar sharpness. 1 picks single frames, higher values give less grain in flat areas and slightly softer detail."
-            } else {
-                "How sharp areas are blended. For depth-map methods, how much the depth map is smoothed."
+            match st.method {
+                Method::D => {
+                    "Blends frames of similar sharpness. 1 picks one frame per pixel. Higher means less grain in flat areas and slightly softer detail."
+                }
+                Method::C => "Smooths the weight of each frame. Higher means less noise and fewer artifacts. Lower keeps the finest detail.",
+                _ => "Smooths the depth map. Higher removes specks taken from the wrong frame. Too high can lose small details.",
             },
         );
     }
     if st.method.has_depth_map() {
-        slider_row(ui, "Feathering", &mut st.feathering, 0.0..=10.0, 1.0, "Depth-map feathering. Low values snap to whole frames.");
+        slider_row(
+            ui,
+            "Feathering",
+            &mut st.feathering,
+            0.0..=10.0,
+            1.0,
+            "Softens the transitions between frames. 0 takes each pixel from one frame.",
+        );
     }
     ui.add_space(6.0);
 
@@ -298,16 +318,18 @@ fn stack_settings(app: &mut App, ui: &mut Ui) {
             slider_row(ui, "Shift Y %", &mut l.vertical, 0.0..=20.0, 0.5, "Largest vertical shift between neighboring frames, % of the long side");
             slider_row(ui, "Scale %", &mut l.scale, 0.0..=20.0, 0.5, "Largest magnification change between neighboring frames");
             slider_row(ui, "Rotation °", &mut l.rotation, 0.0..=5.0, 0.1, "Largest rotation between neighboring frames");
-            check_row(ui, &mut l.brightness, "Equalize brightness");
+            check_row(ui, &mut l.brightness, "Equalize brightness")
+                .on_hover_text("Evens out exposure changes between frames, from flash or flickering light");
         }
         check_row(ui, &mut st.auto_crop, "Crop to the area covered by all frames");
     });
 
     if raw {
         egui::CollapsingHeader::new(RichText::new(icons::with_label(Icon::Aperture, "Raw")).strong()).default_open(true).show(ui, |ui| {
-            check_row(ui, &mut st.hot_pixels, "Fix hot pixels").on_hover_text("Pixels that stand out from their neighbors in every frame, bright or dark");
-            check_row(ui, &mut st.raw_planes, "Merge color planes").on_hover_text("Faster half-resolution merge. Thin detail can break up");
-            ui.label(RichText::new("The result is sampled back into the sensor's color mosaic and saved as DNG, so demosaicing, denoising and lens corrections stay in your raw editor.").size(12.0).color(theme::TEXT_DIM));
+            check_row(ui, &mut st.hot_pixels, "Fix hot pixels")
+                .on_hover_text("Corrects hot and dead pixels found across the stack. Reduces dotted trails after alignment.");
+            check_row(ui, &mut st.raw_planes, "Fast merge (Bayer channels)")
+                .on_hover_text("Stacks Bayer channels without demosaicing. About twice as fast. Can produce artifacts.");
         });
     }
 
@@ -318,22 +340,26 @@ fn stack_settings(app: &mut App, ui: &mut Ui) {
         check_row(ui, &mut app.prefs.live, "Live preview");
         let sizes = [(800, "Small"), (1800, "Large"), (2600, "Huge")];
         let current = sizes.iter().find(|s| s.0 == app.prefs.preview_side).map(|s| s.1).unwrap_or("Custom");
+        let mut reload = false;
         ui.name_inputs("Preview size", |ui| {
-            egui::ComboBox::from_id_salt("preview-size").selected_text(current).width(90.0).show_ui(ui, |ui| {
-                for (side, name) in sizes {
-                    if ui.selectable_value(&mut app.prefs.preview_side, side, format!("{name} ({side} px)")).changed()
-                        && let Some(s) = &app.session
-                    {
-                        let files = s.files_by_key();
-                        app.open(files);
+            egui::ComboBox::from_id_salt("preview-size")
+                .selected_text(current)
+                .width(90.0)
+                .show_ui(ui, |ui| {
+                    for (side, name) in sizes {
+                        reload |= ui.selectable_value(&mut app.prefs.preview_side, side, format!("{name} ({side} px)")).changed();
                     }
-                }
-            })
+                })
+                .response
+                .on_hover_text("Long side of the live preview. Larger shows more detail and updates slower.")
         });
+        if reload {
+            app.reload_previews();
+        }
     });
     ui.add_space(6.0);
     ui.horizontal(|ui| {
-        if ui.button(icons::with_label(Icon::RotateCcw, "Reset")).on_hover_text("Default parameters").clicked() {
+        if ui.button(icons::with_label(Icon::RotateCcw, "Reset")).on_hover_text("Back to the default method and settings").clicked() {
             app.prefs.stack = StackSettings::default();
         }
         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
@@ -354,22 +380,24 @@ fn retouch(app: &mut App, ui: &mut Ui) {
         ui.label(RichText::new("Render the stack and select an output below to retouch it.").color(theme::TEXT_DIM));
         return;
     }
+    let alt_click = if ui.ctx().os().is_mac() { "⌥-click" } else { "Alt-click" };
+    let clone_tip = format!("Copies from another spot of the result. {alt_click} sets the source.");
     let b = &mut app.brush;
     segmented(
         ui,
         &mut b.tool,
         &[
-            (Tool::CopySource, "Copy", "Copy from source: paint pixels of the selected source frame into the result"),
-            (Tool::Clone, "Clone", "Clone area: Option-click sets the source, strokes copy from the same offset"),
-            (Tool::Erase, "Erase", "Restore the unretouched result"),
+            (Tool::CopySource, "Copy", "Paints from the selected source frame into the result"),
+            (Tool::Clone, "Clone", &clone_tip),
+            (Tool::Erase, "Erase", "Brings back the result as rendered"),
         ],
     );
     ui.add_space(6.0);
     let mut size = b.size as f64;
-    slider_row(ui, "Size", &mut size, 4.0..=600.0, 1.0, "Brush diameter in pixels ([ and ])");
+    slider_row(ui, "Size", &mut size, 4.0..=600.0, 1.0, "Brush diameter in pixels. [ and ] change it.");
     b.size = size as i32;
     let mut hardness = b.hardness as f64;
-    slider_row(ui, "Hardness", &mut hardness, 0.0..=100.0, 1.0, "Edge softness");
+    slider_row(ui, "Hardness", &mut hardness, 0.0..=100.0, 1.0, "0 is a soft edge, 100 a hard one");
     b.hardness = hardness as i32;
     let mut tolerance = b.tolerance as f64;
     slider_row(
@@ -378,24 +406,22 @@ fn retouch(app: &mut App, ui: &mut Ui) {
         &mut tolerance,
         0.0..=100.0,
         1.0,
-        "Color tolerance. Below 100, only pixels similar to the color under the brush center are changed",
+        "Below 100 the brush only changes pixels close in color to the one under its center",
     );
     b.tolerance = tolerance as i32;
     if b.tool == Tool::CopySource {
         let mut brightness = b.brightness as f64;
-        slider_row(ui, "Brightness", &mut brightness, -100.0..=100.0, 1.0, "Brighten or darken the copied pixels");
+        slider_row(ui, "Brightness", &mut brightness, -100.0..=100.0, 1.0, "Brightens or darkens the copied pixels");
         b.brightness = brightness as i32;
         ui.label(
-            RichText::new("F9 picks the sharpest frame under the cursor. Page Up and Page Down step through the sources.")
-                .size(12.0)
-                .color(theme::TEXT_DIM),
+            RichText::new("F9 selects the sharpest frame under the cursor. ↑ and ↓ step through the sources.").size(12.0).color(theme::TEXT_DIM),
         );
     }
     if b.tool == Tool::Clone {
-        ui.label(RichText::new("Option-click to set the source. The first stroke fixes the offset.").size(12.0).color(theme::TEXT_DIM));
+        ui.label(RichText::new(format!("{alt_click} sets the source. The first stroke fixes the offset.")).size(12.0).color(theme::TEXT_DIM));
     }
     ui.add_space(4.0);
-    check_row(ui, &mut app.show_source_map, "Source map").on_hover_text("Highlight where the selected source frame is used in the result");
+    check_row(ui, &mut app.show_source_map, "Source map").on_hover_text("Highlights where the selected source is used in the result");
     ui.add_space(8.0);
     section(ui, "History");
     let id = match app.shown {
@@ -406,13 +432,19 @@ fn retouch(app: &mut App, ui: &mut Ui) {
     let mut command = None;
     ui.horizontal(|ui| {
         for (c, icon, label) in [(Command::Undo, Icon::Undo2, "Undo"), (Command::Redo, Icon::Redo2, "Redo")] {
-            let shortcut = c.shortcut().map(|sc| ctx.format_shortcut(&sc)).unwrap_or_default();
-            if ui.add_enabled(app.command_state(c).0, egui::Button::new(icons::with_label(icon, label))).on_hover_text(shortcut).clicked() {
+            if ui
+                .add_enabled(app.command_state(c).0, egui::Button::new(icons::with_label(icon, label)))
+                .on_hover_text(App::tip(&ctx, label, c))
+                .clicked()
+            {
                 command = Some(c);
             }
         }
         if let Some(d) = app.outputs.iter_mut().find(|o| o.id == id).and_then(Output::done_mut)
-            && ui.add_enabled(d.edits.is_edited(), egui::Button::new(icons::with_label(Icon::RotateCcw, "Revert"))).clicked()
+            && ui
+                .add_enabled(d.edits.is_edited(), egui::Button::new(icons::with_label(Icon::RotateCcw, "Revert")))
+                .on_hover_text("Removes all strokes. Can't be undone.")
+                .clicked()
         {
             let display = app.session.as_ref().map(|s| s.display.clone()).unwrap_or_default();
             d.edits.revert_all();
@@ -451,7 +483,8 @@ fn export(app: &mut App, ui: &mut Ui) {
                 .color(theme::TEXT_DIM),
         );
         if d.edits.is_edited() {
-            ui.label(RichText::new(format!("Retouched, {} strokes", d.edits.strokes.len())).size(12.0).color(theme::TEXT_DIM));
+            let n = d.edits.strokes.len();
+            ui.label(RichText::new(format!("Retouched with {n} stroke{}", if n == 1 { "" } else { "s" })).size(12.0).color(theme::TEXT_DIM));
         }
         for w in &d.result.warnings {
             ui.label(RichText::new(icons::with_label(Icon::TriangleAlert, &crate::outputs::warning_text(w, &o.files))).size(12.0).color(theme::WARN));
@@ -477,36 +510,26 @@ fn export(app: &mut App, ui: &mut Ui) {
             })
         });
     });
-    if raw && *format == ExportFormat::Dng {
-        ui.label(
-            RichText::new("The DNG keeps the color mosaic of the sensor. Demosaicing, denoising and lens corrections stay in your raw editor.")
-                .size(12.0)
-                .color(theme::TEXT_DIM),
-        );
-    } else if raw && *format == ExportFormat::DngLinear {
-        ui.label(
-            RichText::new("The DNG holds demosaiced camera colors. It keeps more fine detail, and raw viewers show it more accurately. Raw-only tools such as demosaic choice and raw denoising are not available.")
-                .size(12.0)
-                .color(theme::TEXT_DIM),
-        );
-    } else if raw {
-        ui.label(RichText::new("TIFF and JPEG use a basic development (white balance, camera matrix, sRGB).").size(12.0).color(theme::TEXT_DIM));
-    } else {
-        ui.label(RichText::new("The color profile of the first source is embedded.").size(12.0).color(theme::TEXT_DIM));
-    }
+    ui.add_space(2.0);
+    notes(ui, format_notes(*format, raw));
     ui.add_space(8.0);
     let full = vec2(ui.available_width(), 30.0);
+    let ctx = ui.ctx().clone();
     let save =
         egui::Button::new(RichText::new(icons::with_label(Icon::Save, "Save…")).color(theme::on_accent())).fill(theme::accent()).min_size(full);
-    if ui.add(save).on_hover_text("⌘S").clicked() {
+    if ui.add(save).on_hover_text(App::tip(&ctx, "Save the output", Command::Save)).clicked() {
         save_dialog(app, id);
     }
-    if ui.add(egui::Button::new(icons::with_label(Icon::Mountain, "Save depth map…")).min_size(full)).clicked() {
+    if ui
+        .add(egui::Button::new(icons::with_label(Icon::Mountain, "Save depth map…")).min_size(full))
+        .on_hover_text("16-bit grayscale TIFF or PNG. Black is the first frame, white the last.")
+        .clicked()
+    {
         save_depth_dialog(app, id);
     }
     if ui
         .add(egui::Button::new(icons::with_label(Icon::FileOutput, "Save transforms…")).min_size(full))
-        .on_hover_text("Per-frame alignment as JSON, reusable from the command line")
+        .on_hover_text("The alignment of each frame as JSON. Can be read with the command line tool.")
         .clicked()
     {
         save_transforms_dialog(app, id);
@@ -515,7 +538,7 @@ fn export(app: &mut App, ui: &mut Ui) {
     section(ui, "Frames");
     ui.horizontal(|ui| {
         ui.add_sized(vec2(76.0, 20.0), egui::Label::new("Layers"));
-        let modes = [(LayerAlpha::Pyramid, "Blend pyramid"), (LayerAlpha::Regions, "Effective regions"), (LayerAlpha::Opaque, "Opaque")];
+        let modes = [(LayerAlpha::Pyramid, "Blend masks"), (LayerAlpha::Regions, "Used areas"), (LayerAlpha::Opaque, "No masks")];
         let current = modes.iter().find(|m| m.0 == app.prefs.layer_alpha).map(|m| m.1).unwrap_or_default();
         ui.name_inputs("Layers", |ui| {
             egui::ComboBox::from_id_salt("layer-alpha").selected_text(current).width(ui.available_width()).show_ui(ui, |ui| {
@@ -526,25 +549,52 @@ fn export(app: &mut App, ui: &mut Ui) {
         });
     });
     let hint = match app.prefs.layer_alpha {
-        LayerAlpha::Pyramid => "Stacked in frame order, the layers give the result. The first frame is opaque.",
-        LayerAlpha::Regions => "Each layer is transparent where its frame does not contribute.",
-        LayerAlpha::Opaque => "The aligned frames without transparency.",
+        LayerAlpha::Pyramid => "Stacked in frame order, the layers add up to the result. The first one is opaque.",
+        LayerAlpha::Regions => "Each layer shows only where its frame is used in the result.",
+        LayerAlpha::Opaque => "The aligned frames as they are.",
     };
     ui.label(RichText::new(hint).size(12.0).color(theme::TEXT_DIM));
     if ui
         .add(egui::Button::new(icons::with_label(Icon::Layers, "Save layers…")).min_size(full))
-        .on_hover_text("One TIFF per frame, aligned and cropped like the output")
+        .on_hover_text("One 16-bit TIFF per frame into a folder, aligned and cropped like the output")
         .clicked()
     {
         app.dialogs.request(Request::open(Purpose::SaveLayers(id)));
     }
     if ui
         .add(egui::Button::new(icons::with_label(Icon::Film, "Save animation…")).min_size(full))
-        .on_hover_text("Animated WebP (or GIF) of the aligned frames and the result")
+        .on_hover_text("Steps through the aligned frames, then shows the result. WebP or GIF, 1080 px.")
         .clicked()
     {
         let Some(o) = app.outputs.iter().find(|o| o.id == id) else { return };
         app.dialogs.request(Request::save(Purpose::SaveAnimation(id), default_name(o, "webp", "_animation"), ("Animation", &["webp", "gif"])));
+    }
+}
+
+/// What each format is good for (roughly explained), under the format menu.
+fn format_notes(format: ExportFormat, raw: bool) -> &'static [&'static str] {
+    match (format, raw) {
+        (ExportFormat::Dng, _) => {
+            &["Edits like a raw from your camera", "Demosaicing, noise reduction and lens corrections happen in your raw editor"]
+        }
+        (ExportFormat::DngLinear, _) => &[
+            "Demosaiced by stackrr, keeps a little more fine detail",
+            "White balance and exposure stay fully editable",
+            "Demosaic and raw denoise settings in your raw editor have no effect",
+        ],
+        (ExportFormat::Tiff16, true) => &[
+            "Developed by stackrr with the camera's white balance and tone curve",
+            "No noise reduction or lens corrections",
+            "16-bit sRGB for further editing",
+        ],
+        (ExportFormat::Tiff8, true) => {
+            &["Developed by stackrr with the camera's white balance and tone curve", "No noise reduction or lens corrections"]
+        }
+        (ExportFormat::Jpeg, true) => &["Developed by stackrr with the camera's white balance and tone curve", "Quality 95, for sharing"],
+        (ExportFormat::Tiff16, false) => &["Keeps the full precision of 16-bit sources", "Color profile and EXIF data of the first frame"],
+        (ExportFormat::Tiff8 | ExportFormat::Png16, false) => &["Lossless", "Color profile and EXIF data of the first frame"],
+        (ExportFormat::Jpeg, false) => &["Quality 95, for sharing", "Color profile and EXIF data of the first frame"],
+        (ExportFormat::Png16, true) => &[],
     }
 }
 

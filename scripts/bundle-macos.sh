@@ -4,15 +4,29 @@
 # The icon comes from assets/stackrr.icon (Icon Composer, the mark as its only layer), so macOS
 # draws the squircle, glass and the dark, tinted and clear looks itself. Compiling it needs actool
 # from Xcode 26 or newer; without it the bundle falls back to the pre-drawn assets/stackrr.icns.
+#
+# UNIVERSAL=1 builds one binary for Apple Silicon and Intel Macs. It needs both Rust targets:
+# rustup target add aarch64-apple-darwin x86_64-apple-darwin
 set -eu
 cd "$(dirname "$0")/.."
 
-cargo build --release -p stackrr-gui
+# The Info.plist's minimum, also for the C code in dependencies.
+export MACOSX_DEPLOYMENT_TARGET=11.0
+if [ "${UNIVERSAL:-0}" = 1 ]; then
+    for target in aarch64-apple-darwin x86_64-apple-darwin; do
+        cargo build --release -p stackrr-gui --target $target
+    done
+    bin=target/release/stackrr-universal
+    lipo -create -output "$bin" target/aarch64-apple-darwin/release/stackrr-gui target/x86_64-apple-darwin/release/stackrr-gui
+else
+    cargo build --release -p stackrr-gui
+    bin=target/release/stackrr-gui
+fi
 version=$(cargo pkgid -p stackrr-gui | sed 's/.*[#@]//')
 app=target/release/stackrr.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp target/release/stackrr-gui "$app/Contents/MacOS/stackrr"
+cp "$bin" "$app/Contents/MacOS/stackrr"
 
 if xcrun --find actool >/dev/null 2>&1; then
     xcrun actool assets/stackrr.icon --compile "$app/Contents/Resources" \
@@ -48,4 +62,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
+# Ad hoc sign, without a Developer ID: macOS asks once ("Open Anyway") instead of calling a copy from
+# elsewhere damaged.
+codesign --force --sign - "$app"
 echo "$app"

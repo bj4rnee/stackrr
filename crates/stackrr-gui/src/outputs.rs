@@ -176,7 +176,7 @@ pub fn warning_text(w: &Warning, files: &[PathBuf]) -> String {
         Warning::AbnormalMagnification(k) => {
             let name =
                 files.get(*k).and_then(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| format!("frame {}", k + 1));
-            format!("Magnification jumps at {name}. The frames may be out of focus order")
+            format!("Magnification jumps at {name}. The frames may be out of order")
         }
         Warning::WrappedWeights(n) => format!("{n} Method C weights wrapped"),
     }
@@ -241,7 +241,7 @@ pub fn strip(ui: &mut Ui, outputs: &[Output], shown: Shown, live: Option<LiveCar
                 let y = rect.max.y - 13.0;
                 ui.painter().text(pos2(rect.min.x + 20.0, y), Align2::LEFT_CENTER, "Live", FontId::proportional(12.0), theme::TEXT);
                 ui.painter().text(pos2(rect.max.x - 9.0, y), Align2::RIGHT_CENTER, &live.label, FontId::proportional(12.0), theme::TEXT_DIM);
-                let mut tooltip = String::from("Live preview at reduced size, follows the parameters");
+                let mut tooltip = String::from("Live preview at reduced size. Follows every change of the settings.");
                 for w in &live.warnings {
                     tooltip += &format!("\n{w}");
                 }
@@ -321,7 +321,7 @@ pub fn strip(ui: &mut Ui, outputs: &[Output], shown: Shown, live: Option<LiveCar
                         action = Some(Action::Remove(o.id));
                     }
                     ui.separator();
-                    if ui.button("Remove all outputs").clicked() {
+                    if ui.button("Remove All Outputs").clicked() {
                         action = Some(Action::RemoveAll);
                     }
                 });

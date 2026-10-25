@@ -1,5 +1,5 @@
 use crate::display::{self, DisplayTransform};
-use eframe::egui::{ColorImage, Pos2, pos2};
+use eframe::egui::{ColorImage, Pos2, Vec2, pos2, vec2};
 use rawler::{RawImage, RawImageData};
 use stackrr_core::{Image16, Orientation, Plane16, Rect};
 use stackrr_raw::{CfaCodec, DEVELOP_MARGIN, Look, cfa_mosaic_region, mosaic_scale};
@@ -12,6 +12,9 @@ pub struct RawEdit {
     pub orientation: Orientation,
     /// Default crop in mosaic pixels.
     pub crop: Rect,
+    /// Canvas position of the crop's top-left corner. The canvas is the sources' default crop,
+    /// an auto-cropped output covers less of it.
+    pub origin: Vec2,
     /// The stacked raw without its pixels.
     header: RawImage,
     /// The stacked mosaic, for samples the planes do not cover.
@@ -19,10 +22,16 @@ pub struct RawEdit {
 }
 
 impl RawEdit {
-    pub fn new(stacked: &RawImage, codec: CfaCodec, look: Look, orientation: Orientation) -> Self {
+    /// `source` is the default crop of the sources, in mosaic pixels.
+    pub fn new(stacked: &RawImage, codec: CfaCodec, look: Look, orientation: Orientation, source: Rect) -> Self {
         let mut header = stacked.clone();
         header.data = RawImageData::Integer(Vec::new());
-        Self { codec, look, orientation, crop: stackrr_raw::crop_rect(stacked), header, template: stacked.clone() }
+        let crop = stackrr_raw::crop_rect(stacked);
+        let (w, h) = (source.width() as f32, source.height() as f32);
+        let corner = |x: i32, y: i32| orientation.display_point((x - source.x1) as f32, (y - source.y1) as f32, w, h);
+        let ((ax, ay), (bx, by)) = (corner(crop.x1, crop.y1), corner(crop.x2, crop.y2));
+        let origin = vec2(ax.min(bx), ay.min(by));
+        Self { codec, look, orientation, crop, origin, header, template: stacked.clone() }
     }
 
     fn stored_size(&self) -> (f32, f32) {
@@ -31,6 +40,7 @@ impl RawEdit {
 
     /// Plane position of a canvas position.
     pub fn to_plane(&self, p: Pos2) -> (f32, f32) {
+        let p = p - self.origin;
         let (w, h) = self.stored_size();
         let (sx, sy) = self.orientation.stored_point(p.x, p.y, w, h);
         ((sx + self.crop.x1 as f32) / 2.0, (sy + self.crop.y1 as f32) / 2.0)
@@ -40,7 +50,7 @@ impl RawEdit {
     pub fn to_canvas(&self, x: f32, y: f32) -> Pos2 {
         let (w, h) = self.stored_size();
         let (dx, dy) = self.orientation.display_point(2.0 * x - self.crop.x1 as f32, 2.0 * y - self.crop.y1 as f32, w, h);
-        pos2(dx, dy)
+        pos2(dx, dy) + self.origin
     }
 
     /// Display rectangle `(x0, y0, x1, y1)` of stored rectangle `r` in an image of stored size
