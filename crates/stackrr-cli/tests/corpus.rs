@@ -1,6 +1,6 @@
-//! Fidelity against reference renders of Helicon Focus 9.0.7 (CPU path), run when
-//! `STACKRR_CORPUS` names a folder with the 24 TIFF frames in `samples24tif/` and the renders in
-//! `ref/` (the `work` folder of rea-stacker). The thresholds are the measured values less 0.5 dB.
+//! Fidelity against recorded reference renders, run when `STACKRR_CORPUS` names a folder with the
+//! 24 TIFF frames in `samples24tif/` and the renders in `ref/` (not part of the repository). The
+//! thresholds are the measured values less 0.5 dB.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -36,9 +36,9 @@ fn case(id: &str, method: &str, radius: u32, smoothing: u32, feathering: u32, mi
     let p = psnr(&out, &root.join("ref").join(format!("{id}.tif")));
     let pd = min_depth_db.map(|_| psnr(&depth, &root.join("ref").join(format!("{id}_dmap.tiff"))));
     let _ = (std::fs::remove_file(&out), std::fs::remove_file(&depth));
-    assert!(p >= min_db, "{id}: {p:.2} dB against Helicon, expected at least {min_db}");
+    assert!(p >= min_db, "{id}: {p:.2} dB against the reference, expected at least {min_db}");
     if let (Some(pd), Some(min)) = (pd, min_depth_db) {
-        assert!(pd >= min, "{id}: depth map {pd:.2} dB against Helicon, expected at least {min}");
+        assert!(pd >= min, "{id}: depth map {pd:.2} dB against the reference, expected at least {min}");
     }
 }
 

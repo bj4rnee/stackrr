@@ -2,6 +2,7 @@
 name = "stackrr-io"
 description = "Image file input and output for stackrr"
 version.workspace = true
+authors.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true

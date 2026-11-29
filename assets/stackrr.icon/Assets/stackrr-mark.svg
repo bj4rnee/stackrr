@@ -1,9 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="456" height="440" viewBox="284 292 456 440">
-  <title>stackrr</title>
-  <g id="mark" fill="none" stroke-width="36" stroke-linecap="round" stroke-linejoin="round">
-    <path id="plane-fill" d="M512 310 L722 428 L512 546 L302 428 Z" fill="#e12afb" fill-opacity="0.16" stroke="none"/>
-    <path id="plane" d="M512 310 L722 428 L512 546 L302 428 Z" stroke="#e12afb"/>
-    <path id="layer-1" d="M302 512 L512 630 L722 512" stroke="#ad46ff"/>
-    <path id="layer-2" d="M302 596 L512 714 L722 596" stroke="#8e51ff"/>
-  </g>
-</svg>
