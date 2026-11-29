@@ -1183,7 +1183,7 @@ impl eframe::App for App {
         egui::Panel::right("side")
             .frame(side)
             .resizable(true)
-            .default_size(320.0)
+            .default_size(280.0)
             .size_range(280.0..=480.0)
             .show(ui, |ui| crate::panels::side(self, ui));
         egui::CentralPanel::no_frame().show(ui, |ui| crate::canvas::show(self, ui));

@@ -73,7 +73,13 @@ const UI_FONTS: &[&str] = &[
 pub fn install(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
     if let Some(bytes) = UI_FONTS.iter().find_map(|p| std::fs::read(p).ok()) {
-        fonts.font_data.insert("ui".into(), Arc::new(FontData::from_owned(bytes)));
+        let mut ui = FontData::from_owned(bytes);
+        // SF defaults to its large-text design (opsz 28). macOS draws text up to 17 pt at opsz 17.
+        if cfg!(target_os = "macos") {
+            let coords = egui::epaint::text::VariationCoords::new([(b"opsz", 17.0)]);
+            ui = ui.tweak(egui::FontTweak { coords, ..Default::default() });
+        }
+        fonts.font_data.insert("ui".into(), Arc::new(ui));
         fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "ui".into());
     }
     fonts.font_data.insert("lucide".into(), Arc::new(FontData::from_static(lucide_icons::LUCIDE_FONT_BYTES)));

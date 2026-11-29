@@ -96,7 +96,9 @@ pub fn notes(ui: &mut Ui, lines: &[&str]) {
     for line in lines {
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            ui.label(RichText::new("\u{25B8}").size(12.0).color(theme::TEXT_DIM)); // small triangle bullet
+            let row = ui.ctx().fonts_mut(|f| f.row_height(&egui::FontId::proportional(12.0)));
+            let (dot, _) = ui.allocate_exact_size(vec2(4.0, row), Sense::hover());
+            ui.painter().circle_filled(dot.center(), 2.0, theme::TEXT_DIM);
             ui.add(egui::Label::new(RichText::new(*line).size(12.0).color(theme::TEXT_DIM)).wrap());
         });
     }
@@ -321,7 +323,8 @@ fn stack_settings(app: &mut App, ui: &mut Ui) {
             check_row(ui, &mut l.brightness, "Equalize brightness")
                 .on_hover_text("Evens out exposure changes between frames, from flash or flickering light");
         }
-        check_row(ui, &mut st.auto_crop, "Crop to the area covered by all frames");
+        check_row(ui, &mut st.auto_crop, "Crop to common area")
+            .on_hover_text("Cuts off the edges that alignment leaves empty in some frames. Keeps only the area all frames cover.");
     });
 
     if raw {

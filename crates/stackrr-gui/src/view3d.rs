@@ -466,9 +466,8 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
         (_, true, ..) => "Measuring depth…".to_string(),
         (_, _, Some(e), _) => format!("Failed: {e}"),
         (_, _, _, Some(m)) => {
-            let near = if m.near_first == v.swap { "last" } else { "first" };
             let t = v.elapsed.map(|e| format!("  |  {:.1} s", e.as_secs_f64())).unwrap_or_default();
-            format!("Depth from {} frames  |  {near} frame nearest{t}", m.frames)
+            format!("Depth from {} frames{t}", m.frames)
         }
         _ => String::new(),
     };
