@@ -1,0 +1,114 @@
+//! The `stackrr` command from start to end, in folders with spaces and umlauts: reading TIFFs,
+//! stacking, every output format, transforms written and read back and replacing an existing
+//! output.
+
+use stackrr_core::Image;
+use stackrr_io::{SaveOptions, load_frame, save_image};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const W: usize = 192;
+const H: usize = 128;
+const N: usize = 4;
+const BAND: usize = W / N;
+
+/// Faint noise that every frame shares, for the alignment to lock onto.
+fn noise(x: usize, y: usize) -> f32 {
+    let mut h = (x as u32).wrapping_mul(0x9e37_79b1) ^ (y as u32).wrapping_mul(0x85eb_ca77);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x2c1b_3c6d);
+    ((h ^ (h >> 12)) % 1000) as f32 / 1000.0 * 0.06 - 0.03
+}
+
+/// Frame `k`: a fine checkerboard in band `k`, flat grey everywhere else, plus the shared noise.
+fn frame(k: usize) -> Image {
+    let mut img = Image::new(W, H, 3);
+    for y in 0..H {
+        for x in 0..W {
+            let v = if x / BAND == k { if (x / 2 + y / 2) % 2 == 0 { 0.1 } else { 0.9 } } else { 0.5 };
+            img.data[(y * W + x) * 3..][..3].fill(v + noise(x, y));
+        }
+    }
+    img
+}
+
+/// Mean distance from grey in band `k` of the green channel.
+fn contrast(img: &Image, k: usize) -> f32 {
+    let mut sum = 0.0;
+    for y in 0..img.h {
+        for x in k * BAND..(k + 1) * BAND {
+            sum += (img.data[(y * img.w + x) * img.c + 1] - 0.5).abs();
+        }
+    }
+    sum / (img.h * BAND) as f32
+}
+
+fn stackrr(args: &[&Path]) {
+    let out = Command::new(env!("CARGO_BIN_EXE_stackrr")).args(args).output().unwrap();
+    assert!(out.status.success(), "stackrr {args:?} failed:\n{}", String::from_utf8_lossy(&out.stderr));
+}
+
+fn files(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn stacks_into_every_format_in_folders_with_umlauts() {
+    let root = std::env::temp_dir().join(format!("stackrr-cli-test-{}", std::process::id()));
+    let (input, output) = (root.join("Fotos März 2026"), root.join("Ergebnis ö"));
+    std::fs::create_dir_all(&input).unwrap();
+    std::fs::create_dir_all(&output).unwrap();
+    let opts = SaveOptions { bits: 16, round8: true, icc: None, metadata: None, software: None };
+    for k in 0..N {
+        save_image(&frame(k), &input.join(format!("frame {}.tif", k + 1)), &opts).unwrap();
+    }
+    let o = |name: &str| -> PathBuf { output.join(name) };
+    let (stack, transforms) = (o("stack.tif"), o("transforms.json"));
+    let p = Path::new;
+
+    stackrr(&[
+        p("stack"),
+        &input,
+        p("-o"),
+        &stack,
+        p("--no-autocrop"),
+        p("--depth-out"),
+        &o("depth.png"),
+        p("--transforms-out"),
+        &transforms,
+        p("--layers-out"),
+        &o("layers"),
+        p("--animation-out"),
+        &o("stack.webp"),
+    ]);
+    let first = load_frame(&stack).unwrap();
+    assert_eq!((first.image.w, first.image.h, first.bits), (W, H, 16));
+    // About 0.3 per band when every band comes from its sharp frame (0.4 minus the blended band
+    // edges). An average of the frames would give 0.1, the wrong frame 0.015.
+    let bands: Vec<f32> = (0..N).map(|k| contrast(&first.image, k)).collect();
+    assert!(bands.iter().all(|&c| c > 0.2), "{bands:?}");
+    assert_eq!(load_frame(&o("depth.png")).unwrap().image.w, W);
+    assert_eq!(files(&o("layers")).len(), N);
+    assert!(std::fs::metadata(o("stack.webp")).unwrap().len() > 0);
+
+    // Again over the existing result, with the saved transforms and the other formats
+    for name in ["stack.tif", "stack.png", "stack.jpg"] {
+        stackrr(&[
+            p("stack"),
+            &input,
+            p("-o"),
+            &o(name),
+            p("--no-autocrop"),
+            p("--transforms-in"),
+            &transforms,
+            p("--animation-out"),
+            &o("stack.gif"),
+        ]);
+        assert_eq!(load_frame(&o(name)).unwrap().image.w, W, "{name}");
+    }
+    let names = files(&output);
+    std::fs::remove_dir_all(&root).unwrap();
+    assert!(names.iter().all(|n| !n.ends_with(".partial")), "{names:?}");
+}

@@ -54,12 +54,14 @@ pub fn read_icc(path: &Path) -> Option<Vec<u8>> {
 
 /// Files of a stack: explicit files, or the stackable files of a directory sorted by name. Images
 /// of a directory named like one of its raws are left out: the camera's JPEGs of raw + JPEG
-/// shots, or exports of the raws.
+/// shots, or exports of the raws. Plus watch out for hidden `._` files...
 pub fn collect_inputs(inputs: &[PathBuf]) -> Result<Vec<PathBuf>> {
+    let hidden = |q: &Path| q.file_name().is_some_and(|n| n.as_encoded_bytes().starts_with(b"."));
     let mut out = Vec::new();
     for p in inputs {
         if p.is_dir() {
-            let mut v: Vec<PathBuf> = std::fs::read_dir(p)?.filter_map(|e| e.ok().map(|e| e.path())).filter(|q| is_stackable(q)).collect();
+            let entries = std::fs::read_dir(p)?.filter_map(|e| e.ok().map(|e| e.path()));
+            let mut v: Vec<PathBuf> = entries.filter(|q| is_stackable(q) && !hidden(q)).collect();
             let raws: HashSet<_> = v.iter().filter(|q| is_raw_path(q)).filter_map(|q| q.file_stem().map(|s| s.to_owned())).collect();
             v.retain(|q| is_raw_path(q) || q.file_stem().is_none_or(|s| !raws.contains(s)));
             v.sort();
@@ -100,5 +102,18 @@ mod tests {
         let names: Vec<_> = collect_inputs(std::slice::from_ref(&dir)).unwrap().iter().map(|p| p.file_name().unwrap().to_owned()).collect();
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(names, ["a.NEF", "b.NEF", "c.tif"]);
+    }
+
+    #[test]
+    fn directories_leave_out_hidden_files() {
+        // A ._ file can crash the whole stack: "No decoder found".
+        let dir = std::env::temp_dir().join(format!("stackrr-hidden-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in ["a.ORF", "._a.ORF", ".b.tif", "c.tif"] {
+            std::fs::write(dir.join(f), b"").unwrap();
+        }
+        let names: Vec<_> = collect_inputs(std::slice::from_ref(&dir)).unwrap().iter().map(|p| p.file_name().unwrap().to_owned()).collect();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(names, ["a.ORF", "c.tif"]);
     }
 }

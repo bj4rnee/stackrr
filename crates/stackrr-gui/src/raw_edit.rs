@@ -127,8 +127,7 @@ impl RawEdit {
     pub fn rgb(&self, planes: &Image16) -> Image16 {
         let mut out = Image16::new(planes.w, planes.h, 3);
         let (mut idx, mut n) = ([0usize; 3], [0u32; 3]);
-        for pos in 0..4 {
-            let c = self.codec.color[pos];
+        for (pos, &c) in self.codec.color.iter().enumerate() {
             idx[c] = pos;
             n[c] += 1;
         }
