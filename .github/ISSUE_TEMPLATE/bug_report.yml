@@ -1,0 +1,75 @@
+name: Bug report
+description: Something doesn't work or the result looks wrong
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report this! The more we know about your stack, the faster we can fix it.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: A screenshot or a crop of the result helps a lot.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we reproduce it?
+      placeholder: |
+        1. Open a folder of 40 raw frames
+        2. Choose Method D, smoothing 4
+        3. Render
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect instead?
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where did it happen?
+      options:
+        - The app
+        - The command line tool
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: stackrr version
+      description: Shown under Settings (⌘,) in the app, or by `stackrr --version`.
+      placeholder: "0.5.1"
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Computer and system
+      placeholder: MacBook Air M2, macOS 26.1
+    validations:
+      required: true
+  - type: input
+    id: camera
+    attributes:
+      label: Camera and file type
+      placeholder: OM System OM-1, ORF raw files
+  - type: input
+    id: frames
+    attributes:
+      label: Number of frames and their size
+      placeholder: 120 frames, 20 MP
+  - type: textarea
+    id: samples
+    attributes:
+      label: Sample frames
+      description: |
+        A link to two or three frames that show the problem, on any file host. Only share frames you're happy for us to use in testing.
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else?
+      description: Error messages, terminal output or other details.
+      render: text

@@ -1,0 +1,74 @@
+name: Camera report
+description: Tell us how stackrr handles raw files from your camera, even if everything works
+title: "Camera: "
+labels: ["camera"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        stackrr is tested with only a few cameras so far. Your report tells other photographers whether their camera works and helps us fix the ones that don't.
+  - type: input
+    id: camera
+    attributes:
+      label: Camera model
+      placeholder: Canon EOS R5
+    validations:
+      required: true
+  - type: input
+    id: format
+    attributes:
+      label: Raw format
+      placeholder: CR3, lossless
+    validations:
+      required: true
+  - type: dropdown
+    id: result
+    attributes:
+      label: How did it go?
+      options:
+        - Works fine
+        - Opens, but the result looks wrong
+        - Fails with an error
+    validations:
+      required: true
+  - type: checkboxes
+    id: checked
+    attributes:
+      label: What did you check?
+      options:
+        - label: Colors look like the camera's own JPEG or my raw editor
+        - label: Crop and orientation are right
+        - label: The DNG opens in my raw editor
+        - label: No dotted lines or colored specks from hot pixels
+  - type: input
+    id: editor
+    attributes:
+      label: Raw editor
+      description: Which program did you open the DNG in?
+      placeholder: Lightroom Classic 14, darktable 5.2
+  - type: textarea
+    id: details
+    attributes:
+      label: Details
+      description: What looks wrong, or the error message you got.
+  - type: textarea
+    id: samples
+    attributes:
+      label: Sample frames
+      description: |
+        A link to two or three raw frames from one stack, on any file host. This is the most useful part of the report.
+  - type: dropdown
+    id: permission
+    attributes:
+      label: May we keep the sample frames?
+      options:
+        - "Yes, also in public test data"
+        - "Only for private testing"
+        - "No, please delete them after looking"
+  - type: input
+    id: version
+    attributes:
+      label: stackrr version
+      placeholder: "0.5.1"
+    validations:
+      required: true
