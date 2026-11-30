@@ -162,7 +162,7 @@ stackrr builds on great open source work:
   Apache-2.0)
 
 ### Honorable mention
-- [Helicon Focus](https://www.heliconsoft.com/) by HeliconSoft. Its great software and you should check it out. It inspired me to create stackrr :)
+- [Helicon Focus](https://www.heliconsoft.com/) by HeliconSoft. It's great software and you should check it out. It also inspired me to create stackrr :)
 
 ## License
 

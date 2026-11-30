@@ -79,7 +79,11 @@ impl NativeMenu {
             name: Some("stackrr".into()),
             version: Some(env!("CARGO_PKG_VERSION").into()),
             short_version: Some(String::new()),
-            copyright: Some(format!("© 2026 bj4rnee\nLicensed under {}", env!("CARGO_PKG_LICENSE"))),
+            copyright: Some(format!(
+                "\u{a9} 2026 bj4rnee\nLicensed under {}\n{}",
+                env!("CARGO_PKG_LICENSE"),
+                env!("CARGO_PKG_REPOSITORY").trim_start_matches("https://")
+            )),
             ..Default::default()
         };
         // Not the predefined Quit, which ends the app without asking while files are saved.

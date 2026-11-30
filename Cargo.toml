@@ -7,6 +7,9 @@ version = "0.5.2"
 authors = ["Bjarne (@bj4rnee on GitHub)"]
 edition = "2024"
 license = "GPL-3.0-or-later"
+repository = "https://github.com/bj4rnee/stackrr"
+# Not on crates.io + keep crates out of third-party notices
+publish = false
 rust-version = "1.95"
 
 [workspace.dependencies]

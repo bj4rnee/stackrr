@@ -27,7 +27,7 @@ const RAW_COPY: &[u16] = &[0xc740, 0xc741, 0xc74e, 0xc62d, 0xc631, 0xc632, 0xc76
 
 const NOISE_PROFILE: u16 = 0xc761;
 
-/// BaselineExposure of LinearRaw output from sources without one: Hardcode Adobes value for the OM-1. 
+/// BaselineExposure of LinearRaw output from sources without one: Hardcode Adobes value for the OM-1.
 /// Mixed results in raw viewers... Apples RAW engine renders mosaics of cameras it knows with own value
 /// but takes LinearRaw at face value. E.g. darktable ignores it.
 const LINEAR_BASELINE_EXPOSURE: SRational = SRational { n: 37, d: 100 };

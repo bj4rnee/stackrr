@@ -484,7 +484,15 @@ mod tests {
 
     #[test]
     fn codec_is_invertible_below_black() {
-        let c = CfaCodec { color: [0, 1, 1, 2], black: [254.0; 4], white: 4000.0, mult: [1.0, 0.383, 0.383, 0.581], pedestal: 0.085, gamma: 2.2, merge: RawMerge::Planes };
+        let c = CfaCodec {
+            color: [0, 1, 1, 2],
+            black: [254.0; 4],
+            white: 4000.0,
+            mult: [1.0, 0.383, 0.383, 0.581],
+            pedestal: 0.085,
+            gamma: 2.2,
+            merge: RawMerge::Planes,
+        };
         for pos in 0..4 {
             for v in [240.0f32, 254.0, 255.0, 300.0, 1000.0, 2500.0, 4000.0] {
                 let z = c.encode(v, pos);

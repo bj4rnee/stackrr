@@ -67,10 +67,16 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <key>LSApplicationCategoryType</key><string>public.app-category.photography</string>
     <key>LSMinimumSystemVersion</key><string>11.0</string>
     <key>NSHighResolutionCapable</key><true/>
-    <key>NSHumanReadableCopyright</key><string>© 2026 bj4rnee</string>
+    <key>NSHumanReadableCopyright</key><string>&#xA9; 2026 bj4rnee</string>
 </dict>
 </plist>
 PLIST
+
+# License texts. package-release.sh writes the third-party notices before it calls this script.
+cp LICENSE "$app/Contents/Resources/LICENSE.txt"
+if [ -f target/THIRD-PARTY-LICENSES.txt ]; then
+    cp target/THIRD-PARTY-LICENSES.txt "$app/Contents/Resources/"
+fi
 
 # Ad hoc sign, without a Developer ID: macOS asks once ("Open Anyway") instead of calling a copy from
 # elsewhere damaged.

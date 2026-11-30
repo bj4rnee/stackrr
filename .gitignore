@@ -1,4 +1,5 @@
 /target
+/dist
 .DS_Store
 
 # local dev tools, notes and test data (not shipped)

@@ -127,10 +127,20 @@ fn interior(cfa: &[f32], w: usize, h: usize, color: [usize; 4]) -> [Vec<f32>; 3]
             let li = i / 2;
             let disc = refine(vh[i], 0.25 * (vh[i - w - 1] + vh[i - w + 1] + vh[i + w - 1] + vh[i + w + 1]));
             let ci = cfa[i];
-            let n_grad = EPS + (cfa[i - w] - cfa[i + w]).abs() + (ci - cfa[i - w2]).abs() + (cfa[i - w] - cfa[i - w3]).abs() + (cfa[i - w2] - cfa[i - w4]).abs();
-            let s_grad = EPS + (cfa[i + w] - cfa[i - w]).abs() + (ci - cfa[i + w2]).abs() + (cfa[i + w] - cfa[i + w3]).abs() + (cfa[i + w2] - cfa[i + w4]).abs();
-            let w_grad = EPS + (cfa[i - 1] - cfa[i + 1]).abs() + (ci - cfa[i - 2]).abs() + (cfa[i - 1] - cfa[i - 3]).abs() + (cfa[i - 2] - cfa[i - 4]).abs();
-            let e_grad = EPS + (cfa[i + 1] - cfa[i - 1]).abs() + (ci - cfa[i + 2]).abs() + (cfa[i + 1] - cfa[i + 3]).abs() + (cfa[i + 2] - cfa[i + 4]).abs();
+            let n_grad = EPS
+                + (cfa[i - w] - cfa[i + w]).abs()
+                + (ci - cfa[i - w2]).abs()
+                + (cfa[i - w] - cfa[i - w3]).abs()
+                + (cfa[i - w2] - cfa[i - w4]).abs();
+            let s_grad = EPS
+                + (cfa[i + w] - cfa[i - w]).abs()
+                + (ci - cfa[i + w2]).abs()
+                + (cfa[i + w] - cfa[i + w3]).abs()
+                + (cfa[i + w2] - cfa[i + w4]).abs();
+            let w_grad =
+                EPS + (cfa[i - 1] - cfa[i + 1]).abs() + (ci - cfa[i - 2]).abs() + (cfa[i - 1] - cfa[i - 3]).abs() + (cfa[i - 2] - cfa[i - 4]).abs();
+            let e_grad =
+                EPS + (cfa[i + 1] - cfa[i - 1]).abs() + (ci - cfa[i + 2]).abs() + (cfa[i + 1] - cfa[i + 3]).abs() + (cfa[i + 2] - cfa[i + 4]).abs();
             let l = lpf[li];
             let n_est = cfa[i - w] * (l + l) / (EPS + l + lpf[li - w]);
             let s_est = cfa[i + w] * (l + l) / (EPS + l + lpf[li + w]);

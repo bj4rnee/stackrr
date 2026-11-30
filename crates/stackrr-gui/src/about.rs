@@ -27,7 +27,7 @@ impl About {
         let logo = self.logo.clone();
         let window = ViewportBuilder::default()
             .with_title("About stackrr")
-            .with_inner_size([320.0, 290.0])
+            .with_inner_size([320.0, 310.0])
             .with_resizable(false)
             .with_minimize_button(false)
             .with_maximize_button(false);
@@ -51,7 +51,9 @@ fn contents(ui: &mut Ui, logo: Option<&TextureHandle>) {
         ui.label(RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION"))).color(theme::TEXT_DIM));
         ui.add_space(10.0);
         ui.label(RichText::new(format!("Licensed under {}", env!("CARGO_PKG_LICENSE"))).small().color(theme::TEXT_DIM));
-        ui.label(RichText::new("© 2026 bj4rnee").small().color(theme::TEXT_DIM));
+        ui.label(RichText::new("\u{a9} 2026 bj4rnee").small().color(theme::TEXT_DIM));
+        let repo = env!("CARGO_PKG_REPOSITORY");
+        ui.hyperlink_to(RichText::new(repo.trim_start_matches("https://")).small(), repo);
         ui.add_space(8.0);
     });
 }

@@ -1,3 +1,6 @@
+// Release builds on Windows start without a console window next to the gui
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use std::path::PathBuf;
 
 fn main() -> eframe::Result {

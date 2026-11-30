@@ -56,11 +56,7 @@ pub fn native_options() -> eframe::NativeOptions {
         viewport = viewport.with_icon(eframe::egui::IconData::default());
     }
     eframe::NativeOptions {
-        viewport: viewport
-            .with_title("stackrr")
-            .with_inner_size([1480.0, 920.0])
-            .with_min_inner_size([960.0, 600.0])
-            .with_drag_and_drop(true),
+        viewport: viewport.with_title("stackrr").with_inner_size([1480.0, 920.0]).with_min_inner_size([960.0, 600.0]).with_drag_and_drop(true),
         ..Default::default()
     }
 }
