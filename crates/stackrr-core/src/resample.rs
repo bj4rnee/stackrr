@@ -230,8 +230,8 @@ mod tests {
         let w = 64;
         let src = Image { w, h: 1, c: 1, data: (0..w).map(|x| x as f32).collect() };
         let d = resize(&src, 32, 1, 0.5, 1.0, Kernel::Gauss666);
-        for i in 4..28 {
-            assert!((d.data[i] - (2.0 * i as f32 + 0.5)).abs() < 1e-3, "i={i}: {}", d.data[i]);
+        for (i, &v) in d.data.iter().enumerate().take(28).skip(4) {
+            assert!((v - (2.0 * i as f32 + 0.5)).abs() < 1e-3, "i={i}: {v}");
         }
     }
 }

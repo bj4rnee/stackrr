@@ -55,8 +55,24 @@ pub fn native_options() -> eframe::NativeOptions {
         // An empty icon keeps eframe from setting its own, so the bundle's icon shows.
         viewport = viewport.with_icon(eframe::egui::IconData::default());
     }
-    eframe::NativeOptions {
+    #[allow(unused_mut)]
+    let mut options = eframe::NativeOptions {
         viewport: viewport.with_title("stackrr").with_inner_size([1480.0, 920.0]).with_min_inner_size([960.0, 600.0]).with_drag_and_drop(true),
         ..Default::default()
+    };
+    #[cfg(windows)]
+    skip_vulkan(&mut options.wgpu_options);
+    options
+}
+
+/// use DX12 or fallback to OpenGL on Windows. wgpu otherwise picks Vulkan (-> crash)
+/// `WGPU_BACKEND=vulkan` opts back in.
+#[cfg(windows)]
+fn skip_vulkan(wgpu: &mut eframe::egui_wgpu::WgpuConfiguration) {
+    use eframe::egui_wgpu::{WgpuSetup, wgpu::Backends};
+    if let WgpuSetup::CreateNew(setup) = &mut wgpu.wgpu_setup
+        && Backends::from_env().is_none()
+    {
+        setup.instance_descriptor.backends.remove(Backends::VULKAN);
     }
 }
