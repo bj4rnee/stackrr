@@ -39,6 +39,8 @@ edit like any other raw file in your preferred editor.
 - **Command line tool** for scripts and batch work
 - **Quick renders**, about 8 seconds for 30 raw frames from a 20 MP camera on an M5 MacBook. Yes, stackrr really is that fast.
 
+https://github.com/user-attachments/assets/83aadd53-d6b0-4e2b-a9d2-0bb09d8997a9
+
 ## Install
 
 ### macOS
