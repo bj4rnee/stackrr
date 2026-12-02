@@ -3,6 +3,7 @@ use crate::jobs::{Cancel, Loaded};
 use crate::settings::SortOrder;
 use crate::viewer::Layer;
 use eframe::egui::{ColorImage, Context, TextureHandle, TextureOptions, Vec2};
+pub use stackrr_app::settings::natural_cmp;
 use stackrr_core::Frame;
 use std::cmp::Ordering;
 use std::path::PathBuf;
@@ -69,34 +70,6 @@ pub struct Session {
     pub reversed: bool,
     /// Rendering of raw sources and outputs.
     pub look: stackrr_raw::Look,
-}
-
-/// Compares names with digit runs as numbers, so `img2` sorts before `img10`.
-pub fn natural_cmp(a: &str, b: &str) -> Ordering {
-    let (mut x, mut y) = (a.as_bytes(), b.as_bytes());
-    while let (Some(&p), Some(&q)) = (x.first(), y.first()) {
-        if p.is_ascii_digit() && q.is_ascii_digit() {
-            let digits = |s: &[u8]| s.iter().take_while(|c| c.is_ascii_digit()).count();
-            let (dx, dy) = (digits(x), digits(y));
-            let value = |s: &[u8]| {
-                let zeros = s.iter().take_while(|&&c| c == b'0').count();
-                s[zeros..].to_vec()
-            };
-            let (vx, vy) = (value(&x[..dx]), value(&y[..dy]));
-            let o = vx.len().cmp(&vy.len()).then_with(|| vx.cmp(&vy));
-            if o != Ordering::Equal {
-                return o;
-            }
-            (x, y) = (&x[dx..], &y[dy..]);
-        } else {
-            let o = p.to_ascii_lowercase().cmp(&q.to_ascii_lowercase());
-            if o != Ordering::Equal {
-                return o;
-            }
-            (x, y) = (&x[1..], &y[1..]);
-        }
-    }
-    x.len().cmp(&y.len()).then_with(|| a.cmp(b))
 }
 
 impl Session {

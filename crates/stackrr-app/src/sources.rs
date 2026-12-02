@@ -99,10 +99,10 @@ pub fn load_preview(path: &Path, side: usize, look: &Look) -> anyhow::Result<Pre
 pub fn load_embedded(path: &Path, side: usize) -> anyhow::Result<Option<Preview>> {
     use std::io::{Read, Seek, SeekFrom};
     let m = crate::card::meta::read(path, false)?;
-    let Some((at, len)) = m.preview else { return Ok(None) };
+    let Some(e) = m.preview_for(side).filter(|e| e.w.max(e.h) as usize >= side) else { return Ok(None) };
     let mut f = std::fs::File::open(path)?;
-    f.seek(SeekFrom::Start(at))?;
-    let mut buf = vec![0u8; len as usize];
+    f.seek(SeekFrom::Start(e.at))?;
+    let mut buf = vec![0u8; e.len as usize];
     f.read_exact(&mut buf)?;
     let img = image::load_from_memory_with_format(&buf, image::ImageFormat::Jpeg)?;
     if (img.width().max(img.height()) as usize) < side {

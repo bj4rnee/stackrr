@@ -18,7 +18,8 @@ pub struct Shot {
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
     pub min_frames: usize,
-    /// A pause this long always ends a bracket.
+    /// A pause this long ends a bracket, unless the shots around it come as slowly (a rail, long
+    /// exposures).
     pub gap_s: f64,
     /// Use maker-note hints (shot counter, focus position).
     pub vendor: bool,
@@ -110,6 +111,17 @@ fn settings_change(a: &FileMeta, b: &FileMeta) -> Option<String> {
     None
 }
 
+/// Whether `p` lies in a folder a camera made: DCF names, three digits from 100 and five
+/// characters (100OMSYS, 101CANON, 100_FUJI). A bracket can roll over into the next one.
+fn camera_folder(p: &std::path::Path) -> bool {
+    let Some(name) = p.parent().and_then(|d| d.file_name()).and_then(|n| n.to_str()) else { return false };
+    let b = name.as_bytes();
+    b.len() == 8
+        && (b'1'..=b'9').contains(&b[0])
+        && b[1..3].iter().all(u8::is_ascii_digit)
+        && b[3..].iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_')
+}
+
 fn median(mut v: Vec<f64>) -> Option<f64> {
     v.sort_by(f64::total_cmp);
     v.get(v.len() / 2).copied()
@@ -118,6 +130,9 @@ fn median(mut v: Vec<f64>) -> Option<f64> {
 /// Group `shots`, which must be in capture order.
 pub fn group(shots: &[Shot], o: &Options) -> Grouping {
     let n = shots.len();
+    let dts: Vec<Option<f64>> = (0..n.saturating_sub(1)).map(|i| shots[i].meta.seconds.zip(shots[i + 1].meta.seconds).map(|(x, y)| y - x)).collect();
+    // the pace around link `i`: the median interval of up to three links on either side
+    let cadence = |i: usize| median((i.saturating_sub(3)..(i + 4).min(dts.len())).filter(|&j| j != i).filter_map(|j| dts[j]).collect());
     let mut links: Vec<Link> = Vec::with_capacity(n.saturating_sub(1));
     let mut run_dts: Vec<f64> = Vec::new();
     for i in 0..n.saturating_sub(1) {
@@ -134,15 +149,21 @@ pub fn group(shots: &[Shot], o: &Options) -> Grouping {
         if let Some(why) = settings_change(&a.meta, &b.meta) {
             l.reasons.push(why);
         }
+        // folders a person made hold one bracket each, a camera's folders only fill up
+        if a.meta.path.parent() != b.meta.path.parent() && !(camera_folder(&a.meta.path) && camera_folder(&b.meta.path)) {
+            l.reasons.push("another folder".into());
+        }
         if let Some((_, y)) = counter
             && y == 1
         {
             l.reasons.push("bracket counter starts again".into());
         }
         if let Some(dt) = l.dt {
-            if dt > o.gap_s {
+            // shots on both sides coming at this pace: the cadence of a rail or of long exposures
+            let steady = cadence(i).is_some_and(|c| dt <= 3.0 * c);
+            if !steady && dt > o.gap_s {
                 l.reasons.push(format!("{dt:.0} s pause"));
-            } else if !continues {
+            } else if !steady && !continues {
                 match median(run_dts.clone()) {
                     Some(typical) if dt > (5.0 * typical).max(2.0) => {
                         l.reasons.push(format!("{dt:.0} s pause, the run had {typical:.1} s between shots"))
@@ -410,6 +431,31 @@ mod tests {
         back.extend((0..8).map(|k| om(104.0 + k as f64 / 10.0, k + 1, -900 - 40 * k as i32)));
         let g = group(&back, &Options::default());
         assert!(g.groups[0].may_join_next.as_deref().is_some_and(|j| j.starts_with("repeat")), "{:?}", g.groups[0]);
+    }
+
+    #[test]
+    fn folders_split_unless_the_camera_made_them() {
+        let at = |dir: &str, k: usize| {
+            let mut s = plain(100.0 + k as f64);
+            s.meta.path = std::path::PathBuf::from(format!("{dir}/P{k:04}.ORF"));
+            s
+        };
+        let mut sorted: Vec<Shot> = (0..5).map(|k| at("shoot/6", k)).collect();
+        sorted.extend((5..10).map(|k| at("shoot/8", k)));
+        assert_eq!(group(&sorted, &Options::default()).groups.len(), 2);
+        let mut card: Vec<Shot> = (0..5).map(|k| at("DCIM/100OMSYS", k)).collect();
+        card.extend((5..10).map(|k| at("DCIM/101OMSYS", k)));
+        assert_eq!(group(&card, &Options::default()).groups.len(), 1);
+    }
+
+    #[test]
+    fn a_slow_rail_stays_one_bracket() {
+        // 40 s between frames (long exposures on a rail), a five minute pause, another stack
+        let mut shots: Vec<Shot> = (0..12).map(|k| plain(1000.0 + 40.0 * k as f64)).collect();
+        shots.extend((0..12).map(|k| plain(1800.0 + 40.0 * k as f64)));
+        let g = group(&shots, &Options::default());
+        assert_eq!(g.groups.iter().map(|g| g.frames.len()).collect::<Vec<_>>(), [12, 12], "{:?}", g.links);
+        assert!(g.links[11].reasons.iter().any(|r| r.contains("pause")));
     }
 
     #[test]

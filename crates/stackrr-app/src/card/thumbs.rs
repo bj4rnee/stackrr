@@ -26,10 +26,10 @@ pub struct Visual {
 }
 
 fn decode_preview(m: &FileMeta) -> Result<Option<DynamicImage>> {
-    let Some((at, len)) = m.preview else { return Ok(None) };
+    let Some(e) = m.preview_for(THUMB) else { return Ok(None) };
     let mut f = std::fs::File::open(&m.path)?;
-    f.seek(SeekFrom::Start(at))?;
-    let mut buf = vec![0u8; len as usize];
+    f.seek(SeekFrom::Start(e.at))?;
+    let mut buf = vec![0u8; e.len as usize];
     f.read_exact(&mut buf)?;
     Ok(Some(image::load_from_memory_with_format(&buf, image::ImageFormat::Jpeg)?))
 }

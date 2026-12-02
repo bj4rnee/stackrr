@@ -281,16 +281,33 @@ impl Stack {
     /// subsets share the canvas. The first render of all frames aligns them itself, a first
     /// render of a subset aligns all frames first.
     pub fn render(&mut self, settings: &StackSettings, frames: &[usize], progress: &dyn Progress) -> Result<Output> {
+        self.render_with(settings, frames, None, progress)
+    }
+
+    /// Render `frames` with their `transforms` (one per frame, from a project) instead of the
+    /// stack's alignment, so an output and its strokes come back as they were saved.
+    pub fn render_with(
+        &mut self,
+        settings: &StackSettings,
+        frames: &[usize],
+        transforms: Option<Vec<Transform>>,
+        progress: &dyn Progress,
+    ) -> Result<Output> {
         self.check(frames)?;
+        if transforms.as_ref().is_some_and(|t| t.len() != frames.len()) {
+            bail!("{} transforms for {} frames", transforms.as_ref().map_or(0, Vec::len), frames.len());
+        }
         let key = AlignKey::of(settings);
         let all: Vec<usize> = (0..self.len()).collect();
         let known = match &self.full_align {
+            _ if transforms.is_some() => None,
             Some((k, t)) if *k == key => Some(t.clone()),
             _ if settings.align && frames != all => Some(self.align_full(settings, progress)?),
             _ => None,
         };
+        let given = transforms.is_some();
         let mut params = settings.params();
-        params.transforms = known.as_ref().filter(|t| !t.is_empty()).map(|t| frames.iter().map(|&k| t[k]).collect());
+        params.transforms = transforms.or_else(|| known.as_ref().filter(|t| !t.is_empty()).map(|t| frames.iter().map(|&k| t[k]).collect()));
         let files: Vec<PathBuf> = frames.iter().map(|&k| self.files[k].clone()).collect();
         let job = RenderJob {
             files: files.clone(),
@@ -301,7 +318,7 @@ impl Stack {
             raw_merge: settings.raw_merge(),
         };
         let result = render(&job, progress)?;
-        if known.is_none() && settings.align && !result.transforms.is_empty() {
+        if known.is_none() && !given && settings.align && !result.transforms.is_empty() {
             self.full_align = Some((key, result.transforms.clone()));
         }
         Ok(Output::new(settings.clone(), frames.to_vec(), files, result))

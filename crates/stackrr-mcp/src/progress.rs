@@ -24,6 +24,10 @@ pub struct Reporter {
 }
 
 impl Reporter {
+    fn new(tx: Option<mpsc::UnboundedSender<(f32, String)>>, cancel: Arc<AtomicBool>) -> Self {
+        Self { tx, cancel, last: Mutex::new(None), task: Mutex::new(String::new()), span: Mutex::new((0.0, 1.0)) }
+    }
+
     /// Name the next piece of work and the part `from..to` of the whole call it covers.
     pub fn task(&self, name: &str, from: f32, to: f32) {
         *self.task.lock().unwrap() = name.to_string();
@@ -31,12 +35,14 @@ impl Reporter {
         self.step(from, name);
     }
 
-    /// Report a step of work outside the stacker, `fraction` of the whole call.
+    /// Report a step of work outside the stacker, `fraction` of the whole call. Only progress past
+    /// the last report is sent: MCP wants it to grow with every notification, while parts of a job
+    /// count from 0 again and worker threads report out of order.
     pub fn step(&self, fraction: f32, message: &str) {
         let Some(tx) = &self.tx else { return };
-        let pct = (fraction * 100.0).round() as i32;
+        let pct = (fraction.clamp(0.0, 1.0) * 100.0).round() as i32;
         let mut last = self.last.lock().unwrap();
-        let due = last.is_none_or(|(t, p)| p != pct && (t.elapsed() >= RATE || pct == 100));
+        let due = last.is_none_or(|(t, p)| pct > p && (t.elapsed() >= RATE || pct == 100));
         if due {
             *last = Some((Instant::now(), pct));
             let _ = tx.send((fraction, message.to_string()));
@@ -90,8 +96,7 @@ pub async fn run_heavy<T: Send + 'static>(
             cancel.store(true, Ordering::Relaxed);
         })
     };
-    let reporter =
-        Reporter { tx: forward.as_ref().map(|_| tx), cancel, last: Mutex::new(None), task: Mutex::new(String::new()), span: Mutex::new((0.0, 1.0)) };
+    let reporter = Reporter::new(forward.as_ref().map(|_| tx), cancel);
     let result = tokio::task::spawn_blocking(move || work(&reporter)).await;
     watch.abort();
     if let Some(f) = forward {
@@ -99,4 +104,28 @@ pub async fn run_heavy<T: Send + 'static>(
         let _ = f.await;
     }
     result.unwrap_or_else(|e| Err(anyhow::anyhow!("stackrr stopped: {e}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn progress_only_grows() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let r = Reporter::new(Some(tx), Arc::new(AtomicBool::new(false)));
+        r.task("Loading", 0.0, 0.5);
+        // a part that restarts from 0 and a thread that reports late
+        for f in [0.4, 0.9, 0.1, 0.5, 1.0] {
+            std::thread::sleep(RATE);
+            r.report(Stage::Analyse, f);
+        }
+        r.task("Stacking", 0.5, 1.0);
+        drop(r);
+        let mut sent = Vec::new();
+        while let Ok((f, _)) = rx.try_recv() {
+            sent.push((f * 100.0).round() as i32);
+        }
+        assert_eq!(sent, [0, 20, 45, 50]);
+    }
 }

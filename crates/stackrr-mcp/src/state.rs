@@ -6,18 +6,26 @@ use stackrr_app::output::Output;
 use stackrr_app::settings::StackSettings;
 use stackrr_app::stack::{PreviewOut, Stack};
 use std::collections::VecDeque;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 /// Variants that keep their preview image, per stack. Older ones keep their scores only.
 const PREVIEWS_KEPT: usize = 12;
 /// Full-resolution outputs kept in memory. Older ones are dropped and render again.
 const OUTPUTS_KEPT: usize = 6;
+/// Stacks kept open. Each holds its frames as previews, about 15 MB a frame at 1800 px, so opening
+/// another closes the one used longest ago, with its outputs.
+const STACKS_KEPT: usize = 2;
 
+/// A stack and what tools need to know about it without waiting for a job that works on it.
 pub struct StackEntry {
     pub id: String,
     pub name: String,
+    pub frames: usize,
+    /// Settings new variants start from.
+    pub base: StackSettings,
     pub stack: Arc<Mutex<Stack>>,
+    /// When a tool used it last, in tool calls.
+    used: u64,
 }
 
 pub struct Variant {
@@ -25,27 +33,36 @@ pub struct Variant {
     pub stack: String,
     pub settings: StackSettings,
     pub frames: Vec<usize>,
-    pub score: f32,
     pub preview: Option<Arc<PreviewOut>>,
 }
 
 pub struct OutputEntry {
     pub id: String,
     pub stack: String,
+    /// Fixed when rendered, readable while a job holds the output.
+    pub settings: StackSettings,
+    pub frames: Vec<usize>,
     pub output: Arc<Mutex<Output>>,
-    pub seconds: f64,
-    pub exported: Vec<PathBuf>,
 }
+
+/// How a card was grouped: shortest bracket, the camera's hints, the pause (as bits).
+pub type Grouped = (usize, bool, u64);
 
 #[derive(Default)]
 pub struct Workspace {
-    /// With how they were grouped: shortest bracket and the camera's hints.
-    pub cards: Vec<(String, Arc<Card>, (usize, bool))>,
+    pub cards: Vec<(String, Arc<Card>, Grouped)>,
     /// Handles made so far, per kind.
     counters: std::collections::HashMap<&'static str, usize>,
     pub stacks: Vec<StackEntry>,
     pub variants: Vec<Variant>,
     pub outputs: VecDeque<OutputEntry>,
+    /// Counts uses of stacks, to close the one used longest ago.
+    tick: u64,
+}
+
+/// Whether an output carries strokes. One a job holds right now counts as painted: it may be.
+fn painted(o: &OutputEntry) -> bool {
+    o.output.try_lock().map_or(true, |out| out.edits.is_edited())
 }
 
 impl Workspace {
@@ -55,14 +72,14 @@ impl Workspace {
         format!("{prefix}{n}")
     }
 
-    pub fn add_card(&mut self, card: Card, grouped: (usize, bool)) -> String {
+    pub fn add_card(&mut self, card: Card, grouped: Grouped) -> String {
         let id = self.next("c");
         self.cards.push((id.clone(), Arc::new(card), grouped));
         id
     }
 
     /// The latest scan of `root` grouped the same way.
-    pub fn scanned(&self, root: &std::path::Path, grouped: (usize, bool)) -> Option<(String, Arc<Card>)> {
+    pub fn scanned(&self, root: &std::path::Path, grouped: Grouped) -> Option<(String, Arc<Card>)> {
         self.cards.iter().rev().find(|(_, c, g)| c.root == root && *g == grouped).map(|(id, c, _)| (id.clone(), c.clone()))
     }
 
@@ -70,24 +87,52 @@ impl Workspace {
         self.cards.iter().find(|(c, ..)| c == id).map(|(_, c, _)| c.clone()).ok_or_else(|| format!("no card {id}, scan_folder returns the handle"))
     }
 
-    pub fn add_stack(&mut self, name: String, stack: Stack) -> String {
+    pub fn add_stack(&mut self, name: String, stack: Stack, base: StackSettings) -> String {
         let id = self.next("s");
-        self.stacks.push(StackEntry { id: id.clone(), name, stack: Arc::new(Mutex::new(stack)) });
+        self.tick += 1;
+        let frames = stack.len();
+        self.stacks.push(StackEntry { id: id.clone(), name, frames, base, stack: Arc::new(Mutex::new(stack)), used: self.tick });
+        while self.stacks.len() > STACKS_KEPT {
+            // a stack with painted outputs stays: closing it would lose the strokes
+            let painted: Vec<String> = self.outputs.iter().filter(|o| painted(o)).map(|o| o.stack.clone()).collect();
+            let free = self.stacks.iter().enumerate().filter(|(_, s)| s.id != id && !painted.contains(&s.id));
+            let Some(oldest) = free.min_by_key(|(_, s)| s.used).map(|(i, _)| i) else { break };
+            let closed = self.stacks.remove(oldest).id;
+            for v in self.variants.iter_mut().filter(|v| v.stack == closed) {
+                v.preview = None;
+            }
+            self.outputs.retain(|o| o.stack != closed);
+        }
         id
     }
 
-    pub fn stack(&self, id: &str) -> Result<&StackEntry, String> {
-        self.stacks.iter().find(|s| s.id == id).ok_or_else(|| format!("no stack {id}, open_stack returns the handle"))
+    /// The stack `id`, marked as used now.
+    pub fn stack(&mut self, id: &str) -> Result<&StackEntry, String> {
+        self.tick += 1;
+        let Some(k) = self.stacks.iter().position(|s| s.id == id) else {
+            return Err(if self.made("s", id) {
+                format!("stack {id} was closed to save memory ({STACKS_KEPT} stay open), open it again with open_stack")
+            } else {
+                format!("no stack {id}, open_stack returns the handle")
+            });
+        };
+        self.stacks[k].used = self.tick;
+        Ok(&self.stacks[k])
     }
 
-    pub fn add_variant(&mut self, stack: &str, preview: PreviewOut, score: f32) -> String {
+    /// Whether handle `id` of kind `prefix` was handed out before.
+    fn made(&self, prefix: &str, id: &str) -> bool {
+        let made = self.counters.get(prefix).copied().unwrap_or(0);
+        id.strip_prefix(prefix).and_then(|n| n.parse::<usize>().ok()).is_some_and(|n| n >= 1 && n <= made)
+    }
+
+    pub fn add_variant(&mut self, stack: &str, preview: PreviewOut) -> String {
         let id = self.next("v");
         let v = Variant {
             id: id.clone(),
             stack: stack.into(),
             settings: preview.settings.clone(),
             frames: preview.frames.clone(),
-            score,
             preview: Some(Arc::new(preview)),
         };
         self.variants.push(v);
@@ -113,30 +158,26 @@ impl Workspace {
         self.variants.iter().rev().find(|v| v.stack == stack && v.settings == *settings && v.frames == frames).and_then(|v| v.preview.clone())
     }
 
-    pub fn add_output(&mut self, stack: &str, output: Output, seconds: f64) -> String {
+    pub fn add_output(&mut self, stack: &str, output: Output) -> String {
         let id = self.next("o");
         self.outputs.push_back(OutputEntry {
             id: id.clone(),
             stack: stack.into(),
+            settings: output.settings.clone(),
+            frames: output.frames.clone(),
             output: Arc::new(Mutex::new(output)),
-            seconds,
-            exported: Vec::new(),
         });
+        // the oldest outputs go first, painted ones stay
         while self.outputs.len() > OUTPUTS_KEPT {
-            self.outputs.pop_front();
+            let Some(k) = self.outputs.iter().position(|o| !painted(o)) else { break };
+            self.outputs.remove(k);
         }
         id
     }
 
     pub fn output(&self, id: &str) -> Result<&OutputEntry, String> {
         self.outputs.iter().find(|o| o.id == id).ok_or_else(|| {
-            let made = self.counters.get("o").copied().unwrap_or(0);
-            let dropped = id.strip_prefix('o').and_then(|n| n.parse::<usize>().ok()).is_some_and(|n| n <= made);
-            if dropped { format!("output {id} was dropped to save memory, render it again") } else { format!("no output {id}") }
+            if self.made("o", id) { format!("output {id} was dropped to save memory, render it again") } else { format!("no output {id}") }
         })
-    }
-
-    pub fn output_mut(&mut self, id: &str) -> Option<&mut OutputEntry> {
-        self.outputs.iter_mut().find(|o| o.id == id)
     }
 }

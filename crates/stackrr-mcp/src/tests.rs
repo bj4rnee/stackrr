@@ -44,7 +44,11 @@ impl Fixture {
             let opts = stackrr_io::SaveOptions { bits: 16, ..Default::default() };
             stackrr_io::save_image(&frame(k), &stack.join(format!("f{k}.tif")), &opts).unwrap();
         }
-        let roots = Roots::only(&[&root]);
+        // reads anywhere in the fixture, writes only to out and Pictures, as with --out and --write
+        for w in ["out", "Pictures"] {
+            std::fs::create_dir_all(root.join(w)).unwrap();
+        }
+        let roots = Roots::only(&[&root], &[&root.join("out"), &root.join("Pictures")]);
         let server = Server::new(roots, root.join("out"));
         let (a, b) = tokio::io::duplex(1 << 20);
         tokio::spawn(async move {
@@ -103,7 +107,7 @@ async fn a_stack_goes_from_folder_to_files() {
     let (cmp, images) = f.ok("compare", json!({ "outputs": ["o1"], "count": 1 })).await;
     assert_eq!(images, 1);
     assert!(cmp["regions"][0]["sharpest_frame"].is_number(), "{cmp}");
-    let (ins, images) = f.ok("inspect", json!({ "output": "o1", "rect": { "x": 20, "y": 20, "w": 80, "h": 60 } })).await;
+    let (ins, images) = f.ok("view", json!({ "output": "o1", "rect": { "x": 20, "y": 20, "w": 80, "h": 60 } })).await;
     assert_eq!(images, 1);
     assert!(ins["sharpest_frames"].as_array().is_some_and(|s| !s.is_empty()), "{ins}");
 
@@ -139,7 +143,7 @@ async fn a_folder_is_sorted_into_groups() {
     let (scan, _) = f.ok("scan_folder", json!({ "path": f.path("Stacks") })).await;
     assert_eq!(scan["shots"], N);
     assert_eq!(scan["groups"], 1, "{scan}");
-    let (files, _) = f.ok("card_files", json!({ "card": "c1", "group": "g1" })).await;
+    let (files, _) = f.ok("file_info", json!({ "card": "c1", "group": "g1" })).await;
     assert_eq!(files["rows"].as_array().unwrap().len(), N);
     let (_, images) = f.ok("show_groups", json!({ "card": "c1" })).await;
     assert_eq!(images, 1);
@@ -147,8 +151,14 @@ async fn a_folder_is_sorted_into_groups() {
     assert_eq!(check["rows"][0][0], "g1");
     let (open, _) = f.ok("open_stack", json!({ "card": "c1", "group": "g1" })).await;
     assert_eq!(open["info"]["frames"], N);
-    let (meta, _) = f.ok("file_metadata", json!({ "card": "c1", "shots": [0] })).await;
-    assert!(meta["files"][0]["path"].as_str().is_some_and(|p| p.ends_with("f0.tif")), "{meta}");
+    let (meta, _) = f.ok("file_info", json!({ "card": "c1", "shots": [0], "full": true })).await;
+    assert_eq!(meta["rows"].as_array().unwrap().len(), 1, "{meta}");
+    assert!(meta["metadata"][0]["path"].as_str().is_some_and(|p| p.ends_with("f0.tif")), "{meta}");
+    let (meta, _) = f.ok("file_info", json!({ "files": [f.path("Stacks/synthetic/f1.tif")] })).await;
+    assert!(meta["metadata"][0]["path"].as_str().is_some_and(|p| p.ends_with("f1.tif")), "{meta}");
+    let nine: Vec<String> = (0..9).map(|_| f.path("Stacks/synthetic/f0.tif")).collect();
+    let many = f.call("file_info", json!({ "files": nine })).await;
+    assert_eq!(many.is_error, Some(true));
 }
 
 #[tokio::test]
@@ -200,4 +210,202 @@ async fn brackets_are_archived_verified_and_never_replaced() {
     assert_eq!(twice.is_error, Some(true));
     let bad = f.call("write_note", json!({ "dir": dir, "name": "script.sh", "markdown": "rm -rf" })).await;
     assert_eq!(bad.is_error, Some(true));
+}
+
+#[tokio::test]
+async fn the_stack_used_longest_ago_is_closed() {
+    let f = Fixture::new("evict").await;
+    let folder = f.path("Stacks/synthetic");
+    for _ in 0..2 {
+        f.ok("open_stack", json!({ "folder": folder })).await;
+    }
+    f.ok("render", json!({ "stack": "s1", "settings": { "method": "a" } })).await;
+    // s1 was used after s2, so the third stack closes s2 and keeps s1 with its output
+    f.ok("open_stack", json!({ "folder": folder })).await;
+    let closed = f.call("preview", json!({ "stack": "s2" })).await;
+    assert_eq!(closed.is_error, Some(true));
+    assert!(format!("{:?}", closed.content).contains("closed to save memory"), "{:?}", closed.content);
+    f.ok("compare", json!({ "outputs": ["o1"], "count": 1 })).await;
+}
+
+#[tokio::test]
+async fn writes_go_only_where_the_server_was_told() {
+    let f = Fixture::new("writes").await;
+    f.ok("open_stack", json!({ "folder": f.path("Stacks/synthetic") })).await;
+    f.ok("render", json!({ "stack": "s1", "settings": { "method": "a" } })).await;
+    // readable, but not a write root
+    let read_only = f.call("export", json!({ "output": "o1", "dir": f.path("Stacks/out") })).await;
+    assert_eq!(read_only.is_error, Some(true));
+    let hidden = f.call("write_note", json!({ "dir": f.path("Pictures/.claude"), "name": "CLAUDE.md", "markdown": "x" })).await;
+    assert_eq!(hidden.is_error, Some(true));
+    let escape = f.call("write_note", json!({ "dir": f.path("Pictures/new/../../Stacks"), "name": "a.md", "markdown": "x" })).await;
+    assert_eq!(escape.is_error, Some(true));
+    assert!(!f.root.join("Stacks").join("a.md").exists() && !f.root.join("Pictures").join("new").exists());
+    // the default output folder is writable
+    let (ex, _) = f.ok("export", json!({ "output": "o1" })).await;
+    let out = std::fs::canonicalize(f.root.join("out")).unwrap();
+    assert!(Path::new(ex["written"][0]["path"].as_str().unwrap()).starts_with(&out), "{ex}");
+}
+
+#[tokio::test]
+async fn frames_from_a_card_are_copied_verified_on_export() {
+    let f = Fixture::new("import").await;
+    let card = f.root.join("CARD").join("DCIM").join("100TEST");
+    for k in 0..N {
+        std::fs::copy(f.root.join("Stacks").join("synthetic").join(format!("f{k}.tif")), card.join(format!("f{k}.tif"))).unwrap();
+    }
+    f.ok("open_stack", json!({ "folder": card })).await;
+    f.ok("render", json!({ "stack": "s1", "settings": { "method": "a" } })).await;
+    let dir = f.path("Pictures/stackrr/card");
+    let (ex, _) = f.ok("export", json!({ "output": "o1", "dir": dir, "name": "first" })).await;
+    assert_eq!(ex["sources_copied"], true);
+    let sources = Path::new(&dir).join("sources");
+    for k in 0..N {
+        let name = format!("f{k}.tif");
+        assert_eq!(std::fs::read(card.join(&name)).unwrap(), std::fs::read(sources.join(&name)).unwrap());
+    }
+    // a second export reuses the verified copies, a different file of the same name stops it
+    f.ok("export", json!({ "output": "o1", "dir": dir, "name": "second" })).await;
+    std::fs::write(sources.join("f0.tif"), b"other").unwrap();
+    let clash = f.call("export", json!({ "output": "o1", "dir": dir, "name": "third" })).await;
+    assert_eq!(clash.is_error, Some(true));
+    assert_eq!(std::fs::read(sources.join("f0.tif")).unwrap(), b"other");
+}
+
+#[tokio::test]
+async fn settings_and_order_reach_the_stack() {
+    let f = Fixture::new("settings").await;
+    let settings = json!({ "align": false, "auto_crop": false, "method": "a" });
+    let (open, _) = f.ok("open_stack", json!({ "folder": f.path("Stacks/synthetic"), "order": "name", "reverse": true, "settings": settings })).await;
+    let files: Vec<&str> = open["frames"]["rows"].as_array().unwrap().iter().map(|r| r[1].as_str().unwrap()).collect();
+    assert_eq!(files, ["f3.tif", "f2.tif", "f1.tif", "f0.tif"]);
+    assert_eq!(open["info"]["settings"], "A 8, not aligned, not cropped", "{open}");
+    // variants start from the stack's settings, a variant can change them again
+    let (pv, _) = f.ok("preview", json!({ "stack": "s1", "variants": [{ "method": "d" }, { "method": "c", "align": true }] })).await;
+    assert_eq!(pv["rows"][0][1], "D 4, not aligned, not cropped", "{pv}");
+    assert_eq!(pv["rows"][1][1], "C 4, not cropped", "{pv}");
+    let (r, _) = f.ok("render", json!({ "stack": "s1", "settings": { "limits": { "rotation_deg": 3 } } })).await;
+    assert_eq!(r["label"], "A 8, not aligned, not cropped", "{r}");
+}
+
+#[tokio::test]
+async fn a_project_comes_back_with_its_outputs() {
+    let f = Fixture::new("project").await;
+    f.ok("open_stack", json!({ "folder": f.path("Stacks/synthetic"), "settings": { "hot_pixels": false } })).await;
+    f.ok("render", json!({ "stack": "s1", "settings": { "method": "d" }, "exclude": [3] })).await;
+    f.ok("render", json!({ "stack": "s1", "settings": { "method": "b" } })).await;
+    let dir = f.path("Pictures/project");
+    let (ex, _) = f.ok("export", json!({ "output": "o1", "dir": dir, "name": "bee", "parts": ["project"] })).await;
+    assert_eq!(ex["written"].as_array().unwrap().len(), 1, "{ex}");
+    let (open, _) = f.ok("open_stack", json!({ "project": format!("{dir}/bee.stackrr") })).await;
+    assert_eq!(open["name"], "bee");
+    // the project keeps the settings of the output it was exported from
+    assert_eq!(open["info"]["settings"], "D 4, hot pixels kept", "{open}");
+    let outs = open["project"]["outputs"].as_array().unwrap();
+    assert_eq!(outs.len(), 2, "{open}");
+    assert_eq!((outs[0]["label"].as_str(), outs[0]["frames"].as_u64()), (Some("D 4, hot pixels kept"), Some(N as u64 - 1)));
+    assert_eq!(open["project"]["unchecked_frames"], json!([3]));
+    // the outputs are ready to look at and export again
+    let o = outs[1]["output"].as_str().unwrap();
+    f.ok("view", json!({ "output": o })).await;
+    let ordered = f.call("open_stack", json!({ "project": format!("{dir}/bee.stackrr"), "order": "time" })).await;
+    assert_eq!(ordered.is_error, Some(true));
+}
+
+#[tokio::test]
+async fn every_part_of_an_output_can_be_written() {
+    let f = Fixture::new("parts").await;
+    f.ok("open_stack", json!({ "folder": f.path("Stacks/synthetic") })).await;
+    f.ok("render", json!({ "stack": "s1", "settings": { "method": "b" } })).await;
+    let dir = f.path("Pictures/parts");
+    let parts = json!(["image", "depth", "transforms", "layers", "animation"]);
+    let (ex, _) = f.ok("export", json!({ "output": "o1", "dir": dir, "name": "fly", "format": "png16", "parts": parts })).await;
+    let names: Vec<String> =
+        ex["written"].as_array().unwrap().iter().map(|w| w["path"].as_str().unwrap().rsplit('/').next().unwrap().to_string()).collect();
+    assert_eq!(names, ["fly.png", "fly_depth.tif", "fly_transforms.json", "fly_layers", "fly_animation.webp"], "{ex}");
+    assert_eq!(ex["written"][3]["files"], N, "{ex}");
+    let escape = f.call("export", json!({ "output": "o1", "dir": dir, "name": "../../Stacks/x" })).await;
+    assert_eq!(escape.is_error, Some(true));
+}
+
+#[tokio::test]
+async fn files_outputs_and_frames_can_be_viewed() {
+    let f = Fixture::new("view").await;
+    let file = f.path("Stacks/synthetic/f2.tif");
+    let (whole, images) = f.ok("view", json!({ "file": file, "side": 128 })).await;
+    assert_eq!((images, whole["size"].clone()), (1, json!([W, H])), "{whole}");
+    let (part, _) = f.ok("view", json!({ "file": file, "rect": { "x": 200, "y": 150, "w": 100, "h": 100 } })).await;
+    // clipped to the image
+    assert_eq!(part["rect"], json!({ "x": 200, "y": 150, "w": W - 200, "h": H - 150 }), "{part}");
+    f.ok("open_stack", json!({ "folder": f.path("Stacks/synthetic") })).await;
+    f.ok("render", json!({ "stack": "s1", "settings": { "method": "a" } })).await;
+    let (out, _) = f.ok("view", json!({ "output": "o1" })).await;
+    assert!(out["canvas_rect"]["w"].as_i64().is_some_and(|w| w > 0), "{out}");
+    let (frame, images) = f.ok("view", json!({ "output": "o1", "frame": 1, "rect": { "x": 64, "y": 40, "w": 64, "h": 40 } })).await;
+    assert_eq!((images, frame["file"].as_str()), (1, Some("f1.tif")), "{frame}");
+    let (whole_frame, _) = f.ok("view", json!({ "output": "o1", "frame": 0 })).await;
+    assert_eq!(whole_frame["frame"], 0);
+    let missing = f.call("view", json!({ "output": "o1", "frame": 9 })).await;
+    assert_eq!(missing.is_error, Some(true));
+}
+
+#[test]
+fn deep_stacks_get_smaller_previews() {
+    assert_eq!(crate::ops::preview_side(30), 1800);
+    assert_eq!(crate::ops::preview_side(270), 1800);
+    let side = crate::ops::preview_side(500);
+    assert!((1300..1360).contains(&side), "{side}");
+    assert_eq!(crate::ops::preview_side(100_000), 800);
+}
+
+#[tokio::test]
+async fn workflows_come_as_prompts() {
+    use rmcp::model::GetPromptRequestParams;
+    let f = Fixture::new("prompts").await;
+    let list = f.client.list_all_prompts().await.unwrap();
+    let names: Vec<&str> = list.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names.len(), 3, "{names:?}");
+    for name in ["sort_card", "stack_card", "archive_card"] {
+        assert!(names.contains(&name), "{names:?}");
+    }
+    let mut args = serde_json::Map::new();
+    args.insert("path".into(), json!("/Volumes/CARD"));
+    args.insert("archive".into(), json!("/Volumes/nas/stacks"));
+    let p = f.client.get_prompt(GetPromptRequestParams::new("archive_card").with_arguments(args)).await.unwrap();
+    let text = format!("{:?}", p.messages);
+    assert!(text.contains("/Volumes/CARD") && text.contains("NN-short-description"), "{text}");
+}
+
+#[tokio::test]
+async fn brushes_paint_from_frames_and_come_back_with_projects() {
+    let f = Fixture::new("retouch").await;
+    f.ok("open_stack", json!({ "folder": f.path("Stacks/synthetic") })).await;
+    f.ok("render", json!({ "stack": "s1", "settings": { "method": "a" } })).await;
+    // band 2 is sharp only in frame 2: painting frame 0 there loses the detail, frame 2 brings it back
+    let rect = json!([{ "shape": "rect", "x": 140, "y": 60, "w": 40, "h": 40 }]);
+    let r50 = |v: &Value, when: &str| v["scores"][when][0].as_f64().unwrap();
+    let (lost, images) = f.ok("retouch", json!({ "output": "o1", "action": "copy", "frame": 0, "shapes": rect })).await;
+    assert_eq!(images, 1);
+    assert!(r50(&lost, "after") < r50(&lost, "before") - 0.3, "{lost}");
+    let (back, _) = f.ok("retouch", json!({ "output": "o1", "action": "copy", "frame": 2, "shapes": rect, "hardness": 100 })).await;
+    assert!(r50(&back, "after") > r50(&back, "before") + 0.3, "{back}");
+    assert_eq!(back["strokes"], 2);
+    let (undone, _) = f.ok("retouch", json!({ "output": "o1", "action": "undo" })).await;
+    assert_eq!((undone["strokes"].as_u64(), undone["can_redo"].as_bool()), (Some(1), Some(true)));
+    let (redone, _) = f.ok("retouch", json!({ "output": "o1", "action": "redo" })).await;
+    assert_eq!(redone["strokes"], 2);
+    // a frame outside the output, a clone without offset
+    assert_eq!(f.call("retouch", json!({ "output": "o1", "action": "copy", "frame": 9, "shapes": rect })).await.is_error, Some(true));
+    assert_eq!(f.call("retouch", json!({ "output": "o1", "action": "clone", "shapes": rect })).await.is_error, Some(true));
+    // the strokes travel with the project and are painted again when it opens
+    let dir = f.path("Pictures/retouch");
+    f.ok("export", json!({ "output": "o1", "dir": dir, "name": "painted", "parts": ["image", "project"] })).await;
+    let (open, _) = f.ok("open_stack", json!({ "project": format!("{dir}/painted.stackrr") })).await;
+    assert_eq!(open["project"]["outputs"][0]["strokes"], 2, "{open}");
+    let reopened = open["project"]["outputs"][0]["output"].as_str().unwrap().to_string();
+    let (same, _) = f.ok("view", json!({ "output": reopened, "rect": { "x": 140, "y": 60, "w": 40, "h": 40 } })).await;
+    let (orig, _) = f.ok("view", json!({ "output": "o1", "rect": { "x": 140, "y": 60, "w": 40, "h": 40 } })).await;
+    assert_eq!(same["scores"], orig["scores"], "replayed strokes give the same pixels");
+    let (cleared, _) = f.ok("retouch", json!({ "output": "o1", "action": "clear" })).await;
+    assert_eq!((cleared["strokes"].as_u64(), cleared["can_undo"].as_bool()), (Some(0), Some(false)));
 }

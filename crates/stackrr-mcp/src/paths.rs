@@ -10,33 +10,29 @@ pub struct Roots {
 }
 
 impl Roots {
-    /// Reads under the home folder and mounted volumes, writes under the home folder. `allow` adds
-    /// folders to both, for example a NAS share. With `only_write`, writes go to those folders
-    /// and nowhere else, not even home.
-    pub fn new(allow: &[PathBuf], only_write: &[PathBuf]) -> Result<Self> {
+    /// Reads under the home folder, mounted volumes and `read`. Writes only under `out` and
+    /// `write`: whoever starts the server names every folder it may change.
+    pub fn new(read: &[PathBuf], write: &[PathBuf], out: &Path) -> Result<Self> {
         let home = std::env::home_dir().and_then(|h| std::fs::canonicalize(h).ok());
-        let mut read: Vec<PathBuf> = home.iter().cloned().collect();
-        read.extend(volume_roots());
-        let mut write: Vec<PathBuf> = if only_write.is_empty() { home.into_iter().collect() } else { Vec::new() };
-        for a in allow.iter().chain(only_write) {
-            let c = std::fs::canonicalize(a).with_context(|| format!("{} does not exist", a.display()))?;
-            read.push(c.clone());
-            if only_write.is_empty() || only_write.contains(a) {
-                write.push(c);
-            }
+        let mut r: Vec<PathBuf> = home.into_iter().collect();
+        r.extend(volume_roots());
+        for a in read {
+            r.push(std::fs::canonicalize(a).with_context(|| format!("{} does not exist", a.display()))?);
         }
-        Ok(Self { read, write })
-    }
-
-    /// The folders writes may go to.
-    pub fn write_roots(&self) -> &[PathBuf] {
-        &self.write
+        let mut w = vec![resolve(out)?];
+        for d in write {
+            w.push(std::fs::canonicalize(d).with_context(|| format!("{} does not exist", d.display()))?);
+        }
+        r.extend(w.iter().cloned());
+        Ok(Self { read: r, write: w })
     }
 
     #[cfg(test)]
-    pub fn only(dirs: &[&Path]) -> Self {
-        let dirs: Vec<PathBuf> = dirs.iter().map(|d| std::fs::canonicalize(d).unwrap()).collect();
-        Self { read: dirs.clone(), write: dirs }
+    pub fn only(read: &[&Path], write: &[&Path]) -> Self {
+        let canon = |d: &&Path| std::fs::canonicalize(d).unwrap();
+        let write: Vec<PathBuf> = write.iter().map(canon).collect();
+        let read = read.iter().map(canon).chain(write.iter().cloned()).collect();
+        Self { read, write }
     }
 
     /// The canonical form of an existing `path` the server may read.
@@ -48,21 +44,37 @@ impl Roots {
         Ok(c)
     }
 
-    /// The canonical form of `path`, which need not exist yet, if the server may write there.
+    /// The canonical form of `path`, which need not exist yet, if the server may write there: below
+    /// a write root, not on a camera card and not in a hidden folder or file.
     pub fn writable(&self, path: &Path) -> Result<PathBuf> {
-        let existing = path.ancestors().find(|a| a.exists()).with_context(|| format!("{} has no existing folder", path.display()))?;
-        let rest = path.strip_prefix(existing).unwrap_or(Path::new(""));
-        let base = std::fs::canonicalize(existing)?;
-        // joining an empty rest would add a trailing separator
-        let c = if rest.as_os_str().is_empty() { base } else { base.join(rest) };
+        let c = resolve(path)?;
         if let Some(card) = card_root(&c) {
             bail!("{} is on a camera card ({}). stackrr only reads from cards", c.display(), card.display());
         }
-        if !self.write.iter().any(|r| c.starts_with(r)) {
-            bail!("{} is outside the folders stackrr may write (home, --allow)", c.display());
+        let Some(root) = self.write.iter().find(|r| c.starts_with(r)) else {
+            let roots: Vec<String> = self.write.iter().map(|r| r.display().to_string()).collect();
+            bail!("{} is outside the folders stackrr may write ({}). The server's --write option adds folders", c.display(), roots.join(", "));
+        };
+        let below = c.strip_prefix(root).unwrap_or(Path::new(""));
+        if below.components().any(|x| x.as_os_str().as_encoded_bytes().starts_with(b".")) {
+            bail!("{} is hidden or in a hidden folder, stackrr does not write there", c.display());
         }
         Ok(c)
     }
+}
+
+/// `path` with its existing part canonical, the rest as given. Refuses `..` and `.`: the rest does
+/// not exist yet, so they would only resolve once folders are made, past the root check.
+fn resolve(path: &Path) -> Result<PathBuf> {
+    use std::path::Component;
+    if path.components().any(|c| matches!(c, Component::ParentDir | Component::CurDir)) {
+        bail!("{} has . or .. in it, give the folder itself", path.display());
+    }
+    let existing = path.ancestors().find(|a| a.exists()).with_context(|| format!("{} has no existing folder", path.display()))?;
+    let rest = path.strip_prefix(existing).unwrap_or(Path::new(""));
+    let base = std::fs::canonicalize(existing)?;
+    // joining an empty rest would add a trailing separator
+    Ok(if rest.as_os_str().is_empty() { base } else { base.join(rest) })
 }
 
 /// The root of the camera card `path` is on: the parent of a `DCIM` folder above it, or a mounted
@@ -117,7 +129,7 @@ mod tests {
         let card = root.join("CARD");
         std::fs::create_dir_all(card.join("DCIM").join("100OMSYS")).unwrap();
         std::fs::create_dir_all(root.join("Pictures")).unwrap();
-        let roots = Roots::only(&[&root]);
+        let roots = Roots::only(&[], &[&root]);
         let refused = [
             roots.writable(&card.join("DCIM").join("100OMSYS").join("out.dng")).is_err(),
             roots.writable(&card.join("DCIM").join("new").join("out.dng")).is_err(),
@@ -128,5 +140,29 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(refused, [true, true]);
         assert!(allowed && readable && outside);
+    }
+
+    #[test]
+    fn writes_stay_below_the_write_roots() {
+        let root = std::env::temp_dir().join(format!("stackrr-roots-write-{}", std::process::id()));
+        let (out, other) = (root.join("out"), root.join("other"));
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let roots = Roots::only(&[&other], &[&out]);
+        let ok = roots.writable(&out.join("2026-12-02").join("bee").join("a.dng")).is_ok();
+        let refused = [
+            // read only
+            roots.writable(&other.join("a.md")).is_err(),
+            // hidden folders and files below a root
+            roots.writable(&out.join(".claude").join("CLAUDE.md")).is_err(),
+            roots.writable(&out.join("bee").join(".a.md")).is_err(),
+            // .. in a part that does not exist yet would leave the root once folders are made
+            roots.writable(&out.join("new").join("..").join("..").join("other").join("a.md")).is_err(),
+            roots.writable(&out.join("..").join("other").join("a.md")).is_err(),
+        ];
+        let readable = roots.readable(&other).is_ok();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(ok && readable);
+        assert_eq!(refused, [true; 5]);
     }
 }

@@ -10,7 +10,7 @@ use anyhow::Result;
 use group::{Grouping, Options, Shot};
 use rayon::prelude::*;
 use stackrr_core::{Progress, Stage};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -29,8 +29,67 @@ pub struct Card {
     pub grouping: Grouping,
     /// Files left out, with the reason.
     pub skipped: Skipped,
+    /// Stacked or edited pictures among the shots (another stacker's output, the camera's own
+    /// stack, a cropped export), with the reason: kept out of the brackets.
+    pub results: Vec<(meta::FileMeta, String)>,
     /// Names, sizes and modification times of the files found, see `fingerprint`.
     pub fingerprint: u64,
+}
+
+/// Stacking and editing programs, as they name themselves in Software or ProcessingSoftware.
+const MAKERS: [&str; 18] = [
+    "helicon",
+    "zerene",
+    "stackrr",
+    "photoshop",
+    "lightroom",
+    "affinity",
+    "capture one",
+    "darktable",
+    "rawtherapee",
+    "dxo",
+    "luminar",
+    "gimp",
+    "picolay",
+    "combinez",
+    "chimpstack",
+    "enfuse",
+    "silkypix",
+    "pixelmator",
+];
+
+/// Why a file is the result of stacking or editing rather than a shot, if it is one. `aspects`
+/// holds the shapes of the raws per camera model.
+fn result_reason(m: &meta::FileMeta, aspects: &HashMap<String, Vec<f64>>) -> Option<String> {
+    if let Some(sw) = &m.software {
+        let s = sw.to_ascii_lowercase();
+        if MAKERS.iter().any(|k| s.contains(k)) {
+            return Some(format!("made by {sw}"));
+        }
+    }
+    if m.vendor.as_ref().and_then(|v| v.stacked) == Some(true) {
+        return Some("stacked by the camera".into());
+    }
+    if stackrr_io::is_raw_path(&m.path) {
+        return None;
+    }
+    let folder = m.path.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    let named = ["focused", "stacked", "export", "edited"].iter().any(|k| folder.contains(k));
+    if named || ["output", "outputs", "out", "final", "finals"].contains(&folder.as_str()) {
+        return Some(format!("in the folder {folder}"));
+    }
+    // a picture from a camera whose raws here have another shape: cropped or resized later
+    if let (Some(model), Some(w), Some(h)) = (&m.model, m.width, m.height)
+        && let Some(shapes) = aspects.get(model)
+        && w > 0
+        && h > 0
+    {
+        let a = w.max(h) as f64 / w.min(h) as f64;
+        if shapes.iter().all(|r| (a / r - 1.0).abs() > 0.01) {
+            return Some(format!("{w}x{h}, another shape than the {model} raws here"));
+        }
+    }
+    None
 }
 
 /// Files below `root` worth a look, and the ones left out with the reason.
@@ -116,6 +175,29 @@ pub fn scan(root: &Path, o: &Options, progress: &dyn Progress) -> Result<Card> {
             Err(e) => skipped.push((f, format!("unreadable: {e:#}"))),
         }
     }
+    // stacked and edited pictures stay out of the sequence: their capture time is often a shot's
+    let mut aspects: HashMap<String, Vec<f64>> = HashMap::new();
+    for (meta, _) in items.iter().filter(|(m, _)| stackrr_io::is_raw_path(&m.path)) {
+        if let (Some(model), Some(w), Some(h)) = (&meta.model, meta.width, meta.height)
+            && w > 0
+            && h > 0
+        {
+            let a = w.max(h) as f64 / w.min(h) as f64;
+            let shapes = aspects.entry(model.clone()).or_default();
+            if !shapes.iter().any(|r| (a / r - 1.0).abs() < 1e-3) {
+                shapes.push(a);
+            }
+        }
+    }
+    let mut results = Vec::new();
+    items.retain(|(meta, _)| match result_reason(meta, &aspects) {
+        Some(why) => {
+            results.push((meta.clone(), why));
+            false
+        }
+        None => true,
+    });
+    results.sort_by(|a, b| a.0.path.cmp(&b.0.path));
     // capture order, the file name within the same second
     items.sort_by(|(a, _), (b, _)| a.seconds.unwrap_or(f64::MAX).total_cmp(&b.seconds.unwrap_or(f64::MAX)).then_with(|| a.path.cmp(&b.path)));
     let (shots, thumbs): (Vec<Shot>, Vec<Option<thumbs::Visual>>) = items
@@ -126,7 +208,7 @@ pub fn scan(root: &Path, o: &Options, progress: &dyn Progress) -> Result<Card> {
         })
         .unzip();
     let grouping = group::group(&shots, o);
-    Ok(Card { root: root.to_path_buf(), shots, thumbs, grouping, skipped, fingerprint })
+    Ok(Card { root: root.to_path_buf(), shots, thumbs, grouping, skipped, results, fingerprint })
 }
 
 /// Side of a contact sheet cell: thumbnails fit inside, portrait or landscape.
@@ -193,4 +275,32 @@ pub fn contact_sheet(card: &Card, groups: &[usize], per_group: usize) -> stackrr
     let width = rows.iter().map(Vec::len).max().unwrap_or(0);
     let columns: Vec<String> = (0..width).map(|_| String::new()).collect();
     crate::sheet::grid(&columns, &labels, &rows, (CELL, CELL), 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stacked_and_edited_pictures_are_results() {
+        let meta = |path: &str, w: u32, h: u32, software: Option<&str>| meta::FileMeta {
+            path: PathBuf::from(path),
+            model: Some("OM-1".into()),
+            width: Some(w),
+            height: Some(h),
+            software: software.map(str::to_string),
+            ..Default::default()
+        };
+        let aspects: HashMap<String, Vec<f64>> = [("OM-1".to_string(), vec![5184.0 / 3888.0])].into();
+        let why = |m: &meta::FileMeta| result_reason(m, &aspects);
+        // a stacker's output keeps the camera's EXIF, also as a DNG
+        assert!(why(&meta("a/x.tif", 3550, 4874, Some("Helicon Focus 8.3.0 (Mac)"))).is_some());
+        assert!(why(&meta("a/x.dng", 5184, 3888, Some("Zerene Stacker"))).is_some());
+        // a cropped export, an output folder
+        assert!(why(&meta("a/1.jpg", 3746, 5122, None)).is_some());
+        assert!(why(&meta("a/Focused/x.jpg", 5184, 3888, None)).is_some());
+        // shots: a raw with the camera's firmware as software, a camera JPEG of the raws' shape
+        assert!(why(&meta("a/P1.ORF", 5240, 3912, Some("Version 1.9"))).is_none());
+        assert!(why(&meta("a/P2.JPG", 3888, 5184, None)).is_none());
+    }
 }

@@ -1,24 +1,27 @@
 //! stackrr's tools for AI agents, served over MCP on stdin and stdout.
 
+mod archive;
+mod args;
+mod card;
 mod images;
 mod ops;
 mod paths;
 mod progress;
+mod prompts;
+mod retouch;
 mod state;
 #[cfg(test)]
 mod tests;
 
 use anyhow::Result;
+use args::*;
 use paths::Roots;
-use rmcp::handler::server::{router::tool::ToolRouter, wrapper::Parameters};
+use rmcp::handler::server::{router::prompt::PromptRouter, router::tool::ToolRouter, wrapper::Parameters};
 use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig};
 use rmcp::service::RequestContext;
-use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt, tool, tool_handler, tool_router};
-use schemars::JsonSchema;
-use serde::Deserialize;
+use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt, prompt_handler, tool, tool_handler, tool_router};
 use serde_json::{Value, json};
 use stackrr_app::settings::{ExportFormat, StackSettings};
-use stackrr_core::{Method, Rect};
 use state::Workspace;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -26,24 +29,24 @@ use tokio::sync::Semaphore;
 
 #[derive(clap::Args)]
 pub struct Args {
-    /// Also read and write this folder (default: read home and mounted volumes, write home)
+    /// Also read this folder, repeatable (reads go to home and mounted volumes anyway)
     #[arg(long = "allow", value_name = "DIR")]
     allow: Vec<PathBuf>,
-    /// Where outputs go unless a call names a folder (default: Pictures/stackrr in your home)
+    /// Where outputs go unless a call names a folder, writable (default: Pictures/stackrr in your home)
     #[arg(long, value_name = "DIR")]
     out: Option<PathBuf>,
-    /// Write only below this folder (repeatable): no writes to home or anywhere else
+    /// Also write below this folder, repeatable. Writes go nowhere but here and --out
     #[arg(long = "write", value_name = "DIR")]
     write: Vec<PathBuf>,
 }
 
 /// Serve until the client closes the connection.
 pub fn run(args: Args) -> Result<()> {
-    let roots = Roots::new(&args.allow, &args.write)?;
     let out = match args.out {
         Some(o) => o,
         None => std::env::home_dir().map(|h| h.join("Pictures").join("stackrr")).ok_or_else(|| anyhow::anyhow!("no home folder, pass --out"))?,
     };
+    let roots = Roots::new(&args.allow, &args.write, &out)?;
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     runtime.block_on(async move {
         let server = Server::new(roots, out);
@@ -66,13 +69,14 @@ fn log(line: &str) {
 }
 
 const INSTRUCTIONS: &str = "stackrr focus-stacks brackets of photos (camera raws or TIFF, PNG, JPEG) into one image that is sharp from front to back.
-Sorting a card or a folder of shots: scan_folder reads every file (metadata and embedded previews, about 2 ms a file) and groups them into brackets, each with its evidence, a confidence, odd frames that do not fit (flash did not fire, focus did not move, looks unlike its neighbors) and how it relates to the next group: continues (the focus goes on: one deep stack in two parts or a second attempt, compare before joining and keep them apart when unsure) or repeat (same scene refocused, a second attempt, stack the better one). Photographers often shoot a single separator frame between brackets: singles between groups are boundaries. card_files shows the evidence per shot (times, bracket counter, focus position, similarity to the previous shot, why a split happened). show_groups draws contact sheets with odd frames framed in red. check_groups measures all groups for movement in one call: which stacks are broken and which frames disagree. Groups are a proposal: check uncertain ones. archive_status shows what a folder of bracket folders holds (the next free number, catalog.md, which groups of a card are there already), archive_group copies a bracket into its own folder (verified, with notes and a project), write_note writes a catalog. open_stack with card and group, or with card and explicit shot numbers to join, split or leave out shots.
-Workflow per stack: open_stack (a folder or a list of frames) gives a handle, a frame table and a first scored preview. preview stacks variants from downscaled frames in about a second each and scores them. render makes the best one or two at full resolution. compare shows crops of the regions where they differ, next to the sharpest source frame. export writes the result (DNG for raws by default) and a .stackrr project the stackrr app opens with the same settings.
+Sorting a card or a folder of shots: scan_folder reads every file (metadata and embedded previews, about 2 ms a file) and groups them into brackets, each with its evidence, a confidence, odd frames that do not fit (flash did not fire, focus did not move, looks unlike its neighbors) and how it relates to the next group: continues (the focus goes on: one deep stack in two parts or a second attempt, compare before joining and keep them apart when unsure) or repeat (same scene refocused, a second attempt, stack the better one). Single shots between groups are often separators, test shots or the start of an aborted bracket. file_info shows the evidence per shot, or every tag of a few files. show_groups draws contact sheets with odd frames framed in red. check_groups measures all groups for movement in one call: which stacks are broken and which frames disagree. Groups are a proposal: check uncertain ones. open_stack takes a card with a group, or with shot numbers to join, split or leave out shots.
+Archiving: archive_status lists what a folder of bracket folders holds (numbering, notes, which groups of a card are there already), archive_group copies a bracket into its own folder, verified, with notes and a project, write_note writes a Markdown note such as a catalog. Follow the layout your user describes.
+Workflow per stack: open_stack (a folder, files, a card group or a .stackrr project) gives a handle, a frame table and a first scored preview. Settings given there (alignment limits, crop, hot pixels, raw planes) hold for the stack's variants. preview stacks variants from downscaled frames in about a second each and scores them. render makes the best one or two at full resolution. compare shows crops of the regions where they differ, next to the sharpest source frame. view looks at any image file, an output, or a frame aligned onto an output, whole or as an enlarged region. retouch paints from a source frame where the result lost detail or drew something that is in no frame (compare names the sharpest frame of each region), from another spot, or back to the render; judge its before and after, undo what did not help. export writes the result (DNG for raws by default), a .stackrr project the stackrr app opens with the same settings and outputs, and on request the depth map, layers, an animation and the transforms.
 Frames are numbered from 0 in stack order. Coordinates are full-resolution pixels of the first frame (x right, y down).
 Scores: r50 and r10 are the detail kept (1 = as sharp as the sharpest frame). lost_pct and over_pct are detail pixels lost or overshooting. doubling_pct is detail no single frame explains: doubled hairs, background drawn over the subject. range_pct are pixels brighter or darker than every frame: glare, added contrast, dark rims. grain is the noise in flat areas (1 = an average frame). score ranks variants by priorities you can set from what your user cares about. Halos and taste are judged on compare sheets.
 open_stack reports how well neighboring frames agree where they are sharp: agree_next is [median correlation, % disagreeing], near [1, 0] when the subject held still. A stack that moved doubles structure with every method: say so instead of polishing it, stack the steady runs of frames apart, leave out the moved frames, or prefer B. Fine motion (hairs, small parallax) only shows at full resolution in compare.
-Methods: A short stacks, keeps color. B depth map, smooth surfaces, needs frames in focus order. C pyramid, crossing details, may add glare. D pyramid by local energy, hairs over busy backgrounds, smoothing calms grain.
-Camera cards are read-only. Outputs go to Pictures/stackrr/<capture date>/<stack name> unless a call names a folder.";
+Methods: A short stacks, keeps color. B depth map, smooth surfaces, needs frames in focus order. C pyramid, crossing details, may add glare. D pyramid by local energy, hairs over busy backgrounds, smoothing calms grain. Rails and tripods rarely rotate: a rotation limit of 0 steadies their alignment.
+Camera cards are read-only. Writes go only to the folders the server was started with; outputs go to <output folder>/<capture date>/<stack name> unless a call names a folder.";
 
 struct State {
     roots: Roots,
@@ -85,284 +89,8 @@ struct State {
 #[derive(Clone)]
 pub struct Server {
     tool_router: ToolRouter<Self>,
+    prompt_router: PromptRouter<Self>,
     state: Arc<State>,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-enum MethodArg {
-    /// Weighted average. Short stacks, keeps color and contrast
-    A,
-    /// Depth map. Textures on smooth surfaces, needs the frames in focus order
-    B,
-    /// Pyramid. Crossing details and deep stacks, may add contrast and glare
-    C,
-    /// Pyramid by local energy. Thin hairs over busy backgrounds, smoothing calms grain
-    D,
-}
-
-#[derive(Clone, Debug, Deserialize, JsonSchema)]
-struct VariantArgs {
-    method: MethodArg,
-    /// Methods A and B: 1 to 50, default 8
-    radius: Option<f64>,
-    /// Methods B, C and D: 1 to 10, default 4
-    smoothing: Option<f64>,
-    /// Method B: depth map feathering 0 to 10, default 3
-    feathering: Option<f64>,
-}
-
-impl VariantArgs {
-    fn settings(&self) -> StackSettings {
-        let d = StackSettings::default();
-        StackSettings {
-            method: match self.method {
-                MethodArg::A => Method::A,
-                MethodArg::B => Method::B,
-                MethodArg::C => Method::C,
-                MethodArg::D => Method::D,
-            },
-            radius: self.radius.unwrap_or(d.radius).clamp(1.0, 50.0),
-            smoothing: self.smoothing.unwrap_or(d.smoothing).clamp(1.0, 10.0),
-            feathering: self.feathering.unwrap_or(d.feathering).clamp(0.0, 10.0),
-            ..d
-        }
-    }
-}
-
-/// The variants a preview tries when none are given.
-fn default_variants() -> Vec<StackSettings> {
-    [(MethodArg::A, None), (MethodArg::B, None), (MethodArg::C, Some(4.0)), (MethodArg::D, Some(4.0)), (MethodArg::D, Some(8.0))]
-        .into_iter()
-        .map(|(method, smoothing)| VariantArgs { method, radius: None, smoothing, feathering: None }.settings())
-        .collect()
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-struct OpenStackArgs {
-    /// A folder with one focus bracket, frames in file name order
-    folder: Option<String>,
-    /// Or the frames as files, in stack order
-    files: Option<Vec<String>>,
-    /// Or a card handle from scan_folder, with group or shots
-    card: Option<String>,
-    /// A group of the card, for example "g3"
-    group: Option<String>,
-    /// Or shot numbers of the card (as in card_files), to join groups or leave shots out
-    shots: Option<Vec<usize>>,
-    /// Name of the stack for its output folder, for example "butterfly-3". Default: the first frame's name
-    name: Option<String>,
-    /// Longer side of the previews in pixels, default 1800
-    preview_side: Option<usize>,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-enum ImagesArg {
-    /// No images
-    #[default]
-    None,
-    /// The best variant only
-    Best,
-    /// Every variant
-    All,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-struct PreviewArgs {
-    /// Stack handle from open_stack
-    stack: String,
-    /// Variants to stack, default: A 8, B 8 4, C 4, D 4, D 8
-    variants: Option<Vec<VariantArgs>>,
-    /// Frame numbers to leave out
-    exclude: Option<Vec<usize>>,
-    /// Images to return, default none
-    images: Option<ImagesArg>,
-    /// Longer side of returned images in pixels, default 768
-    image_side: Option<usize>,
-    /// How much each flaw costs in the ranking, from what your user cares about
-    priorities: Option<ops::Priorities>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-struct RenderArgs {
-    /// Stack handle
-    stack: String,
-    /// A preview variant to render at full resolution, for example "v4". It brings its settings and frames
-    variant: Option<String>,
-    /// Or the settings to render
-    settings: Option<VariantArgs>,
-    /// With settings: frame numbers to leave out
-    exclude: Option<Vec<usize>>,
-    /// Longer side of a returned overview image, default none
-    image_side: Option<usize>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-struct RectArgs {
-    x: i32,
-    y: i32,
-    /// Default 160
-    w: Option<i32>,
-    /// Default 120
-    h: Option<i32>,
-}
-
-impl RectArgs {
-    fn rect(&self) -> Rect {
-        Rect { x1: self.x, y1: self.y, x2: self.x + self.w.unwrap_or(160).max(1), y2: self.y + self.h.unwrap_or(120).max(1) }
-    }
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-struct CompareArgs {
-    /// Output handles of one stack, for example ["o1", "o2"]
-    outputs: Vec<String>,
-    /// Regions in canvas pixels. Default: the hard regions, where the outputs differ or lose detail
-    regions: Option<Vec<RectArgs>>,
-    /// How many hard regions, default 4
-    count: Option<usize>,
-    /// Enlargement without smoothing, default 3
-    zoom: Option<usize>,
-    /// Add the sharpest source frame of each region as the last column, default true
-    best_frame: Option<bool>,
-    /// How much each flaw costs in the region scores, from what your user cares about
-    priorities: Option<ops::Priorities>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-struct InspectArgs {
-    /// Output handle
-    output: String,
-    /// Region in canvas pixels, default 160 by 120
-    rect: RectArgs,
-    /// Enlargement without smoothing, default 3
-    zoom: Option<usize>,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-enum FormatArg {
-    /// Raw stacks: the sensor's color mosaic, edited like any raw
-    Dng,
-    /// Raw stacks: demosaiced camera colors, keeps more fine detail
-    DngLinear,
-    Tiff16,
-    Tiff8,
-    Png16,
-    Jpeg,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-struct ExportArgs {
-    /// Output handle
-    output: String,
-    /// Default dng for raw stacks, tiff16 otherwise
-    format: Option<FormatArg>,
-    /// Folder to write to. Default: Pictures/stackrr/<capture date>/<stack name>
-    dir: Option<String>,
-    /// File name, default <first frame>_<settings>
-    name: Option<String>,
-    /// Also write a .stackrr project, default true. Frames from a camera card are copied next to it
-    project: Option<bool>,
-    /// Replace existing files, default false
-    overwrite: Option<bool>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-struct ScanArgs {
-    /// A folder or a card (any folder below DCIM, or the card itself)
-    path: String,
-    /// Shortest bracket, default 3
-    min_frames: Option<usize>,
-    /// Use the camera's bracket counter and focus position where known, default true
-    vendor_hints: Option<bool>,
-    /// Page of the group table, 25 groups per page
-    page: Option<usize>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-struct CardFilesArgs {
-    /// Card handle from scan_folder
-    card: String,
-    /// One group, for example "g3". Default: the whole card
-    group: Option<String>,
-    /// First row, default 0
-    from: Option<usize>,
-    /// Rows, default 60, at most 200
-    count: Option<usize>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-struct ShowGroupsArgs {
-    /// Card handle from scan_folder
-    card: String,
-    /// Groups to show, default all (8 per page)
-    groups: Option<Vec<String>>,
-    /// Shots per group, default 6
-    per_group: Option<usize>,
-    /// Page, default 1
-    page: Option<usize>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-struct ArchiveArgs {
-    /// Card handle from scan_folder
-    card: String,
-    /// A group of the card, for example "g3"
-    group: Option<String>,
-    /// Or shot numbers of the card
-    shots: Option<Vec<usize>>,
-    /// The folder that holds the bracket folders, for example .../stacks/2026/11
-    dir: String,
-    /// The bracket's folder name, for example "03-spider-pink-petal"
-    name: String,
-    /// Markdown for stack.md after the facts, one bullet per point: subject, verdict, recommendation, relations
-    notes: Option<String>,
-    /// Also write a .stackrr project of the copies, default true
-    project: Option<bool>,
-    /// Rewrite an existing stack.md with the facts and these notes, default false
-    replace_notes: Option<bool>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-struct ArchiveStatusArgs {
-    /// The folder that holds the bracket folders, for example .../stacks/2026/11
-    dir: String,
-    /// A card handle: which of its groups are archived there already
-    card: Option<String>,
-    /// Include every stack.md, default false
-    notes: Option<bool>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-struct NoteArgs {
-    /// Folder to write into
-    dir: String,
-    /// File name ending in .md
-    name: String,
-    markdown: String,
-    /// Replace an existing note, default false
-    overwrite: Option<bool>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-struct CheckGroupsArgs {
-    /// Card handle from scan_folder
-    card: String,
-    /// Groups to check, default all
-    groups: Option<Vec<String>>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-struct MetadataArgs {
-    /// Files to read, at most 8
-    files: Option<Vec<String>>,
-    /// Or a card handle with shot numbers
-    card: Option<String>,
-    shots: Option<Vec<usize>>,
-    /// Add exiftool's full dump (if installed), much longer, default false
-    exiftool: Option<bool>,
 }
 
 /// An error for the model, with its causes: "flushing x.partial: Operation timed out".
@@ -379,11 +107,6 @@ fn result(json: Value, pictures: Vec<images::Picture>) -> CallToolResult {
     r
 }
 
-/// Frame numbers of a stack of `n` without `exclude`.
-fn included(n: usize, exclude: &[usize]) -> Vec<usize> {
-    (0..n).filter(|k| !exclude.contains(k)).collect()
-}
-
 macro_rules! tried {
     ($e:expr) => {
         match $e {
@@ -397,47 +120,40 @@ macro_rules! tried {
 impl Server {
     fn new(roots: Roots, out: PathBuf) -> Self {
         let state = State { roots, out, heavy: Semaphore::new(1), ws: Arc::new(Mutex::new(Workspace::default())) };
-        Self { tool_router: Self::tool_router(), state: Arc::new(state) }
+        Self { tool_router: Self::tool_router(), prompt_router: Self::prompt_router(), state: Arc::new(state) }
     }
 
     #[tool(
-        description = "Open a focus bracket: loads downscaled previews (about 2 s for 30 raws), aligns them and stacks a first scored preview. Returns the stack handle and a table of every frame (how much of the detail it is sharpest for, brightness gain, scale, rotation, shift, flags) with frames worth leaving out."
+        description = "Open a focus bracket from a folder, files, a scanned card's group or shots, or a .stackrr project: loads downscaled previews (about 2 s for 30 raws), aligns them and stacks a first scored preview. Returns the stack handle and a table of every frame (how much of the detail it is sharpest for, brightness gain, scale, rotation, shift, flags) with frames worth leaving out. A project also brings back its outputs with their strokes."
     )]
     async fn open_stack(&self, Parameters(a): Parameters<OpenStackArgs>, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, ErrorData> {
         log(&format!("open_stack {a:?}"));
         let st = self.state.clone();
-        let side = a.preview_side.unwrap_or(1800).clamp(400, 4000);
-        // shots of a card become the file list
-        let mut files = a.files.clone();
+        let side = a.preview_side.map(|s| s.clamp(400, 4000));
         let mut name = a.name.clone();
-        if let Some(c) = &a.card {
-            let card = tried!(self.state.ws.lock().unwrap().card(c));
-            let shots: Vec<usize> = match (&a.group, &a.shots) {
-                (Some(g), None) => card.grouping.groups[tried!(ops::parse_group(&card, g))].frames.clone(),
-                (None, Some(s)) => s.clone(),
-                _ => return Ok(tool_error("with card, give group or shots")),
-            };
-            if let Some(bad) = shots.iter().find(|&&i| i >= card.shots.len()) {
-                return Ok(tool_error(format!("shot {bad} does not exist, the card has {}", card.shots.len())));
+        let from = match (&a.folder, &a.files, &a.card, &a.project) {
+            (Some(f), None, None, None) => ops::Frames::Folder(f.clone()),
+            (None, Some(f), None, None) => ops::Frames::Files(f.clone()),
+            (None, None, Some(c), None) => {
+                // shots of a card become the file list, in capture order
+                let card = tried!(self.state.ws.lock().unwrap().card(c));
+                let shots = tried!(card::shots_of(&card, a.group.as_deref(), a.shots.as_deref()));
+                if name.is_none() {
+                    name = a.group.clone().map(|g| format!("{c}-{g}"));
+                }
+                ops::Frames::Files(shots.iter().map(|&i| card.shots[i].meta.path.to_string_lossy().into_owned()).collect())
             }
-            files = Some(shots.iter().map(|&i| card.shots[i].meta.path.to_string_lossy().into_owned()).collect());
-            if name.is_none() {
-                name = a.group.clone().map(|g| format!("{c}-{g}"));
-            }
-        }
-        let folder = a.folder.clone();
+            (None, None, None, Some(p)) => ops::Frames::Project(p.clone()),
+            _ => return Ok(tool_error("give one of folder, files, card (with group or shots) or project")),
+        };
+        let (order, reverse, settings) = (a.order, a.reverse.unwrap_or(false), a.settings.clone());
         let opened = tried!(
-            progress::run_heavy(&self.state.heavy, &ctx, move |p| ops::open_stack(
-                &st.roots,
-                folder.as_deref(),
-                files.as_deref(),
-                name.as_deref(),
-                side,
-                p
-            ))
+            progress::run_heavy(&self.state.heavy, &ctx, move |p| {
+                ops::open_stack(&st.roots, from, order, reverse, settings.as_ref(), name.as_deref(), side, p)
+            })
             .await
         );
-        let ops::Opened { stack, name, baseline, report } = opened;
+        let ops::Opened { stack, name, base, baseline, report, excluded, outputs } = opened;
         let info = json!({
             "frames": stack.len(),
             "raw": stack.raw,
@@ -445,17 +161,30 @@ impl Server {
             "preview": [stack.previews[0].size().0, stack.previews[0].size().1],
             "captured": stack.captured,
             "folder": stack.files[0].parent(),
+            "settings": ops::describe(&base),
         });
         let priorities = ops::Priorities::default();
-        let first =
-            json!({ "label": baseline.settings.label(), "scores": ops::score_row(&baseline.scores, &priorities), "columns": ops::SCORE_COLUMNS });
-        let score = priorities.score(&baseline.scores);
+        let mut first = json!({
+            "label": baseline.settings.label(),
+            "frames": baseline.frames.len(),
+            "scores": ops::score_row(&baseline.scores, &priorities),
+            "columns": ops::SCORE_COLUMNS,
+        });
         let mut ws = self.state.ws.lock().unwrap();
-        let id = ws.add_stack(name.clone(), stack);
-        let vid = ws.add_variant(&id, baseline, score);
-        let mut first = first;
-        first["variant"] = json!(vid);
-        Ok(result(json!({ "stack": id, "name": name, "info": info, "first_preview": first, "frames": report }), Vec::new()))
+        let id = ws.add_stack(name.clone(), stack, base);
+        first["variant"] = json!(ws.add_variant(&id, baseline));
+        let mut json = json!({ "stack": id, "name": name, "info": info, "first_preview": first, "frames": report });
+        if !excluded.is_empty() || !outputs.is_empty() {
+            let outs: Vec<Value> = outputs
+                .into_iter()
+                .map(|(o, strokes)| {
+                    let (label, frames) = (ops::describe(&o.settings), o.frames.len());
+                    json!({ "output": ws.add_output(&id, o), "label": label, "frames": frames, "strokes": strokes })
+                })
+                .collect();
+            json["project"] = json!({ "unchecked_frames": excluded, "outputs": outs });
+        }
+        Ok(result(json, Vec::new()))
     }
 
     #[tool(
@@ -463,16 +192,16 @@ impl Server {
     )]
     async fn preview(&self, Parameters(a): Parameters<PreviewArgs>, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, ErrorData> {
         log(&format!("preview {a:?}"));
-        let stack = tried!(self.state.ws.lock().unwrap().stack(&a.stack).map(|s| s.stack.clone()));
-        let n = stack.lock().unwrap().len();
-        let frames = included(n, a.exclude.as_deref().unwrap_or(&[]));
+        let (stack, n, base) = tried!(self.state.ws.lock().unwrap().stack(&a.stack).map(|s| (s.stack.clone(), s.frames, s.base.clone())));
+        let frames = ops::included(n, a.exclude.as_deref().unwrap_or(&[]));
         let variants: Vec<StackSettings> = match &a.variants {
-            Some(v) if !v.is_empty() => v.iter().map(VariantArgs::settings).collect(),
-            _ => default_variants(),
+            Some(v) if !v.is_empty() => v.iter().map(|v| v.over(&base)).collect(),
+            _ => default_variants(&base),
         };
         let images = a.images.unwrap_or_default();
         let side = a.image_side.unwrap_or(768).clamp(128, 1568);
         let priorities = a.priorities.unwrap_or_default();
+        let frames_used = frames.len();
         let outs = tried!(
             progress::run_heavy(&self.state.heavy, &ctx, move |p| {
                 let mut s = stack.lock().unwrap();
@@ -491,11 +220,11 @@ impl Server {
         let mut ws = self.state.ws.lock().unwrap();
         let mut rows = Vec::new();
         let mut ids = Vec::new();
-        for (o, s) in outs.into_iter().zip(&scores) {
-            let mut row = vec![json!(""), json!(o.settings.label())];
+        for o in outs {
+            let mut row = vec![json!(""), json!(ops::describe(&o.settings))];
             row.extend(ops::score_row(&o.scores, &priorities));
             row.push(json!(o.millis));
-            let id = ws.add_variant(&a.stack, o, *s);
+            let id = ws.add_variant(&a.stack, o);
             row[0] = json!(id);
             ids.push(id);
             rows.push(row);
@@ -507,7 +236,7 @@ impl Server {
         columns.push("ms");
         let json = json!({
             "stack": a.stack,
-            "frames": n - a.exclude.as_ref().map_or(0, |e| e.iter().filter(|&&k| k < n).count()),
+            "frames": frames_used,
             "excluded": a.exclude.unwrap_or_default(),
             "columns": columns,
             "rows": rows,
@@ -518,14 +247,13 @@ impl Server {
     }
 
     #[tool(
-        description = "Render a variant (or settings) at full resolution: about 0.25 s per 20 MP raw frame. Returns the output handle for compare, inspect and export."
+        description = "Render a variant (or settings) at full resolution: about 0.25 s per 20 MP raw frame. Returns the output handle for compare, view and export."
     )]
     async fn render(&self, Parameters(a): Parameters<RenderArgs>, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, ErrorData> {
         log(&format!("render {a:?}"));
         let (stack, settings, frames) = {
-            let ws = self.state.ws.lock().unwrap();
-            let stack = tried!(ws.stack(&a.stack)).stack.clone();
-            let n = stack.lock().unwrap().len();
+            let mut ws = self.state.ws.lock().unwrap();
+            let (stack, n, base) = tried!(ws.stack(&a.stack).map(|s| (s.stack.clone(), s.frames, s.base.clone())));
             match (&a.variant, &a.settings) {
                 (Some(v), None) => {
                     let v = tried!(ws.variant(v));
@@ -534,12 +262,12 @@ impl Server {
                     }
                     (stack, v.settings.clone(), v.frames.clone())
                 }
-                (None, Some(s)) => (stack, s.settings(), included(n, a.exclude.as_deref().unwrap_or(&[]))),
+                (None, Some(s)) => (stack, s.over(&base), ops::included(n, a.exclude.as_deref().unwrap_or(&[]))),
                 _ => return Ok(tool_error("give either variant or settings")),
             }
         };
         let side = a.image_side.unwrap_or(0);
-        let label = settings.label();
+        let label = ops::describe(&settings);
         let rendered = tried!(
             progress::run_heavy(&self.state.heavy, &ctx, move |p| {
                 let mut s = stack.lock().unwrap();
@@ -556,7 +284,7 @@ impl Server {
         let warnings: Vec<Value> = out.result.warnings.iter().map(|w| ops::warning_json(w, &out.files)).collect();
         let frames = out.frames.clone();
         let mut ws = self.state.ws.lock().unwrap();
-        let id = ws.add_output(&a.stack, out, seconds);
+        let id = ws.add_output(&a.stack, out);
         let json = json!({
             "output": id,
             "label": label,
@@ -576,8 +304,8 @@ impl Server {
     async fn compare(&self, Parameters(a): Parameters<CompareArgs>, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, ErrorData> {
         log(&format!("compare {a:?}"));
         let (stack, outputs, previews) = {
-            let ws = self.state.ws.lock().unwrap();
-            let mut outs = Vec::new();
+            let mut ws = self.state.ws.lock().unwrap();
+            let (mut outs, mut previews) = (Vec::new(), Vec::new());
             let mut stack_id: Option<String> = None;
             for id in &a.outputs {
                 let o = tried!(ws.output(id));
@@ -586,16 +314,10 @@ impl Server {
                 }
                 stack_id = Some(o.stack.clone());
                 outs.push((o.id.clone(), o.output.clone()));
+                previews.push(ws.preview_of(&o.stack, &o.settings, &o.frames));
             }
             let Some(sid) = stack_id else { return Ok(tool_error("no outputs given")) };
             let stack = tried!(ws.stack(&sid)).stack.clone();
-            let previews = outs
-                .iter()
-                .map(|(_, o)| {
-                    let o = o.lock().unwrap();
-                    ws.preview_of(&sid, &o.settings, &o.frames)
-                })
-                .collect::<Vec<_>>();
             (stack, outs, previews)
         };
         let regions = a.regions.map(|r| r.iter().map(RectArgs::rect).collect());
@@ -612,22 +334,83 @@ impl Server {
     }
 
     #[tool(
-        description = "Look closely at one region of an output: an enlarged crop with a pixel ruler in canvas coordinates, the source frames that are sharpest there, and the frames the output took there.",
+        description = "Look at an image: any file stackrr reads (a source frame, a camera JPEG, another stacker's result, an export), an output, or a frame aligned onto an output. Whole, or a region enlarged without smoothing with a pixel ruler. A region of an output also lists the source frames sharpest there and the frames the output took there.",
         annotations(read_only_hint = true)
     )]
-    async fn inspect(&self, Parameters(a): Parameters<InspectArgs>, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, ErrorData> {
-        log(&format!("inspect {a:?}"));
-        let (stack, output) = {
-            let ws = self.state.ws.lock().unwrap();
-            let o = tried!(ws.output(&a.output));
-            (tried!(ws.stack(&o.stack)).stack.clone(), o.output.clone())
+    async fn view(&self, Parameters(a): Parameters<ViewArgs>, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        log(&format!("view {a:?}"));
+        let (rect, zoom, side) = (a.rect.as_ref().map(RectArgs::rect), a.zoom.unwrap_or(3), a.side.unwrap_or(1024).clamp(128, 1568));
+        let (mut json, picture) = match (&a.file, &a.output) {
+            (Some(f), None) => {
+                if a.frame.is_some() {
+                    return Ok(tool_error("frame goes with output, not with file"));
+                }
+                let path = tried!(self.state.roots.readable(Path::new(f)));
+                let develop = a.develop.unwrap_or(false);
+                tried!(progress::run_heavy(&self.state.heavy, &ctx, move |_| ops::view_file(&path, rect, zoom, side, develop)).await)
+            }
+            (None, Some(o)) => {
+                let (stack, output) = {
+                    let mut ws = self.state.ws.lock().unwrap();
+                    let (sid, output) = tried!(ws.output(o).map(|o| (o.stack.clone(), o.output.clone())));
+                    (tried!(ws.stack(&sid)).stack.clone(), output)
+                };
+                let frame = a.frame;
+                let (mut json, picture) = tried!(
+                    progress::run_heavy(&self.state.heavy, &ctx, move |p| {
+                        let mut s = stack.lock().unwrap();
+                        let out = output.lock().unwrap();
+                        ops::view_output(&mut s, &out, frame, rect, zoom, side, p)
+                    })
+                    .await
+                );
+                json["output"] = json!(o);
+                (json, picture)
+            }
+            _ => return Ok(tool_error("give file or output")),
         };
-        let (rect, zoom) = (a.rect.rect(), a.zoom.unwrap_or(3));
+        if json.get("zoom").is_none() && rect.is_some() {
+            json["zoom"] = json!(zoom.clamp(1, 8));
+        }
+        Ok(result(json, vec![picture]))
+    }
+
+    #[tool(
+        description = "Paint on an output like the stackrr app's brushes: copy from a source frame (bring back detail the stack lost, remove a halo or a doubled hair; compare names the sharpest frame of each region), clone from another spot, erase back to the render, undo, redo, clear. Shapes in canvas pixels. Returns the region before and after side by side with scores against the sharpest frames there. Strokes go into exports and projects, onto the raw data of a raw stack."
+    )]
+    async fn retouch(&self, Parameters(a): Parameters<RetouchArgs>, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        log(&format!("retouch {a:?}"));
+        let (stack, output) = {
+            let mut ws = self.state.ws.lock().unwrap();
+            let (sid, output) = tried!(ws.output(&a.output).map(|o| (o.stack.clone(), o.output.clone())));
+            (tried!(ws.stack(&sid)).stack.clone(), output)
+        };
+        let action = match a.action {
+            RetouchAction::Copy => retouch::Action::Copy,
+            RetouchAction::Clone => retouch::Action::Clone,
+            RetouchAction::Erase => retouch::Action::Erase,
+            RetouchAction::Undo => retouch::Action::Undo,
+            RetouchAction::Redo => retouch::Action::Redo,
+            RetouchAction::Clear => retouch::Action::Clear,
+        };
+        if action == retouch::Action::Clone && a.offset.is_none() {
+            return Ok(tool_error("clone needs offset: where to paint from, relative to the painted spot"));
+        }
+        let req = retouch::Request {
+            action,
+            frame: a.frame,
+            offset: a.offset.map_or((0.0, 0.0), |o| (o[0], o[1])),
+            shapes: a.shapes.iter().flatten().map(ShapeArgs::shape).collect(),
+            hardness: a.hardness.unwrap_or(50),
+            tolerance: a.tolerance.unwrap_or(100),
+            brightness: a.brightness.unwrap_or(0),
+            zoom: a.zoom.unwrap_or(3),
+        };
         let (mut json, picture) = tried!(
             progress::run_heavy(&self.state.heavy, &ctx, move |p| {
-                let mut s = stack.lock().unwrap();
-                let o = output.lock().unwrap();
-                ops::inspect(&mut s, &o, rect, zoom, p)
+                let s = stack.lock().unwrap();
+                let mut o = output.lock().unwrap();
+                retouch::retouch(&s, &mut o, &req, p)
             })
             .await
         );
@@ -636,29 +419,24 @@ impl Server {
     }
 
     #[tool(
-        description = "Write an output: DNG for raw stacks by default, or TIFF, PNG, JPEG, plus a .stackrr project with the sources, settings, alignment and strokes. Never writes to camera cards, frames from a card are copied next to the project first."
+        description = "Write an output: the image (DNG for raw stacks by default, or TIFF, PNG, JPEG), a .stackrr project the stackrr app opens with the stack's outputs, settings, alignment and strokes, and on request the depth map, the aligned frames as layers, an animation and the transforms. Never writes to camera cards, frames from a card are copied next to a project first."
     )]
     async fn export(&self, Parameters(a): Parameters<ExportArgs>, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, ErrorData> {
         log(&format!("export {a:?}"));
-        let (stack, name, output) = {
-            let ws = self.state.ws.lock().unwrap();
-            let o = tried!(ws.output(&a.output));
-            let s = tried!(ws.stack(&o.stack));
-            (s.stack.clone(), s.name.clone(), o.output.clone())
+        let (stack, name, output, others) = {
+            let mut ws = self.state.ws.lock().unwrap();
+            let (sid, output) = tried!(ws.output(&a.output).map(|o| (o.stack.clone(), o.output.clone())));
+            let others: Vec<_> = ws.outputs.iter().filter(|o| o.stack == sid && o.id != a.output).map(|o| o.output.clone()).collect();
+            let s = tried!(ws.stack(&sid));
+            (s.stack.clone(), s.name.clone(), output, others)
         };
         let st = self.state.clone();
-        let id = a.output.clone();
         let json = tried!(
             progress::run_heavy(&self.state.heavy, &ctx, move |p| {
                 let s = stack.lock().unwrap();
                 let o = output.lock().unwrap();
                 let format = match a.format {
-                    Some(FormatArg::Dng) => ExportFormat::Dng,
-                    Some(FormatArg::DngLinear) => ExportFormat::DngLinear,
-                    Some(FormatArg::Tiff16) => ExportFormat::Tiff16,
-                    Some(FormatArg::Tiff8) => ExportFormat::Tiff8,
-                    Some(FormatArg::Png16) => ExportFormat::Png16,
-                    Some(FormatArg::Jpeg) => ExportFormat::Jpeg,
+                    Some(f) => ExportFormat::from(f),
                     None if s.raw => ExportFormat::Dng,
                     None => ExportFormat::Tiff16,
                 };
@@ -672,13 +450,21 @@ impl Server {
                     Some(d) => PathBuf::from(d),
                     None => ops::default_dir(&st.out, &s, &name),
                 };
-                ops::export(&st.roots, &s, &o, format, &dir, a.name.as_deref(), a.project.unwrap_or(true), a.overwrite.unwrap_or(false), p)
+                // the project keeps every output of the stack, the exported one first
+                let others = others.iter().map(|x| x.lock().unwrap().project_output(|k| k)).collect();
+                let parts = a.parts.clone().unwrap_or_else(|| vec![PartArg::Image, PartArg::Project]);
+                let job = ops::ExportJob {
+                    format,
+                    parts: &parts,
+                    alpha: a.layer_alpha.map_or(stackrr_core::depth::LayerAlpha::Pyramid, Into::into),
+                    dir: &dir,
+                    name: a.name.as_deref(),
+                    overwrite: a.overwrite.unwrap_or(false),
+                };
+                ops::export(&st.roots, &s, &o, others, &job, p)
             })
             .await
         );
-        if let Some(e) = self.state.ws.lock().unwrap().output_mut(&id) {
-            e.exported.extend(json["written"].as_array().into_iter().flatten().filter_map(|w| w["path"].as_str().map(PathBuf::from)));
-        }
         Ok(result(json, Vec::new()))
     }
 
@@ -691,9 +477,10 @@ impl Server {
         let opts = stackrr_app::card::group::Options {
             min_frames: a.min_frames.unwrap_or(3).max(2),
             vendor: a.vendor_hints.unwrap_or(true),
+            gap_s: a.gap_s.unwrap_or(30.0).max(1.0),
             ..Default::default()
         };
-        let grouped = (opts.min_frames, opts.vendor);
+        let grouped = (opts.min_frames, opts.vendor, opts.gap_s.to_bits());
         let page = a.page.unwrap_or(1);
         // a folder scanned before and unchanged since keeps its handle: paging costs no rescan
         if let Ok(root) = self.state.roots.readable(Path::new(&a.path)) {
@@ -701,7 +488,7 @@ impl Server {
             if let Some((id, card)) = known
                 && stackrr_app::card::fingerprint(&root).is_ok_and(|f| f == card.fingerprint)
             {
-                return Ok(result(ops::card_json(&id, &card, page), Vec::new()));
+                return Ok(result(card::card_json(&id, &card, page), Vec::new()));
             }
         }
         let path = a.path.clone();
@@ -716,20 +503,48 @@ impl Server {
         let mut ws = self.state.ws.lock().unwrap();
         let id = ws.add_card(card, grouped);
         let card = ws.card(&id).expect("card was just added");
-        Ok(result(ops::card_json(&id, &card, page), Vec::new()))
+        Ok(result(card::card_json(&id, &card, page), Vec::new()))
     }
 
     #[tool(
-        description = "The evidence per shot of a scanned card: file, time, group, bracket counter, focus position, flash, exposure, time to the previous shot, similarity to it, focus travel and why a split happened there. Of one group, or the whole card in pages.",
+        description = "The evidence per shot of a scanned card (file, time, group, bracket counter, focus position, flash, exposure, time to the previous shot, similarity to it, focus travel and why a split happened there), of one group, some shots or the whole card in pages. Or what stackrr reads from image files. With full: every tag and exiftool's dump, for cameras whose bracket hints stackrr does not know yet.",
         annotations(read_only_hint = true)
     )]
-    async fn card_files(&self, Parameters(a): Parameters<CardFilesArgs>) -> Result<CallToolResult, ErrorData> {
-        let card = tried!(self.state.ws.lock().unwrap().card(&a.card));
-        let group = match &a.group {
-            Some(g) => Some(tried!(ops::parse_group(&card, g))),
-            None => None,
-        };
-        Ok(result(ops::files_json(&card, group, a.from.unwrap_or(0), a.count.unwrap_or(60)), Vec::new()))
+    async fn file_info(&self, Parameters(a): Parameters<FileInfoArgs>, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        log(&format!("file_info {a:?}"));
+        let full = a.full.unwrap_or(false);
+        let mut json = json!({});
+        let mut paths: Vec<PathBuf> = Vec::new();
+        match (&a.card, &a.files) {
+            (Some(c), None) => {
+                let card = tried!(self.state.ws.lock().unwrap().card(c));
+                let list: Vec<usize> = match (&a.group, &a.shots) {
+                    (None, None) => (0..card.shots.len()).collect(),
+                    (g, s) => tried!(card::shots_of(&card, g.as_deref(), s.as_deref())),
+                };
+                json = card::files_json(&card, &list, a.from.unwrap_or(0), a.count.unwrap_or(60));
+                if full {
+                    if list.len() > 8 {
+                        return Ok(tool_error("full reads at most 8 shots, give shots"));
+                    }
+                    paths = list.iter().map(|&i| card.shots[i].meta.path.clone()).collect();
+                }
+            }
+            (None, Some(files)) => {
+                for f in files {
+                    paths.push(tried!(self.state.roots.readable(Path::new(f))));
+                }
+                if paths.is_empty() || paths.len() > 8 {
+                    return Ok(tool_error("give 1 to 8 files"));
+                }
+            }
+            _ => return Ok(tool_error("give card (with group, shots or neither) or files")),
+        }
+        if !paths.is_empty() {
+            let meta = tried!(progress::run_heavy(&self.state.heavy, &ctx, move |_| card::metadata(&paths, full)).await);
+            json["metadata"] = meta;
+        }
+        Ok(result(json, Vec::new()))
     }
 
     #[tool(
@@ -739,7 +554,7 @@ impl Server {
     async fn show_groups(&self, Parameters(a): Parameters<ShowGroupsArgs>, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, ErrorData> {
         let card = tried!(self.state.ws.lock().unwrap().card(&a.card));
         let groups: Vec<usize> = match &a.groups {
-            Some(ids) => tried!(ids.iter().map(|g| ops::parse_group(&card, g)).collect::<anyhow::Result<Vec<_>>>()),
+            Some(ids) => tried!(ids.iter().map(|g| card::parse_group(&card, g)).collect::<anyhow::Result<Vec<_>>>()),
             None => (0..card.grouping.groups.len()).collect(),
         };
         let page = a.page.unwrap_or(1).max(1);
@@ -749,41 +564,10 @@ impl Server {
         }
         let per = a.per_group.unwrap_or(6);
         let pages = groups.len().div_ceil(8);
-        let (mut json, picture) = tried!(progress::run_heavy(&self.state.heavy, &ctx, move |_| ops::groups_sheet(&card, &chosen, per)).await);
+        let (mut json, picture) = tried!(progress::run_heavy(&self.state.heavy, &ctx, move |_| card::groups_sheet(&card, &chosen, per)).await);
         json["page"] = json!(page);
         json["pages"] = json!(pages);
         Ok(result(json, vec![picture]))
-    }
-
-    #[tool(
-        description = "Everything readable about some files: EXIF, vendor bracket hints and every other tag stackrr can read, plus exiftool's full dump when asked and installed. For cameras whose bracket hints stackrr does not know yet.",
-        annotations(read_only_hint = true)
-    )]
-    async fn file_metadata(&self, Parameters(a): Parameters<MetadataArgs>, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, ErrorData> {
-        let mut paths: Vec<PathBuf> = Vec::new();
-        if let Some(c) = &a.card {
-            let card = tried!(self.state.ws.lock().unwrap().card(c));
-            for &i in a.shots.as_deref().unwrap_or(&[]) {
-                match card.shots.get(i) {
-                    Some(s) => paths.push(s.meta.path.clone()),
-                    None => return Ok(tool_error(format!("shot {i} does not exist"))),
-                }
-            }
-        }
-        let st = self.state.clone();
-        let files = a.files.clone().unwrap_or_default();
-        let exiftool = a.exiftool.unwrap_or(false);
-        let json = tried!(
-            progress::run_heavy(&self.state.heavy, &ctx, move |_| {
-                for f in &files {
-                    paths.push(st.roots.readable(Path::new(f))?);
-                }
-                anyhow::ensure!(!paths.is_empty() && paths.len() <= 8, "give 1 to 8 files");
-                ops::metadata(&paths, exiftool)
-            })
-            .await
-        );
-        Ok(result(json!({ "files": json }), Vec::new()))
     }
 
     #[tool(
@@ -793,10 +577,10 @@ impl Server {
         log(&format!("check_groups {a:?}"));
         let card = tried!(self.state.ws.lock().unwrap().card(&a.card));
         let groups: Vec<usize> = match &a.groups {
-            Some(ids) => tried!(ids.iter().map(|g| ops::parse_group(&card, g)).collect::<anyhow::Result<Vec<_>>>()),
+            Some(ids) => tried!(ids.iter().map(|g| card::parse_group(&card, g)).collect::<anyhow::Result<Vec<_>>>()),
             None => (0..card.grouping.groups.len()).collect(),
         };
-        let json = tried!(progress::run_heavy(&self.state.heavy, &ctx, move |p| ops::check_groups(&card, &groups, p)).await);
+        let json = tried!(progress::run_heavy(&self.state.heavy, &ctx, move |p| card::check_groups(&card, &groups, p)).await);
         Ok(result(json, Vec::new()))
     }
 
@@ -806,18 +590,11 @@ impl Server {
     async fn archive_group(&self, Parameters(a): Parameters<ArchiveArgs>, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, ErrorData> {
         log(&format!("archive_group {} {:?} {:?} -> {} / {}", a.card, a.group, a.shots, a.dir, a.name));
         let card = tried!(self.state.ws.lock().unwrap().card(&a.card));
-        let shots: Vec<usize> = match (&a.group, &a.shots) {
-            (Some(g), None) => card.grouping.groups[tried!(ops::parse_group(&card, g))].frames.clone(),
-            (None, Some(s)) if !s.is_empty() => s.clone(),
-            _ => return Ok(tool_error("give group or shots")),
-        };
-        if let Some(bad) = shots.iter().find(|&&i| i >= card.shots.len()) {
-            return Ok(tool_error(format!("shot {bad} does not exist, the card has {}", card.shots.len())));
-        }
+        let shots = tried!(card::shots_of(&card, a.group.as_deref(), a.shots.as_deref()));
         let st = self.state.clone();
         let json = tried!(
             progress::run_heavy(&self.state.heavy, &ctx, move |p| {
-                ops::archive(
+                archive::archive(
                     &st.roots,
                     &card,
                     &shots,
@@ -850,7 +627,7 @@ impl Server {
         };
         let st = self.state.clone();
         let json = tried!(
-            progress::run_heavy(&self.state.heavy, &ctx, move |_| ops::archive_status(
+            progress::run_heavy(&self.state.heavy, &ctx, move |_| archive::archive_status(
                 &st.roots,
                 Path::new(&a.dir),
                 card.as_deref(),
@@ -866,48 +643,16 @@ impl Server {
     )]
     async fn write_note(&self, Parameters(a): Parameters<NoteArgs>) -> Result<CallToolResult, ErrorData> {
         log(&format!("write_note {} / {}", a.dir, a.name));
-        let json = tried!(ops::write_note(&self.state.roots, Path::new(&a.dir), &a.name, &a.markdown, a.overwrite.unwrap_or(false)));
-        Ok(result(json, Vec::new()))
-    }
-
-    #[tool(
-        description = "List the open stacks, their scored variants and the outputs in memory, with their handles.",
-        annotations(read_only_hint = true)
-    )]
-    async fn workspace(&self) -> Result<CallToolResult, ErrorData> {
-        let ws = self.state.ws.lock().unwrap();
-        let stacks: Vec<Value> = ws
-            .stacks
-            .iter()
-            .map(|s| {
-                let st = s.stack.lock().unwrap();
-                json!({ "stack": s.id, "name": s.name, "frames": st.len(), "raw": st.raw, "folder": st.files[0].parent().map(Path::to_path_buf) })
-            })
-            .collect();
-        let variants: Vec<Value> =
-            ws.variants.iter().map(|v| json!([v.id, v.stack, v.settings.label(), v.frames.len(), ops::r(v.score, 3)])).collect();
-        let outputs: Vec<Value> = ws
-            .outputs
-            .iter()
-            .map(|o| {
-                let out = o.output.lock().unwrap();
-                json!({ "output": o.id, "stack": o.stack, "label": out.settings.label(), "frames": out.frames.len(), "seconds": ops::r(o.seconds as f32, 1), "edited": out.edits.is_edited(), "exported": o.exported })
-            })
-            .collect();
-        let json = json!({
-            "write_roots": self.state.roots.write_roots(),
-            "stacks": stacks,
-            "variants": { "columns": ["variant", "stack", "label", "frames", "score"], "rows": variants },
-            "outputs": outputs,
-        });
+        let json = tried!(archive::write_note(&self.state.roots, Path::new(&a.dir), &a.name, &a.markdown, a.overwrite.unwrap_or(false)));
         Ok(result(json, Vec::new()))
     }
 }
 
 #[tool_handler(router = self.tool_router)]
+#[prompt_handler(router = self.prompt_router)]
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_prompts().build())
             .with_server_info(Implementation::new("stackrr", env!("CARGO_PKG_VERSION")))
             .with_instructions(INSTRUCTIONS)
     }

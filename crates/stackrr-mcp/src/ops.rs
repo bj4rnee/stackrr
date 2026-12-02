@@ -1,20 +1,23 @@
 //! The tools' work, run on the job thread. Each returns the JSON for the model and its images.
 
+use crate::args::{OrderArg, PartArg, SettingsArgs};
 use crate::images::{self, Picture};
 use crate::paths::{self, Roots};
 use crate::progress::Reporter;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
-use stackrr_app::export::{Export, default_name};
+use stackrr_app::export::{Export, FramesExport, default_name, shown_depth};
 use stackrr_app::output::Output;
-use stackrr_app::project::{Project, ProjectSource};
+use stackrr_app::project::{Project, ProjectOutput, ProjectSource};
 use stackrr_app::regions::{TILE, measure};
-use stackrr_app::settings::{ExportFormat, SortOrder, StackSettings};
+use stackrr_app::settings::{ExportFormat, StackSettings, natural_cmp};
 use stackrr_app::sheet;
-use stackrr_app::sources::PreviewKind;
+use stackrr_app::sources::{PreviewKind, aligned_regions, aligned_source, load_embedded};
 use stackrr_app::stack::{PreviewOut, Stack};
+use stackrr_core::depth::LayerAlpha;
 use stackrr_core::metrics::{Agreement, Scores, luma};
-use stackrr_core::{Image, Rect, Warning};
+use stackrr_core::{Image, Rect, Transform, Warning};
+use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -24,14 +27,14 @@ use std::time::Instant;
 /// the moved butterfly-2 19 % (preview size, gross motion only, fine motion shows in compare).
 /// The camera's JPEGs read about a quarter higher: on 20 test-card brackets measured both ways
 /// (2026-12-02) these give the same verdict 19 times, the other was 4.6 % developed.
-fn thresholds(kind: PreviewKind) -> (f32, f32) {
+pub(crate) fn thresholds(kind: PreviewKind) -> (f32, f32) {
     match kind {
         PreviewKind::Developed => (0.05, 0.12),
         PreviewKind::Embedded => (0.075, 0.16),
     }
 }
 
-fn kind_name(kind: PreviewKind) -> &'static str {
+pub(crate) fn kind_name(kind: PreviewKind) -> &'static str {
     match kind {
         PreviewKind::Developed => "developed",
         PreviewKind::Embedded => "embedded",
@@ -89,39 +92,169 @@ pub fn score_row(s: &Scores, p: &Priorities) -> Vec<Value> {
     ]
 }
 
-fn name_of(p: &Path) -> String {
+pub(crate) fn name_of(p: &Path) -> String {
     p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// Longer side of previews for `n` frames: 1800 pixels, smaller for deep stacks so their
+/// previews stay near 4 GB (16-bit RGB at 4:3, about 15 MB a frame at 1800).
+pub fn preview_side(n: usize) -> usize {
+    const BUDGET: f64 = 4e9;
+    let per_pixel = 6.0 * 0.75;
+    let side = (BUDGET / (n.max(1) as f64 * per_pixel)).sqrt();
+    (side as usize).clamp(800, 1800)
+}
+
+/// Frame numbers of a stack of `n` without `exclude`.
+pub fn included(n: usize, exclude: &[usize]) -> Vec<usize> {
+    (0..n).filter(|k| !exclude.contains(k)).collect()
+}
+
+/// Where the frames of a stack come from.
+pub enum Frames {
+    Folder(String),
+    Files(Vec<String>),
+    Project(String),
 }
 
 pub struct Opened {
     pub stack: Stack,
     pub name: String,
+    /// Settings new variants start from.
+    pub base: StackSettings,
     pub baseline: PreviewOut,
     pub report: Value,
+    /// Frames a project had unchecked.
+    pub excluded: Vec<usize>,
+    /// A project's outputs rendered again, with how many strokes each got back.
+    pub outputs: Vec<(Output, usize)>,
 }
 
-/// Load and align a stack, stack a first preview with the default settings, and describe every
-/// frame.
-pub fn open_stack(roots: &Roots, folder: Option<&str>, files: Option<&[String]>, name: Option<&str>, side: usize, p: &Reporter) -> Result<Opened> {
-    let files: Vec<PathBuf> = match (folder, files) {
-        (Some(f), None) => stackrr_io::collect_inputs(&[roots.readable(Path::new(f))?])?,
-        (None, Some(list)) if !list.is_empty() => list.iter().map(|f| roots.readable(Path::new(f))).collect::<Result<_>>()?,
-        _ => bail!("give either folder or files"),
+/// `files` in `order`: names compare digits as numbers, capture times fall back to names.
+fn sorted(mut files: Vec<PathBuf>, order: OrderArg, reverse: bool) -> Vec<PathBuf> {
+    let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    match order {
+        OrderArg::Name => files.sort_by(|a, b| natural_cmp(&name(a), &name(b))),
+        OrderArg::Time => {
+            let mut timed: Vec<(Option<f64>, PathBuf)> =
+                files.into_iter().map(|f| (stackrr_app::card::meta::read(&f, false).ok().and_then(|m| m.seconds), f)).collect();
+            timed.sort_by(|(ta, a), (tb, b)| {
+                let by_name = || natural_cmp(&name(a), &name(b));
+                match (ta, tb) {
+                    (Some(x), Some(y)) => x.total_cmp(y).then_with(by_name),
+                    (Some(_), None) => Ordering::Less,
+                    (None, Some(_)) => Ordering::Greater,
+                    (None, None) => by_name(),
+                }
+            });
+            files = timed.into_iter().map(|(_, f)| f).collect();
+        }
+        OrderArg::Given => {}
+    }
+    if reverse {
+        files.reverse();
+    }
+    files
+}
+
+/// Load and align a stack, stack a first preview with its settings, and describe every frame. A
+/// project brings its settings, unchecked frames and outputs, which are rendered again with their
+/// alignment and strokes.
+#[allow(clippy::too_many_arguments)]
+pub fn open_stack(
+    roots: &Roots,
+    from: Frames,
+    order: Option<OrderArg>,
+    reverse: bool,
+    settings: Option<&SettingsArgs>,
+    name: Option<&str>,
+    side: Option<usize>,
+    p: &Reporter,
+) -> Result<Opened> {
+    let (files, project, default_order) = match from {
+        Frames::Folder(f) => (stackrr_io::collect_inputs(&[roots.readable(Path::new(&f))?])?, None, OrderArg::Name),
+        Frames::Files(list) => {
+            ensure!(!list.is_empty(), "no files given");
+            (list.iter().map(|f| roots.readable(Path::new(f))).collect::<Result<_>>()?, None, OrderArg::Given)
+        }
+        Frames::Project(path) => {
+            let path = roots.readable(Path::new(&path))?;
+            ensure!(order.is_none() && !reverse, "a project keeps its frame order, leave out order and reverse");
+            let pr = Project::load(&path)?;
+            let files = pr.sources.iter().map(|s| roots.readable(&s.path)).collect::<Result<_>>().context("a frame of the project")?;
+            (files, Some((path, pr)), OrderArg::Given)
+        }
     };
-    let name =
-        name.map(str::to_string).unwrap_or_else(|| files[0].file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "stack".into()));
-    let settings = StackSettings::default();
-    p.task("Loading previews", 0.0, 0.85);
-    let mut stack = Stack::open(files, side, PreviewKind::Developed, &settings, p)?;
-    p.task("Stacking a first preview", 0.85, 1.0);
-    let all: Vec<usize> = (0..stack.len()).collect();
-    let baseline = stack.preview(&settings, &all, p)?;
-    let report = frame_report(&mut stack);
-    Ok(Opened { stack, name, baseline, report })
+    let files = sorted(files, order.unwrap_or(default_order), reverse);
+    let side = side.unwrap_or_else(|| preview_side(files.len()));
+    let stem = |p: &Path| p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "stack".into());
+    let name = name.map(str::to_string).or_else(|| project.as_ref().map(|(p, _)| stem(p))).unwrap_or_else(|| stem(&files[0]));
+    let saved = project.as_ref().map(|(_, pr)| pr.settings.clone()).unwrap_or_default();
+    let base = settings.map_or_else(|| saved.clone(), |s| s.over(&saved));
+    let excluded: Vec<usize> =
+        project.as_ref().map(|(_, pr)| pr.sources.iter().enumerate().filter(|(_, s)| !s.enabled).map(|(k, _)| k).collect()).unwrap_or_default();
+    let to_render = project.map(|(_, pr)| pr.outputs).unwrap_or_default();
+    let loading = if to_render.is_empty() { 0.85 } else { 0.4 };
+    p.task("Loading previews", 0.0, loading);
+    let mut stack = Stack::open(files, side, PreviewKind::Developed, &base, p)?;
+    p.task("Stacking a first preview", loading, loading + 0.1);
+    let first = Some(included(stack.len(), &excluded)).filter(|f| f.len() >= 2).unwrap_or_else(|| (0..stack.len()).collect());
+    let baseline = stack.preview(&base, &first, p)?;
+    let report = frame_report(&mut stack).json;
+    let mut outputs = Vec::new();
+    let n = to_render.len() as f32;
+    for (i, po) in to_render.into_iter().enumerate() {
+        let from = loading + 0.1 + (0.9 - loading) * i as f32 / n;
+        p.task(&format!("Rendering output {} of the project", i + 1), from, from + (0.9 - loading) / n);
+        let transforms = Some(po.transforms).filter(|t| !t.is_empty());
+        let mut out = stack.render_with(&po.settings, &po.frames, transforms, p)?;
+        out.replay(&po.strokes).context("painting the project's strokes")?;
+        outputs.push((out, po.strokes.len()));
+    }
+    Ok(Opened { stack, name, base, baseline, report, excluded, outputs })
+}
+
+/// A short description of settings: the method's label, plus what differs from the defaults.
+pub fn describe(s: &StackSettings) -> String {
+    let d = StackSettings::default();
+    let mut parts = vec![s.label()];
+    if !s.align {
+        parts.push("not aligned".into());
+    } else if s.limits != d.limits {
+        let l = &s.limits;
+        parts.push(format!("limits shift {}/{} %, scale {} %, rotation {} deg", l.horizontal, l.vertical, l.scale, l.rotation));
+        if !l.brightness {
+            parts.push("brightness not matched".into());
+        }
+    }
+    if !s.auto_crop {
+        parts.push("not cropped".into());
+    }
+    if !s.hot_pixels {
+        parts.push("hot pixels kept".into());
+    }
+    if s.raw_planes {
+        parts.push("raw planes".into());
+    }
+    parts.join(", ")
+}
+
+/// What open_stack and check_groups say about the frames of a stack.
+pub(crate) struct FrameReport {
+    /// The frame table, the agreement and the suggestions, for the model.
+    pub json: Value,
+    /// Share of the compared sharp pixels where neighbors disagree.
+    pub share: Option<f32>,
+    /// still, unsteady, moved or unknown.
+    pub verdict: &'static str,
+    /// Frames on either side of a pair of neighbors that disagree.
+    pub disagreeing: Vec<usize>,
+    /// Frames worth leaving out or checking: kind ("exclude", "exclude or check", "check") and frame.
+    pub suggested: Vec<(&'static str, usize)>,
 }
 
 /// The frame table and the frames worth leaving out, with reasons.
-fn frame_report(stack: &mut Stack) -> Value {
+pub(crate) fn frame_report(stack: &mut Stack) -> FrameReport {
     let n = stack.len();
     let wins = stack.last_reference_mut().map(|r| r.wins()).unwrap_or_default();
     let agree: Vec<Option<Agreement>> = stack.last_reference_mut().map(|r| r.agreement().to_vec()).unwrap_or_default();
@@ -194,22 +327,25 @@ fn frame_report(stack: &mut Stack) -> Value {
         })
         .collect();
     let mut suggest = Vec::new();
+    let mut suggested = Vec::new();
     for (k, f) in flags.iter().enumerate() {
         let why = if f.contains(&"no_focus") {
-            Some("exclude: sharpest nowhere. End frames like this only add blur and halos to C and D")
+            Some(("exclude", "sharpest nowhere. End frames like this only add blur and halos to C and D"))
         } else if f.contains(&"brightness_jump") {
-            Some("exclude or check: brightness differs from its neighbors (flash did not fire?)")
+            Some(("exclude or check", "brightness differs from its neighbors (flash did not fire?)"))
         } else if f.contains(&"moved_after") || f.contains(&"moved_before") {
-            Some(
-                "check: its fine structure disagrees with a neighbor (subject moved or misaligned). C and D double it, A and B less, leaving it out may help",
-            )
+            Some((
+                "check",
+                "its fine structure disagrees with a neighbor (subject moved or misaligned). C and D double it, A and B less, leaving it out may help",
+            ))
         } else if f.contains(&"never_sharpest") {
-            Some("check: sharpest nowhere in the middle of the stack (blurred or a duplicate)")
+            Some(("check", "sharpest nowhere in the middle of the stack (blurred or a duplicate)"))
         } else {
             None
         };
-        if let Some(why) = why {
-            suggest.push(json!({ "frame": k, "file": name_of(&stack.files[k]), "why": why }));
+        if let Some((kind, why)) = why {
+            suggest.push(json!({ "frame": k, "file": name_of(&stack.files[k]), "why": format!("{kind}: {why}") }));
+            suggested.push((kind, k));
         }
     }
     // the share of all compared sharp pixels where neighbors disagree
@@ -220,21 +356,19 @@ fn frame_report(stack: &mut Stack) -> Value {
     }
     let share = (total > 0).then(|| (bad / total as f64) as f32);
     let (still, moved) = thresholds(stack.kind);
-    let verdict = match share {
-        Some(s) if s < still => "still: neighboring frames agree where they are sharp",
-        Some(s) if s < moved => "unsteady: parts disagree between neighbors, expect doubling there, most with C and D",
-        Some(_) => "moved: the subject moved, every method doubles structure. Stack the steady runs of frames apart, or skip the stack",
-        None => "unknown: too little sharp overlap between neighbors",
+    let (verdict, says) = match share {
+        Some(s) if s < still => ("still", "neighboring frames agree where they are sharp"),
+        Some(s) if s < moved => ("unsteady", "parts disagree between neighbors, expect doubling there, most with C and D"),
+        Some(_) => ("moved", "the subject moved, every method doubles structure. Stack the steady runs of frames apart, or skip the stack"),
+        None => ("unknown", "too little sharp overlap between neighbors"),
     };
-    let pairs: Vec<Value> = agree
-        .iter()
-        .enumerate()
-        .filter_map(|(k, a)| a.filter(|a| a.median < 0.4 || a.unsteady > 0.5).map(|a| json!([k, k + 1, r(a.median, 2), r(100.0 * a.unsteady, 0)])))
-        .collect();
-    json!({
+    let disagree: Vec<(usize, Agreement)> =
+        agree.iter().enumerate().filter_map(|(k, a)| a.filter(|a| a.median < 0.4 || a.unsteady > 0.5).map(|a| (k, a))).collect();
+    let pairs: Vec<Value> = disagree.iter().map(|(k, a)| json!([k, k + 1, r(a.median, 2), r(100.0 * a.unsteady, 0)])).collect();
+    let json = json!({
         "agreement": {
             "unsteady_pct": share.map(|s| r(100.0 * s, 1)),
-            "verdict": verdict,
+            "verdict": format!("{verdict}: {says}"),
             "previews": kind_name(stack.kind),
             "still_below_pct": r(100.0 * still, 1),
             "moved_above_pct": r(100.0 * moved, 1),
@@ -244,7 +378,9 @@ fn frame_report(stack: &mut Stack) -> Value {
         "rows": rows,
         "suggested": suggest,
         "warnings": stack.warnings().iter().map(|w| warning_json(w, &stack.files)).collect::<Vec<_>>(),
-    })
+    });
+    let disagreeing = disagree.iter().flat_map(|(k, _)| [*k, k + 1]).collect();
+    FrameReport { json, share, verdict, disagreeing, suggested }
 }
 
 pub fn warning_json(w: &Warning, files: &[PathBuf]) -> Value {
@@ -473,640 +609,214 @@ fn import(stack: &Stack, dir: &Path, p: &Reporter) -> Result<Vec<PathBuf>> {
     for (i, f) in stack.files.iter().enumerate() {
         p.step(0.5 * i as f32 / n, "Copying the frames from the card");
         let dest = to.join(f.file_name().context("frame without a name")?);
-        let size = std::fs::metadata(f)?.len();
-        if std::fs::metadata(&dest).map(|m| m.len()).ok() != Some(size) {
-            std::fs::copy(f, &dest).with_context(|| format!("copying {}", f.display()))?;
-            if std::fs::metadata(&dest)?.len() != size {
-                bail!("copy of {} is incomplete", f.display());
-            }
-        }
+        // verified like an archive copy: an earlier identical copy is kept, a different file of
+        // the same name stops the export
+        crate::archive::copy_verified(f, &dest)?;
         out.push(dest);
     }
     Ok(out)
 }
 
-/// Write an output and its project.
-#[allow(clippy::too_many_arguments)]
-pub fn export(
-    roots: &Roots,
-    stack: &Stack,
-    out: &Output,
-    format: ExportFormat,
-    dir: &Path,
-    name: Option<&str>,
-    project: bool,
-    overwrite: bool,
-    p: &Reporter,
-) -> Result<Value> {
-    let dir = roots.writable(dir)?;
-    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
-    let file = match name {
-        Some(n) if Path::new(n).extension().is_some() => n.to_string(),
-        Some(n) => format!("{n}.{}", format.extension()),
-        None => default_name(&out.files, &out.settings, format.extension(), ""),
+/// Where an export writes and what.
+pub struct ExportJob<'a> {
+    pub format: ExportFormat,
+    pub parts: &'a [PartArg],
+    pub alpha: LayerAlpha,
+    pub dir: &'a Path,
+    pub name: Option<&'a str>,
+    pub overwrite: bool,
+}
+
+/// Write the parts of an output: the image, a project with `others` (the stack's other outputs),
+/// the depth map, layers, an animation, the transforms.
+pub fn export(roots: &Roots, stack: &Stack, out: &Output, others: Vec<ProjectOutput>, job: &ExportJob, p: &Reporter) -> Result<Value> {
+    if let Some(n) = job.name {
+        crate::archive::check_name(n)?;
+    }
+    let dir = roots.writable(job.dir)?;
+    let ext = job.format.extension();
+    let (file, stem) = match job.name {
+        Some(n) if Path::new(n).extension().is_some() => {
+            (n.to_string(), Path::new(n).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default())
+        }
+        Some(n) => (format!("{n}.{ext}"), n.to_string()),
+        None => {
+            let f = default_name(&out.files, &out.settings, ext, "");
+            let stem = f.strip_suffix(&format!(".{ext}")).unwrap_or(&f).to_string();
+            (f, stem)
+        }
     };
-    let path = dir.join(&file);
-    let project_path = path.with_extension(stackrr_app::project::EXTENSION);
-    for f in [&path, &project_path] {
-        if f.exists() && !overwrite && (f == &path || project) {
-            bail!("{} exists, pass overwrite or another name", f.display());
+    let target = |part: PartArg| match part {
+        PartArg::Image => dir.join(&file),
+        PartArg::Project => dir.join(format!("{stem}.{}", stackrr_app::project::EXTENSION)),
+        PartArg::Depth => dir.join(format!("{stem}_depth.tif")),
+        PartArg::Layers => dir.join(format!("{stem}_layers")),
+        PartArg::Animation => dir.join(format!("{stem}_animation.webp")),
+        PartArg::Transforms => dir.join(format!("{stem}_transforms.json")),
+    };
+    let mut parts: Vec<PartArg> = Vec::new();
+    for &part in job.parts {
+        if !parts.contains(&part) {
+            parts.push(part);
         }
     }
-    let t0 = Instant::now();
-    let sources = if project { import(stack, &dir, p)? } else { stack.files.clone() };
-    p.step(0.5, "Writing");
-    Export::new(format, &out.files, &out.settings, &out.result, &out.edits, out.raw.as_ref(), stack.icc.clone()).write(&path)?;
-    let mut written = vec![json!({ "path": path, "bytes": std::fs::metadata(&path)?.len() })];
-    if project {
-        let included: Vec<bool> = (0..stack.len()).map(|k| out.frames.contains(&k)).collect();
-        let pr = Project {
-            version: 1,
-            sources: sources.iter().zip(&included).map(|(s, &enabled)| ProjectSource { path: s.clone(), enabled }).collect(),
-            order: SortOrder::Name,
-            reversed: false,
-            selected: 0,
-            settings: out.settings.clone(),
-            outputs: vec![out.project_output(|k| k)],
-        };
-        pr.save(&project_path)?;
-        written.push(json!({ "path": project_path, "bytes": std::fs::metadata(&project_path)?.len() }));
+    ensure!(!parts.is_empty(), "nothing to write, give parts");
+    for &part in &parts {
+        let t = target(part);
+        if t.exists() && !job.overwrite {
+            bail!("{} exists, pass overwrite or another name", t.display());
+        }
     }
-    let imported = sources.first() != stack.files.first();
+    if parts.contains(&PartArg::Transforms) && out.result.transforms.is_empty() {
+        bail!("this output was not aligned, it has no transforms");
+    }
+    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    let t0 = Instant::now();
+    let mut written = Vec::new();
+    let mut imported = false;
+    let n = parts.len() as f32;
+    for (i, &part) in parts.iter().enumerate() {
+        let path = target(part);
+        p.task(&format!("Writing {}", path.file_name().map(|f| f.to_string_lossy()).unwrap_or_default()), i as f32 / n, (i + 1) as f32 / n);
+        let frames_export = || FramesExport::new(&out.files, &out.settings, &out.result, &out.edits, out.raw.as_ref(), job.alpha, stack.icc.clone());
+        match part {
+            PartArg::Image => {
+                Export::new(job.format, &out.files, &out.settings, &out.result, &out.edits, out.raw.as_ref(), stack.icc.clone()).write(&path)?;
+            }
+            PartArg::Project => {
+                let sources = import(stack, &dir, p)?;
+                imported = sources.first() != stack.files.first();
+                let list = sources.iter().enumerate().map(|(k, s)| ProjectSource { path: s.clone(), enabled: out.frames.contains(&k) }).collect();
+                let mut outputs = vec![out.project_output(|k| k)];
+                outputs.extend(others.iter().map(|o| ProjectOutput {
+                    settings: o.settings.clone(),
+                    frames: o.frames.clone(),
+                    transforms: o.transforms.clone(),
+                    strokes: o.strokes.clone(),
+                }));
+                Project::of(list, out.settings.clone(), outputs).save(&path)?;
+            }
+            PartArg::Depth => {
+                let depth =
+                    shown_depth(&out.edits, out.raw.as_deref()).or_else(|| out.result.depth.clone()).context("this output has no depth map")?;
+                stackrr_io::save_gray16(&depth, &path)?;
+            }
+            PartArg::Layers => {
+                frames_export().write_layers(&path, |_| ())?;
+            }
+            PartArg::Animation => {
+                frames_export().write_animation(&path, |_| ())?;
+            }
+            PartArg::Transforms => stackrr_io::transforms::save_transforms(&path, &out.files, &out.result.transforms)?,
+        }
+        let entry = if path.is_dir() {
+            json!({ "path": path, "files": std::fs::read_dir(&path)?.count() })
+        } else {
+            json!({ "path": path, "bytes": std::fs::metadata(&path)?.len() })
+        };
+        written.push(entry);
+    }
     Ok(json!({ "written": written, "sources_copied": imported, "seconds": r(t0.elapsed().as_secs_f32(), 1) }))
 }
 
-/// Exposure time as photographers write it.
-fn shutter(s: Option<f64>) -> Value {
-    match s {
-        Some(t) if t > 0.0 && t < 0.5 => json!(format!("1/{:.0}", 1.0 / t)),
-        Some(t) => json!(format!("{t:.1} s")),
-        None => Value::Null,
+/// An image cropped to canvas or pixel rectangle `r` with a ruler, or fitted within `side`.
+fn shown(img: &Image, at: (i32, i32), rect: Option<Rect>, zoom: usize, side: usize) -> Result<(Picture, Option<Rect>)> {
+    match rect {
+        Some(r) => {
+            let local = Rect { x1: r.x1 - at.0, y1: r.y1 - at.1, x2: r.x2 - at.0, y2: r.y2 - at.1 };
+            let (x1, y1, x2, y2) = local.clip(img.w, img.h).context("the rectangle misses the image")?;
+            let clip = Rect { x1: x1 as i32, y1: y1 as i32, x2: x2 as i32, y2: y2 as i32 };
+            let covered = Rect { x1: clip.x1 + at.0, y1: clip.y1 + at.1, x2: clip.x2 + at.0, y2: clip.y2 + at.1 };
+            let ruled = sheet::ruled(&img.cropped(clip), (covered.x1, covered.y1), zoom.clamp(1, 8), 20);
+            Ok((images::png(&ruled)?, Some(covered)))
+        }
+        None => Ok((images::jpeg(img, side)?, None)),
     }
 }
 
-fn group_id(g: usize) -> String {
-    format!("g{}", g + 1)
+fn rect_json(r: Option<Rect>) -> Value {
+    r.map_or(Value::Null, |r| json!({ "x": r.x1, "y": r.y1, "w": r.width(), "h": r.height() }))
 }
 
-/// Group number of a handle such as "g3".
-pub fn parse_group(card: &stackrr_app::card::Card, id: &str) -> Result<usize> {
-    let g = id.trim_start_matches(['g', 'G']).parse::<usize>().ok().filter(|&g| g >= 1 && g <= card.grouping.groups.len());
-    g.map(|g| g - 1).with_context(|| format!("no group {id}, the card has g1 to g{}", card.grouping.groups.len()))
-}
-
-/// The card's groups as a table, `page` of 25.
-pub fn card_json(id: &str, card: &stackrr_app::card::Card, page: usize) -> Value {
-    const PER: usize = 25;
-    let name = |i: usize| name_of(&card.shots[i].meta.path);
-    let groups = &card.grouping.groups;
-    let pages = groups.len().div_ceil(PER).max(1);
-    let page = page.clamp(1, pages);
-    let rows: Vec<Value> = groups
-        .iter()
-        .enumerate()
-        .skip((page - 1) * PER)
-        .take(PER)
-        .map(|(k, g)| {
-            let first = &card.shots[g.frames[0]].meta;
-            let last = &card.shots[*g.frames.last().unwrap_or(&g.frames[0])].meta;
-            let secs = first.seconds.zip(last.seconds).map(|(a, b)| r((b - a) as f32, 1));
-            let flash = g.frames.iter().filter(|&&i| card.shots[i].meta.flash_fired == Some(true)).count();
-            json!([
-                group_id(k),
-                g.frames.len(),
-                name(g.frames[0]),
-                name(*g.frames.last().unwrap_or(&g.frames[0])),
-                g.frames[0],
-                first.time,
-                secs,
-                first.model,
-                first.lens,
-                first.f_number.map(|f| r(f as f32, 1)),
-                shutter(first.exposure_s),
-                first.iso,
-                format!("{flash}/{}", g.frames.len()),
-                r(g.confidence, 2),
-                g.evidence.join("; "),
-                g.notes,
-                g.odd.iter().map(|(i, why)| json!([i, name(*i), why])).collect::<Vec<_>>(),
-                g.may_join_next,
-            ])
-        })
-        .collect();
-    let mut skipped: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
-    for (_, why) in &card.skipped {
-        *skipped.entry(why.split(':').next().unwrap_or(why)).or_insert(0) += 1;
-    }
-    let singles: Vec<Value> = card.grouping.singles.iter().take(60).map(|&i| json!([i, name(i), card.shots[i].meta.time])).collect();
-    json!({
-        "card": id,
-        "root": card.root,
-        "shots": card.shots.len(),
-        "groups": groups.len(),
-        "singles": card.grouping.singles.len(),
-        "skipped": skipped,
-        "table": {
-            "columns": ["group", "frames", "first", "last", "first_shot", "start", "seconds", "camera", "lens", "f", "exposure", "iso", "flash", "confidence", "evidence", "notes", "odd", "next_group"],
-            "rows": rows,
-        },
-        "single_shots": if page == 1 { json!({ "columns": ["shot", "file", "time"], "rows": singles }) } else { json!("listed on page 1") },
-        "page": page,
-        "pages": pages,
-    })
-}
-
-/// The evidence per shot: metadata, bracket hints and the link to the previous shot, `count` from
-/// `from` or of one group.
-pub fn files_json(card: &stackrr_app::card::Card, group: Option<usize>, from: usize, count: usize) -> Value {
-    let list: Vec<usize> = match group {
-        Some(g) => card.grouping.groups[g].frames.clone(),
-        None => (0..card.shots.len()).collect(),
+/// Any image file the server reads: whole (a raw as its embedded JPEG unless `develop`) or a region
+/// in its own pixels, developed.
+pub fn view_file(path: &Path, rect: Option<Rect>, zoom: usize, side: usize, develop: bool) -> Result<(Value, Picture)> {
+    let raw = stackrr_io::is_raw_path(path);
+    let embedded = if raw && rect.is_none() && !develop { load_embedded(path, side).ok().flatten() } else { None };
+    let (img, size, how) = match embedded {
+        Some(pv) => (pv.frame.image, pv.size, "the camera's embedded JPEG (regions develop the raw, which can be a few pixels smaller)"),
+        None if raw => {
+            let file = stackrr_raw::decode(path)?;
+            let look = stackrr_raw::camera_look(&file);
+            let o = file.orientation();
+            let full = file.image.crop_area.map(|r| (r.d.w, r.d.h)).unwrap_or((file.image.width, file.image.height));
+            // a region needs every pixel, a whole view only its size
+            let img = match rect {
+                Some(_) => stackrr_raw::develop(&file.image, &look, None)?,
+                None => stackrr_raw::develop_binned(&file.image, &look, Some(side))?,
+            };
+            (img.oriented(o), o.display_size(full.0, full.1), "developed with the camera's white balance and tone curve")
+        }
+        None => {
+            let f = stackrr_io::load_frame(path)?;
+            let size = (f.image.w, f.image.h);
+            (f.image, size, "as stored")
+        }
     };
-    let group_of = |i: usize| card.grouping.groups.iter().position(|g| g.frames.contains(&i)).map(group_id);
-    let rows: Vec<Value> = list
-        .iter()
-        .skip(from)
-        .take(count.clamp(1, 200))
-        .map(|&i| {
-            let m = &card.shots[i].meta;
-            let v = m.vendor.clone().unwrap_or_default();
-            let link = (i > 0).then(|| &card.grouping.links[i - 1]);
-            json!([
-                i,
-                name_of(&m.path),
-                m.time,
-                group_of(i),
-                v.shot,
-                v.focus_step,
-                v.focus_distance_m.map(|d| r(d as f32, 3)),
-                m.flash_fired,
-                shutter(m.exposure_s),
-                m.f_number.map(|f| r(f as f32, 1)),
-                m.iso,
-                link.and_then(|l| l.dt).map(|d| r(d as f32, 1)),
-                link.and_then(|l| l.similarity).map(|s| r(s, 2)),
-                link.and_then(|l| l.travel).map(|t| r(t, 2)),
-                link.map(|l| l.reasons.join("; ")).filter(|s| !s.is_empty()),
-            ])
-        })
-        .collect();
-    json!({
-        "columns": ["shot", "file", "time", "group", "bracket_shot", "focus_step", "focus_m", "flash", "exposure", "f", "iso", "dt_prev", "similar_prev", "travel_prev", "split_before"],
-        "rows": rows,
-        "from": from,
-        "total": list.len(),
-    })
-}
-
-/// Contact sheets of groups, at most 8 per sheet.
-pub fn groups_sheet(card: &stackrr_app::card::Card, groups: &[usize], per_group: usize) -> Result<(Value, Picture)> {
-    let img = stackrr_app::card::contact_sheet(card, groups, per_group);
-    let picture = images::png(&img)?;
-    let json = json!({ "groups": groups.iter().map(|&g| group_id(g)).collect::<Vec<_>>(), "image": picture.info(), "note": "odd frames have a red frame, captions are file names" });
+    let (picture, covered) = shown(&img, (0, 0), rect, zoom, side)?;
+    let json = json!({
+        "file": path,
+        "size": [size.0, size.1],
+        "shown": how,
+        "rect": rect_json(covered),
+        "image": picture.info(),
+    });
     Ok((json, picture))
 }
 
-/// Everything readable about files: stackrr's reader, and exiftool's full dump when asked and
-/// installed.
-pub fn metadata(paths: &[PathBuf], exiftool: bool) -> Result<Value> {
-    let mut out = Vec::new();
-    for p in paths {
-        let m = stackrr_app::card::meta::read(p, true)?;
-        let mut v = serde_json::to_value(&m)?;
-        if exiftool {
-            let dump = std::process::Command::new("exiftool").args(["-j", "-n", "-G1", "-a"]).arg(p).output();
-            v["exiftool"] = match dump {
-                Ok(o) if o.status.success() => serde_json::from_slice::<Value>(&o.stdout).map(|j| j[0].clone()).unwrap_or(Value::Null),
-                _ => json!("exiftool is not installed"),
-            };
-        }
-        out.push(v);
-    }
-    Ok(json!(out))
-}
-
-/// Frame numbers folded into ranges: "3, 7-9, 12".
-fn ranges(mut v: Vec<usize>) -> String {
-    v.sort_unstable();
-    v.dedup();
-    let mut out: Vec<String> = Vec::new();
-    let mut i = 0;
-    while i < v.len() {
-        let mut j = i;
-        while j + 1 < v.len() && v[j + 1] == v[j] + 1 {
-            j += 1;
-        }
-        out.push(if j > i { format!("{}-{}", v[i], v[j]) } else { v[i].to_string() });
-        i = j + 1;
-    }
-    out.join(", ")
-}
-
-/// Load, align and measure groups of a card one after the other, without stacking: per group
-/// the agreement verdict, the frames that disagree with a neighbor and the suggested exclusions.
-pub fn check_groups(card: &stackrr_app::card::Card, groups: &[usize], p: &Reporter) -> Result<Value> {
-    let settings = StackSettings::default();
-    let mut rows = Vec::new();
-    let n = groups.len().max(1) as f32;
-    for (k, &g) in groups.iter().enumerate() {
-        p.task(&format!("Checking g{}", g + 1), k as f32 / n, (k + 1) as f32 / n);
-        let files: Vec<PathBuf> = card.grouping.groups[g].frames.iter().map(|&i| card.shots[i].meta.path.clone()).collect();
-        let row = (|| -> Result<Value> {
-            let mut stack = Stack::open(files, 1800, PreviewKind::Embedded, &settings, p)?;
-            let all: Vec<usize> = (0..stack.len()).collect();
-            stack.analyze(&settings, &all, p)?;
-            let report = frame_report(&mut stack);
-            let ag = &report["agreement"];
-            let moved: Vec<usize> = ag["disagreeing_pairs"]["rows"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .flat_map(|r| [r[0].as_u64().unwrap_or(0) as usize, r[1].as_u64().unwrap_or(0) as usize])
-                .collect();
-            // suggestions folded per kind: {"exclude": "0-22", "check": "24, 28-33"}
-            let mut by_kind: std::collections::BTreeMap<String, Vec<usize>> = std::collections::BTreeMap::new();
-            for s in report["suggested"].as_array().into_iter().flatten() {
-                let kind = s["why"].as_str().unwrap_or("").split(':').next().unwrap_or("").to_string();
-                by_kind.entry(kind).or_default().push(s["frame"].as_u64().unwrap_or(0) as usize);
-            }
-            let suggested: serde_json::Map<String, Value> = by_kind.into_iter().map(|(k, v)| (k, json!(ranges(v)))).collect();
-            Ok(json!([
-                group_id(g),
-                stack.len(),
-                ag["unsteady_pct"],
-                ag["verdict"].as_str().unwrap_or("").split(':').next(),
-                ranges(moved),
-                suggested,
-                kind_name(stack.kind)
-            ]))
-        })();
-        rows.push(row.unwrap_or_else(|e| json!([group_id(g), Value::Null, Value::Null, format!("failed: {e:#}"), "", {}, Value::Null])));
-        if stackrr_core::Progress::is_cancelled(p) {
-            bail!("canceled");
-        }
-    }
-    Ok(json!({
-        "columns": ["group", "frames", "unsteady_pct", "verdict", "disagreeing_frames", "suggested", "previews"],
-        "rows": rows,
-        "note": "frame numbers count within each group, as open_stack and preview use them. suggested lists frames by kind: exclude (sharpest nowhere at an end, flash), check (disagrees with a neighbor, blurred or duplicate). previews: embedded are the camera's JPEGs (still below 7.5 %, moved above 16 %), developed are raws developed like the result (5 %, 12 %), open_stack measures on those",
-    }))
-}
-
-/// Read size for copies and hashes. Uncached reads from the SMB share of 2026-12-02 ran at 2 MB/s
-/// in 1 MB requests and 4.5 MB/s in 16 MB ones.
-const CHUNK: usize = 16 << 20;
-
-/// `path` opened to read past this machine's file cache where the system allows it, so a read
-/// back shows what the drive holds rather than what was just written to it.
-fn open_uncached(path: &Path) -> Result<std::fs::File> {
-    let f = std::fs::File::open(path).with_context(|| format!("reading {}", path.display()))?;
-    #[cfg(target_os = "macos")]
-    {
-        use std::os::fd::AsRawFd;
-        // SAFETY: fcntl with an integer argument on a descriptor owned by `f`
-        unsafe { libc::fcntl(f.as_raw_fd(), libc::F_NOCACHE, 1) };
-    }
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::fd::AsRawFd;
-        // SAFETY: drops the file's clean pages from the cache, on a descriptor owned by `f`
-        unsafe { libc::posix_fadvise(f.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
-    }
-    Ok(f)
-}
-
-/// Hash and length of a file's content.
-fn content_hash(path: &Path, uncached: bool) -> Result<(u64, u64)> {
-    use std::hash::Hasher;
-    use std::io::Read;
-    let mut f = if uncached { open_uncached(path)? } else { std::fs::File::open(path).with_context(|| format!("reading {}", path.display()))? };
-    let mut h = std::hash::DefaultHasher::new();
-    let mut buf = vec![0u8; CHUNK];
-    let mut n = 0u64;
-    loop {
-        let k = f.read(&mut buf)?;
-        if k == 0 {
-            break;
-        }
-        h.write(&buf[..k]);
-        n += k as u64;
-    }
-    Ok((h.finish(), n))
-}
-
-/// Flush `f` to its drive. SMB shares refuse the full flush macOS asks for (F_FULLFSYNC gives
-/// ENOTSUP), a plain fsync still pushes the data to the server. Where no flush exists at all, the
-/// uncached read back is the check.
-fn flush(f: &std::fs::File) -> std::io::Result<()> {
-    #[cfg(unix)]
-    let unsupported = |e: &std::io::Error| {
-        e.kind() == std::io::ErrorKind::Unsupported || matches!(e.raw_os_error(), Some(c) if c == libc::ENOTSUP || c == libc::EOPNOTSUPP)
-    };
-    match f.sync_all() {
-        #[cfg(unix)]
-        Err(e) if unsupported(&e) => {
-            use std::os::fd::AsRawFd;
-            // SAFETY: fsync on a descriptor borrowed from `f`
-            if unsafe { libc::fsync(f.as_raw_fd()) } == 0 {
-                return Ok(());
-            }
-            let e = std::io::Error::last_os_error();
-            if unsupported(&e) { Ok(()) } else { Err(e) }
-        }
-        r => r,
-    }
-}
-
-/// Copy `src` to `dst` through `dst.partial`, flush it, keep the modification time, then read the
-/// copy back past the cache and compare hashes. Returns the bytes copied, 0 when an identical copy
-/// is already there. A different file at `dst` is never replaced.
-fn copy_verified(src: &Path, dst: &Path) -> Result<u64> {
-    use std::hash::Hasher;
-    use std::io::{Read, Write};
-    if dst.exists() {
-        if content_hash(src, false)? == content_hash(dst, true)? {
-            return Ok(0);
-        }
-        bail!("{} exists with other content and is left as it is", dst.display());
-    }
-    let name = dst.file_name().context("no file name")?.to_string_lossy().into_owned();
-    let partial = dst.with_file_name(format!("{name}.partial"));
-    let copied = (|| -> Result<(u64, u64)> {
-        let mut r = std::fs::File::open(src).with_context(|| format!("reading {}", src.display()))?;
-        let mut w = std::fs::File::create(&partial).with_context(|| format!("creating {}", partial.display()))?;
-        let mut h = std::hash::DefaultHasher::new();
-        let mut buf = vec![0u8; CHUNK];
-        let mut n = 0u64;
-        loop {
-            let k = r.read(&mut buf)?;
-            if k == 0 {
-                break;
-            }
-            h.write(&buf[..k]);
-            w.write_all(&buf[..k]).with_context(|| format!("writing {}", partial.display()))?;
-            n += k as u64;
-        }
-        flush(&w).with_context(|| format!("flushing {}", partial.display()))?;
-        drop(w);
-        if let Ok(t) = std::fs::metadata(src).and_then(|m| m.modified()) {
-            let _ = std::fs::File::options().write(true).open(&partial).and_then(|f| f.set_modified(t));
-        }
-        std::fs::rename(&partial, dst).with_context(|| format!("renaming {}", partial.display()))?;
-        Ok((h.finish(), n))
-    })();
-    let (hash, n) = match copied {
-        Ok(v) => v,
-        Err(e) => {
-            // our own temp file, never anything that was there before
-            let _ = std::fs::remove_file(&partial);
-            return Err(e);
-        }
-    };
-    if content_hash(dst, true)? != (hash, n) {
-        // our own copy, just written and wrong: it must not stay in an archive looking complete
-        let _ = std::fs::remove_file(dst);
-        bail!("the copy of {} differs from its source after writing, check the target drive", src.display());
-    }
-    Ok(n)
-}
-
-/// Today's date where this machine is.
-fn today() -> String {
-    chrono::Local::now().format("%Y-%m-%d").to_string()
-}
-
-/// The facts of a bracket as Markdown, for its folder.
-fn bracket_md(name: &str, card: &stackrr_app::card::Card, shots: &[usize], notes: Option<&str>) -> String {
-    let m = |i: usize| &card.shots[i].meta;
-    let (first, last) = (m(shots[0]), m(*shots.last().unwrap_or(&shots[0])));
-    let file = |i: usize| name_of(&m(i).path);
-    let focus = |i: usize| m(i).vendor.as_ref().and_then(|v| v.focus_step);
-    let flash = shots.iter().filter(|&&i| m(i).flash_fired == Some(true)).count();
-    let mut lines = vec![
-        format!("# {name}"),
-        String::new(),
-        "| | |".into(),
-        "|---|---|".into(),
-        format!("| Shot | {} to {} |", first.time.as_deref().unwrap_or("?"), last.time.as_deref().unwrap_or("?")),
-        format!("| Camera | {} {} |", first.model.as_deref().unwrap_or("?"), first.lens.as_deref().map(|l| format!("with {l}")).unwrap_or_default()),
-        format!(
-            "| Exposure | f/{} {} ISO {}, flash on {flash} of {} frames |",
-            first.f_number.map_or("?".into(), |f| format!("{f:.1}")),
-            shutter(first.exposure_s).as_str().unwrap_or("?"),
-            first.iso.map_or("?".into(), |i| format!("{i:.0}")),
-            shots.len()
-        ),
-        format!("| Frames | {} ({} to {}) |", shots.len(), file(shots[0]), file(*shots.last().unwrap_or(&shots[0]))),
-    ];
-    if let (Some(a), Some(b)) = (focus(shots[0]), focus(*shots.last().unwrap_or(&shots[0]))) {
-        let drive = first.vendor.as_ref().and_then(|v| v.drive.clone()).unwrap_or_default();
-        lines.push(format!("| Bracket | {drive}, focus position {a} to {b} |"));
-    }
-    lines.push(format!("| Source | {} |", first.path.parent().map(|p| p.display().to_string()).unwrap_or_default()));
-    lines.push(format!("| Archived | {} by stackrr {} |", today(), env!("CARGO_PKG_VERSION")));
-    if let Some(n) = notes.filter(|n| !n.trim().is_empty()) {
-        lines.push(String::new());
-        lines.push(n.trim().to_string());
-    }
-    lines.push(String::new());
-    lines.join("\n")
-}
-
-fn check_name(name: &str) -> Result<()> {
-    if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\', ':']) || name.starts_with('.') {
-        bail!("\"{name}\" is not a plain file or folder name");
-    }
-    Ok(())
-}
-
-/// Copy the shots of a bracket into `dir/name`, verified, with its Markdown notes and a project.
-#[allow(clippy::too_many_arguments)]
-pub fn archive(
-    roots: &Roots,
-    card: &stackrr_app::card::Card,
-    shots: &[usize],
-    dir: &Path,
-    name: &str,
-    notes: Option<&str>,
-    project: bool,
-    replace_notes: bool,
+/// An output whole or a region of it (with what `inspect` measures there), or one of its frames
+/// aligned onto it.
+pub fn view_output(
+    stack: &mut Stack,
+    out: &Output,
+    frame: Option<usize>,
+    rect: Option<Rect>,
+    zoom: usize,
+    side: usize,
     p: &Reporter,
-) -> Result<Value> {
-    check_name(name)?;
-    let dest = roots.writable(&dir.join(name))?;
-    std::fs::create_dir_all(&dest).with_context(|| format!("creating {}", dest.display()))?;
-    let t0 = Instant::now();
-    let (mut copied, mut present, mut bytes, mut retried) = (0usize, 0usize, 0u64, 0usize);
-    let mut targets = Vec::new();
-    for (k, &i) in shots.iter().enumerate() {
-        p.step(k as f32 / shots.len() as f32, &format!("Copying and verifying {} of {}", k + 1, shots.len()));
-        let src = &card.shots[i].meta.path;
-        let dst = dest.join(src.file_name().context("shot without a name")?);
-        let n = match copy_verified(src, &dst) {
-            Ok(n) => n,
-            // network shares drop a request now and then: one more try, checked like the first.
-            // Never when something is at dst, that is a clash and stays one
-            Err(e) if !dst.exists() => {
-                retried += 1;
-                std::thread::sleep(std::time::Duration::from_secs(3));
-                copy_verified(src, &dst).with_context(|| format!("failed twice, the first time with: {e:#}"))?
-            }
-            Err(e) => return Err(e),
-        };
-        match n {
-            0 => present += 1,
-            n => {
-                copied += 1;
-                bytes += n;
-            }
+) -> Result<(Value, Picture)> {
+    let Some(k) = frame else {
+        if let Some(r) = rect {
+            return inspect(stack, out, r, zoom, p);
         }
-        targets.push(dst);
-        if stackrr_core::Progress::is_cancelled(p) {
-            bail!("canceled after {copied} copies, they are complete and verified");
+        let (img, covered) = out.display_crop(out.canvas_rect()).context("the output is empty")?;
+        let picture = images::jpeg(&img, side)?;
+        let json = json!({ "canvas_rect": rect_json(Some(covered)), "label": describe(&out.settings), "image": picture.info() });
+        return Ok((json, picture));
+    };
+    let i = out.frames.iter().position(|&f| f == k).with_context(|| format!("frame {k} is not part of this output"))?;
+    let t = out.result.transforms.get(i).copied().unwrap_or_else(Transform::zero);
+    let defects = out.result.raw.as_ref().map(|r| r.defects.clone()).unwrap_or_default();
+    let raw = out.raw.as_deref().map(|r| (r, &defects));
+    p.task(&format!("Aligning frame {k}"), 0.0, 1.0);
+    let (picture, covered) = match rect {
+        Some(r) => {
+            let parts = aligned_regions(&out.files[i], &t, out.result.crop, raw, out.origin(), &[r])?;
+            let (img, at) = parts.into_iter().next().flatten().context("the rectangle misses the output")?;
+            shown(&img, (at.x1, at.y1), Some(at), zoom, side)?
         }
-    }
-    let mut written = Vec::new();
-    let md = dest.join("stack.md");
-    if md.exists() && !replace_notes {
-        written.push(json!({ "path": md, "note": "exists, left as it is (replace_notes rewrites it)" }));
-    } else {
-        let note = if md.exists() { "rewritten" } else { "new" };
-        stackrr_io::write_atomic(&md, |mut w| {
-            use std::io::Write;
-            w.write_all(bracket_md(name, card, shots, notes).as_bytes())?;
-            Ok(())
-        })?;
-        written.push(json!({ "path": md, "note": note }));
-    }
-    if project {
-        let path = dest.join(format!("{name}.{}", stackrr_app::project::EXTENSION));
-        if path.exists() {
-            written.push(json!({ "path": path, "note": "exists, left as it is" }));
-        } else {
-            let pr = Project {
-                version: 1,
-                sources: targets.iter().map(|t| ProjectSource { path: t.clone(), enabled: true }).collect(),
-                order: SortOrder::Name,
-                reversed: false,
-                selected: 0,
-                settings: StackSettings::default(),
-                outputs: Vec::new(),
-            };
-            pr.save(&path)?;
-            written.push(json!({ "path": path }));
+        None => {
+            let src = aligned_source(&out.files[i], &t, out.result.crop, raw)?;
+            let img = src.developed.unwrap_or_else(|| src.image.to_unit());
+            (images::jpeg(&img, side)?, None)
         }
-    }
-    Ok(json!({
-        "folder": dest,
-        "frames": shots.len(),
-        "copied": copied,
-        "already_there": present,
-        "megabytes": r((bytes as f64 / 1e6) as f32, 0),
-        "retried": retried,
-        "verified": "every copy flushed, read back from the drive past the cache and compared with its source",
-        "written": written,
-        "seconds": r(t0.elapsed().as_secs_f32(), 0),
-    }))
-}
-
-/// Write a Markdown note inside the write roots.
-pub fn write_note(roots: &Roots, dir: &Path, name: &str, markdown: &str, overwrite: bool) -> Result<Value> {
-    check_name(name)?;
-    if !name.ends_with(".md") {
-        bail!("notes are Markdown files ending in .md");
-    }
-    let path = roots.writable(&dir.join(name))?;
-    if path.exists() && !overwrite {
-        bail!("{} exists, pass overwrite to replace it", path.display());
-    }
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    stackrr_io::write_atomic(&path, |mut w| {
-        use std::io::Write;
-        w.write_all(markdown.as_bytes())?;
-        Ok(())
-    })?;
-    Ok(json!({ "path": path, "bytes": markdown.len() }))
-}
-
-/// What a folder of archived brackets holds, and which groups of `card` are in it already.
-pub fn archive_status(roots: &Roots, dir: &Path, card: Option<&stackrr_app::card::Card>, notes: bool) -> Result<Value> {
-    let dir = roots.readable(dir)?;
-    let hidden = |p: &Path| p.file_name().is_some_and(|n| n.as_encoded_bytes().starts_with(b"."));
-    let mut subdirs: Vec<PathBuf> = std::fs::read_dir(&dir)?.flatten().map(|e| e.path()).filter(|p| p.is_dir() && !hidden(p)).collect();
-    subdirs.sort();
-    // file name to size and folder of every archived image
-    let mut archived: std::collections::HashMap<std::ffi::OsString, Vec<(u64, String)>> = std::collections::HashMap::new();
-    let mut folders = Vec::new();
-    let mut next = 1;
-    for d in &subdirs {
-        let name = name_of(d);
-        if let Some(n) = name.split('-').next().and_then(|n| n.parse::<usize>().ok()) {
-            next = next.max(n + 1);
-        }
-        let (mut images, mut bytes, mut unfinished) = (0usize, 0u64, Vec::new());
-        for e in std::fs::read_dir(d)?.flatten() {
-            let p = e.path();
-            let Ok(m) = e.metadata() else { continue };
-            if !m.is_file() || hidden(&p) {
-                continue;
-            }
-            if p.extension().is_some_and(|x| x == "partial") {
-                unfinished.push(name_of(&p));
-            } else if stackrr_io::load::is_stackable(&p) {
-                images += 1;
-                bytes += m.len();
-                archived.entry(p.file_name().unwrap_or_default().to_owned()).or_default().push((m.len(), name.clone()));
-            }
-        }
-        let md = d.join("stack.md");
-        let mut f = json!({
-            "folder": name,
-            "images": images,
-            "megabytes": r((bytes as f64 / 1e6) as f32, 0),
-            "stack_md": md.is_file(),
-            "project": d.join(format!("{name}.{}", stackrr_app::project::EXTENSION)).is_file(),
-        });
-        if !unfinished.is_empty() {
-            f["unfinished_copies"] = json!(unfinished);
-        }
-        if notes && md.is_file() {
-            f["notes"] = json!(std::fs::read_to_string(&md)?);
-        }
-        folders.push(f);
-    }
-    let mut out = json!({ "dir": dir, "folders": folders, "next_number": format!("{next:02}") });
-    let catalog = dir.join("catalog.md");
-    if catalog.is_file() {
-        out["catalog_md"] = json!(std::fs::read_to_string(&catalog)?);
-    }
-    if let Some(card) = card {
-        let found = |i: usize| -> Option<&String> {
-            let p = &card.shots[i].meta.path;
-            let size = std::fs::metadata(p).ok()?.len();
-            archived.get(p.file_name()?)?.iter().find(|(s, _)| *s == size).map(|(_, f)| f)
-        };
-        let rows: Vec<Value> = card
-            .grouping
-            .groups
-            .iter()
-            .enumerate()
-            .filter_map(|(k, g)| {
-                let hits: Vec<&String> = g.frames.iter().filter_map(|&i| found(i)).collect();
-                let mut at = hits.clone();
-                at.sort();
-                at.dedup();
-                (!hits.is_empty()).then(|| json!([group_id(k), g.frames.len(), hits.len(), at]))
-            })
-            .collect();
-        let singles = card.grouping.singles.iter().filter(|&&i| found(i).is_some()).count();
-        out["card_in_archive"] = json!({
-            "columns": ["group", "frames", "archived", "folders"],
-            "rows": rows,
-            "singles_archived": singles,
-            "note": "frames found here with the same file name and size, groups not listed have none here",
-        });
-    }
-    Ok(out)
+    };
+    let json = json!({
+        "frame": k,
+        "file": name_of(&out.files[i]),
+        "rect": rect_json(covered),
+        "note": "aligned onto the output as stacking saw it, canvas coordinates",
+        "image": picture.info(),
+    });
+    Ok((json, picture))
 }

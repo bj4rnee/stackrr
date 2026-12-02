@@ -52,6 +52,11 @@ fn relative_to(path: &Path, base: &Path) -> Option<PathBuf> {
 }
 
 impl Project {
+    /// A project of `sources` in the order given, with `settings` for new outputs.
+    pub fn of(sources: Vec<ProjectSource>, settings: StackSettings, outputs: Vec<ProjectOutput>) -> Self {
+        Self { version: 1, sources, order: SortOrder::Name, reversed: false, selected: 0, settings, outputs }
+    }
+
     pub fn save(mut self, path: &Path) -> Result<()> {
         let dir = std::fs::canonicalize(path.parent().unwrap_or(Path::new("."))).unwrap_or_default();
         for s in &mut self.sources {
