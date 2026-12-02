@@ -62,6 +62,33 @@ pub fn stack(src: &dyn FrameSource, p: &Params, progress: &dyn Progress) -> Resu
     Ok(out)
 }
 
+/// The geometry of a stack without its merge.
+pub struct Alignment {
+    /// Full-resolution transform per frame, empty without alignment.
+    pub transforms: Vec<Transform>,
+    /// Area covered by all frames.
+    pub crop: Option<Rect>,
+    pub warnings: Vec<Warning>,
+}
+
+/// Align the frames without merging them. Reads only their analysis data, and gives the same
+/// transforms as a stack of the same frames.
+pub fn align_frames(src: &dyn FrameSource, p: &Params, progress: &dyn Progress) -> Result<Alignment> {
+    if src.is_empty() {
+        return Err(Error::EmptyStack);
+    }
+    let n = src.len();
+    let mut reg = Registration::new(p);
+    src.plan(&(0..n).map(Request::Analysis).collect::<Vec<_>>());
+    for k in 0..n {
+        check(progress)?;
+        let an = src.load_analysis(k)?;
+        reg.register(&an.grey, an.scale, (an.w, an.h), p, k)?;
+        progress.report(Stage::Analyse, (k + 1) as f32 / n as f32);
+    }
+    Ok(Alignment { transforms: reg.transforms(), crop: reg.crop(), warnings: reg.warnings() })
+}
+
 struct Prepared {
     frame: Frame,
     grey: Plane16,
@@ -150,15 +177,24 @@ pub fn aligned(f: &Frame, p: &Transform, kernel: Kernel) -> Image {
     warp_frame(&f.image, p, f, kernel)
 }
 
+/// [`aligned`] onto a canvas of `w` by `h` pixels: a part of the canvas when `p` is moved to it.
+pub fn aligned_to(f: &Frame, p: &Transform, kernel: Kernel, w: usize, h: usize) -> Image {
+    warp_frame_to(&f.image, p, f, kernel, w, h)
+}
+
 fn warp_frame(img: &Image, p: &Transform, f: &Frame, kernel: Kernel) -> Image {
+    warp_frame_to(img, p, f, kernel, img.w, img.h)
+}
+
+fn warp_frame_to(img: &Image, p: &Transform, f: &Frame, kernel: Kernel, w: usize, h: usize) -> Image {
     let plain = f.encoding == Encoding::Plain;
     let mut q = *p;
     if !plain {
         q.brightness = 1.0;
     }
     let mut out = match f.phases.as_deref() {
-        Some(ph) => align::warp_phased(img, &q, kernel, ph),
-        None => align::warp(img, &q, kernel),
+        Some(ph) => align::warp_phased_to(img, &q, kernel, ph, w, h),
+        None => align::warp_to(img, &q, kernel, w, h),
     };
     if !plain && p.brightness != 1.0 {
         f.encoding.apply_gain_all(&mut out.data, p.brightness);

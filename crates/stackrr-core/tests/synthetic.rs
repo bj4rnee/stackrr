@@ -151,3 +151,44 @@ fn cancellation_stops_the_stack() {
     let r = stack(&MemSource(f), &Params::default(), &Cancel);
     assert!(matches!(r, Err(stackrr_core::Error::Cancelled)));
 }
+
+/// Frame `k` moved by `(k, k / 2)` pixels.
+fn shifted(f: &Image, k: usize) -> Image {
+    let (dx, dy) = (k, k / 2);
+    let mut out = f.clone();
+    for y in 0..H {
+        for x in 0..W {
+            let (sx, sy) = (x.saturating_sub(dx), y.saturating_sub(dy));
+            out.data[(y * W + x) * 3..][..3].copy_from_slice(&f.data[(sy * W + sx) * 3..][..3]);
+        }
+    }
+    out
+}
+
+/// Smooth random blobs without a period, which the aligner can lock onto unambiguously.
+fn blobs() -> Image {
+    let mut s: u32 = 777;
+    let mut noise = Image::new(W, H, 3);
+    for v in noise.data.chunks_mut(3) {
+        s = s.wrapping_mul(1_103_515_245).wrapping_add(12345);
+        v.fill(((s >> 16) & 0xff) as f32 / 255.0);
+    }
+    box_blur(&noise, 2)
+}
+
+#[test]
+fn alignment_alone_gives_the_stacks_transforms() {
+    let base = blobs();
+    let moved: Vec<Frame> = (0..N).map(|k| Frame::new(shifted(&base, k), 32)).collect();
+    let p = Params { align: Some(stackrr_core::Limits::default()), ..Params::default() };
+    let aligned = stackrr_core::align_frames(&MemSource(moved.clone()), &p, &()).unwrap();
+    for m in [Method::B, Method::D] {
+        let out = stack(&MemSource(moved.clone()), &Params { method: m, ..p.clone() }, &()).unwrap();
+        assert_eq!(aligned.transforms, out.transforms, "{m:?}");
+        assert_eq!(aligned.crop, out.crop, "{m:?}");
+    }
+    // the shift was found: the canvas center lies 4 pixels left and 2 up in frame 4
+    let (cx, cy) = (W as f32 / 2.0, H as f32 / 2.0);
+    let (fx, fy) = aligned.transforms[4].mapping().forward(cx, cy);
+    assert!((fx - cx - 4.0).abs() < 0.5 && (fy - cy - 2.0).abs() < 0.5, "{:?}", (fx - cx, fy - cy));
+}

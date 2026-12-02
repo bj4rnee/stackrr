@@ -20,6 +20,8 @@ enum Command {
     Stack(Box<stack::Args>),
     /// Compare two images: MAE, RMSE, PSNR and an optional difference image
     Compare(compare::Args),
+    /// Serve stackrr's tools to AI agents over MCP (stdin and stdout)
+    Mcp(stackrr_mcp::Args),
 }
 
 fn main() -> Result<()> {
@@ -30,5 +32,6 @@ fn main() -> Result<()> {
     match cli.command {
         Command::Stack(a) => stack::run(*a),
         Command::Compare(a) => compare::run(a),
+        Command::Mcp(a) => stackrr_mcp::run(a),
     }
 }

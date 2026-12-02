@@ -15,7 +15,7 @@ use crate::viewer::{Layer, View};
 use eframe::egui::{self, Align, Frame, Key, KeyboardShortcut, Margin, RichText, TextureHandle, TextureOptions, Ui, vec2};
 use stackrr_core::Transform;
 use stackrr_core::depth::frame_code;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -359,7 +359,7 @@ impl App {
             return;
         }
         for k in missing {
-            if !d.edits.requested.insert(k) {
+            if !d.requested.insert(k) {
                 continue;
             }
             let (Some(path), Some(t)) = (files.get(k).cloned(), d.result.transforms.get(k).copied()) else { continue };
@@ -422,27 +422,36 @@ impl App {
                 }
                 o.state = match result {
                     Ok(r) => {
-                        let r = *r;
-                        let edit = r.raw.as_ref().map(|raw| {
-                            let source = stackrr_raw::crop_rect(&raw.first.image);
-                            Arc::new(RawEdit::new(&raw.stacked, raw.codec.clone(), raw.look, raw.first.orientation(), source))
-                        });
+                        let crate::jobs::Rendered { result: r, levels, depth_levels, thumb } = *r;
+                        let edit = r.raw.as_ref().map(|raw| Arc::new(RawEdit::of(raw)));
                         // Raw outputs are developed from their own crop, which lies `origin` into the sources.
-                        let offset = edit.as_ref().map_or_else(|| output_offset(&r), |e| e.origin);
+                        let offset = edit.as_ref().map_or_else(|| output_offset(&r), |e| egui::vec2(e.origin.0, e.origin.1));
                         if let Some(a) = &mut o.assembly {
-                            a.finish(&r.levels, r.image.w, offset);
+                            a.finish(&levels, r.image.w, offset);
                         }
-                        let layer = Layer::new(format!("out:{id}"), r.levels.clone(), 1.0, offset);
-                        let depth_layer = r.depth_levels.clone().map(|l| {
+                        let layer = Layer::new(format!("out:{id}"), levels.clone(), 1.0, offset);
+                        let depth_layer = depth_levels.map(|l| {
                             let scale = r.image.w as f32 / l[0].size[0] as f32;
                             Layer::new(format!("depth:{id}"), l, scale, offset)
                         });
-                        let thumb = ctx.load_texture(format!("othumb:{id}"), r.thumb.clone(), TextureOptions::LINEAR);
-                        let edits = match &r.raw {
-                            Some(raw) => Edits::new(raw.planes.clone(), raw.plane_depth.clone()),
-                            None => Edits::new(r.image.clone(), r.depth.clone().filter(|d| (d.w, d.h) == (r.image.w, r.image.h))),
-                        };
-                        OutputState::Done(Box::new(Done { result: r, layer, depth_layer, thumb, elapsed, edits, raw: edit, stroke_last: None }))
+                        let thumb = ctx.load_texture(format!("othumb:{id}"), thumb, TextureOptions::LINEAR);
+                        let edits = Edits::of(&r);
+                        OutputState::Done(Box::new(Done {
+                            result: r,
+                            levels,
+                            layer,
+                            depth_layer,
+                            thumb,
+                            elapsed,
+                            edits,
+                            raw: edit,
+                            stroke_last: None,
+                            source_layers: HashMap::new(),
+                            requested: HashSet::new(),
+                            clone_source: None,
+                            clone_offset: None,
+                            source_map: None,
+                        }))
                     }
                     Err(_) if o.cancel.is_cancelled() => OutputState::Cancelled,
                     Err(e) => OutputState::Failed(e),
@@ -455,7 +464,7 @@ impl App {
                 match result {
                     Ok(a) => {
                         let offset = d.layer.offset;
-                        d.edits.source_layers.insert(frame, Layer::new(format!("aligned:{output}:{frame}"), a.levels, 1.0, offset));
+                        d.source_layers.insert(frame, Layer::new(format!("aligned:{output}:{frame}"), a.levels, 1.0, offset));
                         d.edits.sources.insert(frame, std::sync::Arc::new(a.image));
                         self.restore_strokes(output);
                     }
@@ -1139,7 +1148,7 @@ fn shortcut_help(ui: &mut Ui) {
 }
 
 /// Canvas offset of a rendered output.
-fn output_offset(r: &crate::jobs::Rendered) -> egui::Vec2 {
+fn output_offset(r: &stackrr_app::render::Rendered) -> egui::Vec2 {
     r.crop.map(|c| vec2(c.x1 as f32, c.y1 as f32)).unwrap_or(egui::Vec2::ZERO)
 }
 

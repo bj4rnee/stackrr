@@ -1,118 +1,13 @@
 use serde::{Deserialize, Serialize};
+pub use stackrr_app::settings::{ExportFormat, SortOrder, StackSettings};
+use stackrr_core::Limits;
 use stackrr_core::depth::LayerAlpha;
-use stackrr_core::{Limits, Method, Params};
-use stackrr_raw::RawMerge;
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct StackSettings {
-    pub method: Method,
-    pub radius: f64,
-    pub smoothing: f64,
-    pub feathering: f64,
-    pub align: bool,
-    pub limits: Limits,
-    pub auto_crop: bool,
-    pub hot_pixels: bool,
-    /// Merge raws as half-resolution colour planes instead of demosaiced frames.
-    pub raw_planes: bool,
-}
-
-impl Default for StackSettings {
-    fn default() -> Self {
-        Self {
-            method: Method::B,
-            radius: 8.0,
-            smoothing: 4.0,
-            feathering: 3.0,
-            align: true,
-            limits: Limits::default(),
-            auto_crop: true,
-            hot_pixels: true,
-            raw_planes: false,
-        }
-    }
-}
-
-impl StackSettings {
-    pub fn params(&self) -> Params {
-        Params {
-            method: self.method,
-            radius: self.radius,
-            smoothing: self.smoothing,
-            feathering: self.feathering,
-            depth_map: true,
-            align: self.align.then_some(self.limits),
-            auto_crop: self.auto_crop,
-            ..Params::default()
-        }
-    }
-
-    pub fn raw_merge(&self) -> RawMerge {
-        if self.raw_planes { RawMerge::Planes } else { RawMerge::Demosaiced }
-    }
-
-    pub fn label(&self) -> String {
-        let m = self.method.short();
-        match self.method {
-            Method::C | Method::D => format!("{m} {}", self.smoothing),
-            Method::A => format!("{m} {}", self.radius),
-            _ => format!("{m} {} {}", self.radius, self.smoothing),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SortOrder {
-    #[default]
-    Name,
-    CaptureTime,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Layout {
     Single,
     SideBySide,
     Stacked,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ExportFormat {
-    Tiff16,
-    Tiff8,
-    Png16,
-    Jpeg,
-    Dng,
-    DngLinear,
-}
-
-impl ExportFormat {
-    pub fn label(self) -> &'static str {
-        match self {
-            ExportFormat::Tiff16 => "TIFF 16-bit",
-            ExportFormat::Tiff8 => "TIFF 8-bit",
-            ExportFormat::Png16 => "PNG 16-bit",
-            ExportFormat::Jpeg => "JPEG",
-            ExportFormat::Dng => "DNG (mosaic)",
-            ExportFormat::DngLinear => "DNG (linear)",
-        }
-    }
-
-    pub fn extension(self) -> &'static str {
-        match self {
-            ExportFormat::Tiff16 | ExportFormat::Tiff8 => "tif",
-            ExportFormat::Png16 => "png",
-            ExportFormat::Jpeg => "jpg",
-            ExportFormat::Dng | ExportFormat::DngLinear => "dng",
-        }
-    }
-
-    pub fn bits(self) -> u8 {
-        match self {
-            ExportFormat::Tiff8 | ExportFormat::Jpeg => 8,
-            _ => 16,
-        }
-    }
 }
 
 /// Version of the stored preferences, raised when a changed default should reach existing users.

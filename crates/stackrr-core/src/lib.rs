@@ -9,6 +9,7 @@ pub mod error;
 pub mod focus;
 pub mod frame;
 pub mod image;
+pub mod metrics;
 pub mod params;
 pub mod progress;
 pub mod pyramid;
@@ -23,4 +24,4 @@ pub use frame::{Analysis, Encoding, Frame, FrameSource, MemSource, Prefetch, Req
 pub use image::{Image, Image16, Orientation, Plane16};
 pub use params::{Fixes, Method, Params};
 pub use progress::{Progress, Stage};
-pub use stack::{StackOutput, Warning, stack};
+pub use stack::{Alignment, StackOutput, Warning, align_frames, stack};

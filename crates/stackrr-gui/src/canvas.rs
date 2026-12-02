@@ -182,14 +182,14 @@ fn shown_done(app: &mut App) -> Option<&mut Done> {
 fn pick_clone_source(app: &mut App, at: Option<Pos2>) {
     let Some(at) = at else { return };
     let Some(d) = shown_done(app) else { return };
-    d.edits.clone_source = d.pixel_at(at);
-    d.edits.clone_offset = None;
+    d.clone_source = d.pixel_at(at);
+    d.clone_offset = None;
 }
 
 /// Canvas position the clone brush currently copies from.
 fn clone_marker(app: &mut App, hover: Pos2) -> Option<Pos2> {
     let d = shown_done(app)?;
-    let (x, y) = match (d.edits.clone_offset, d.edits.clone_source) {
+    let (x, y) = match (d.clone_offset, d.clone_source) {
         (Some((ox, oy)), _) => d.pixel_at(hover).map(|(x, y)| (x + ox, y + oy))?,
         (None, Some(p)) => p,
         _ => return None,
@@ -212,7 +212,7 @@ fn paint_source(app: &mut App, ui: &mut Ui, pane: Rect, retouchable: bool) {
         if let Some(o) = app.outputs.iter_mut().find(|o| Shown::Output(o.id) == shown) {
             let k = o.frame_index(sid, key);
             if let (Some(k), Some(d)) = (k, o.done_mut()) {
-                if let Some(layer) = d.edits.source_layers.get_mut(&k) {
+                if let Some(layer) = d.source_layers.get_mut(&k) {
                     layer.paint(ui, &painter, &app.view, pane, Color32::WHITE);
                     caption += "  |  aligned";
                     drawn = true;
@@ -337,15 +337,15 @@ fn paint_output(app: &mut App, ui: &mut Ui, pane: Rect) {
 /// Tint where the frame with depth code `code` contributes to the result.
 fn paint_source_map(ui: &Ui, painter: &egui::Painter, view: &viewer::View, pane: Rect, d: &mut Done, code: u16, step: u16) {
     let version = d.edits.version;
-    let stale = d.edits.source_map.as_ref().is_none_or(|(c, v, _)| (*c, *v) != (code, version));
+    let stale = d.source_map.as_ref().is_none_or(|(c, v, _)| (*c, *v) != (code, version));
     if stale
         && !d.edits.painting()
         && let Some((depth, scale)) = d.shown_depth()
     {
         let levels = display::levels(display::source_map(&depth, code, step as f32, theme::accent()), 64);
-        d.edits.source_map = Some((code, version, Layer::new(format!("srcmap:{code}:{version}"), levels, scale, d.layer.offset)));
+        d.source_map = Some((code, version, Layer::new(format!("srcmap:{code}:{version}"), levels, scale, d.layer.offset)));
     }
-    if let Some((_, _, layer)) = d.edits.source_map.as_mut() {
+    if let Some((_, _, layer)) = d.source_map.as_mut() {
         layer.paint(ui, painter, view, pane, Color32::WHITE);
     }
 }
@@ -361,7 +361,7 @@ fn request_aligned_source(app: &mut App) {
     let Some(k) = o.frame_index(sid, key) else { return };
     let id = o.id;
     let Some(d) = o.done_mut() else { return };
-    if d.edits.sources.contains_key(&k) || !d.edits.requested.insert(k) {
+    if d.edits.sources.contains_key(&k) || !d.requested.insert(k) {
         return;
     }
     let (Some(path), Some(t)) = (path, d.result.transforms.get(k).copied()) else { return };
@@ -386,11 +386,11 @@ fn paint_stroke(app: &mut App, start: bool, stop: bool, at: Option<Pos2>) {
             Tool::CopySource if !k.is_some_and(|k| d.edits.sources.contains_key(&k)) => return,
             Tool::Clone => {
                 let Some((x, y)) = pixel else { return };
-                match (d.edits.clone_offset, d.edits.clone_source) {
+                match (d.clone_offset, d.clone_source) {
                     (Some(o), _) => offset = o,
                     (None, Some((sx, sy))) => {
                         offset = (sx - x, sy - y);
-                        d.edits.clone_offset = Some(offset);
+                        d.clone_offset = Some(offset);
                     }
                     (None, None) => return,
                 }

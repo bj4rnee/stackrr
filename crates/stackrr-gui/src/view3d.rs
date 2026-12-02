@@ -255,7 +255,7 @@ fn ensure_relief(app: &mut App) -> bool {
 fn shown_layer(app: &App) -> Option<(&Layer, &[ColorImage])> {
     match app.shown {
         Shown::Live => app.live.result.as_ref().map(|l| (&l.layer, l.result.levels.as_slice())),
-        Shown::Output(_) => app.shown_output().and_then(Output::done).map(|d| (&d.layer, d.result.levels.as_slice())),
+        Shown::Output(_) => app.shown_output().and_then(Output::done).map(|d| (&d.layer, d.levels.as_slice())),
     }
 }
 
