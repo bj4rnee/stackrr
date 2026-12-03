@@ -42,7 +42,7 @@ pub(crate) fn kind_name(kind: PreviewKind) -> &'static str {
 }
 
 /// Longest side of a sheet. Claude scales larger images down anyway.
-const SHEET_SIDE: usize = 1568;
+pub(crate) const SHEET_SIDE: usize = 1568;
 
 /// `x` rounded to `digits` decimals, for compact JSON.
 pub fn r(x: f32, digits: i32) -> f64 {
@@ -407,7 +407,7 @@ pub fn previews(stack: &mut Stack, variants: &[StackSettings], frames: &[usize],
 }
 
 /// `crop` (covering canvas `covered`) placed in a cell for canvas rectangle `r`.
-fn cell(crop: Option<(Image, Rect)>, r: Rect) -> Option<Image> {
+pub(crate) fn cell(crop: Option<(Image, Rect)>, r: Rect) -> Option<Image> {
     let (img, covered) = crop?;
     let (w, h) = (r.width() as usize, r.height() as usize);
     let mut c = Image::new(w, h, 3);

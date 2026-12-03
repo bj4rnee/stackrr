@@ -60,7 +60,7 @@ fn convolve(img: &Image, gain: f32) -> Image {
 }
 
 /// Filtered, then every second pixel and line.
-fn reduce(img: &Image) -> Image {
+pub(crate) fn reduce(img: &Image) -> Image {
     let (w, h, c) = (img.w, img.h, img.c);
     let (ow, oh) = (w.div_ceil(2), h.div_ceil(2));
     // The full filter sampled at even rows and columns: rows filtered at the even columns only.
@@ -187,6 +187,51 @@ pub fn entropy_deviation(img: &Image, max: f32) -> (Vec<f32>, Vec<f32>) {
         }
     });
     (ent, dev)
+}
+
+/// A one-channel `w` by `h` plane blurred by a Gaussian of `sigma` pixels, borders reflected as
+/// OpenCV's `BORDER_REFLECT_101`.
+pub fn gaussian(v: &[f32], w: usize, h: usize, sigma: f32) -> Vec<f32> {
+    if sigma <= 0.0 || w < 2 || h < 2 {
+        return v.to_vec();
+    }
+    let r = (3.0 * sigma).ceil() as isize;
+    let k: Vec<f32> = (-r..=r).map(|i| (-(i * i) as f32 / (2.0 * sigma * sigma)).exp()).collect();
+    let sum: f32 = k.iter().sum();
+    let k: Vec<f32> = k.iter().map(|x| x / sum).collect();
+    let mut tmp = vec![0.0f32; w * h];
+    tmp.par_chunks_mut(w).zip(v.par_chunks(w)).for_each(|(o, row)| {
+        for (x, o) in o.iter_mut().enumerate() {
+            *o = k.iter().enumerate().map(|(t, &c)| c * row[reflect(x as isize + t as isize - r, w)]).sum();
+        }
+    });
+    let mut out = vec![0.0f32; w * h];
+    out.par_chunks_mut(w).enumerate().for_each(|(y, o)| {
+        for (t, &c) in k.iter().enumerate() {
+            let src = &tmp[reflect(y as isize + t as isize - r, h) * w..][..w];
+            o.iter_mut().zip(src).for_each(|(o, &s)| *o = c.mul_add(s, *o));
+        }
+    });
+    out
+}
+
+/// Smoothing of the focus support in pixels of each level, as shinestacker's `halo_smoothing`.
+pub const HALO_SMOOTHING: f32 = 8.0;
+
+/// A frame's focus support for halo reduction (shinestacker): its fine-detail amplitude, the square
+/// root of the finest level's `energy`, reduced level by level to the `dims` of the coarser levels
+/// and smoothed there. Index 0 is the finest level and stays unsmoothed.
+pub fn focus_support(fine_energy: &[f32], dims: &[(usize, usize)]) -> Vec<Vec<f32>> {
+    let (w0, h0) = dims[0];
+    let mut s = Image { w: w0, h: h0, c: 1, data: fine_energy.iter().map(|e| e.max(0.0).sqrt()).collect() };
+    let mut out = vec![s.data.clone()];
+    for &(w, h) in &dims[1..] {
+        let r = reduce(&s);
+        // other pyramids round their level sizes differently
+        s = if (r.w, r.h) == (w, h) { r } else { crate::resample::resize_to(&r, w, h, crate::resample::Kernel::Triangle) };
+        out.push(gaussian(&s.data, w, h, HALO_SMOOTHING));
+    }
+    out
 }
 
 #[cfg(test)]

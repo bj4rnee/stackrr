@@ -409,3 +409,41 @@ async fn brushes_paint_from_frames_and_come_back_with_projects() {
     let (cleared, _) = f.ok("retouch", json!({ "output": "o1", "action": "clear" })).await;
     assert_eq!((cleared["strokes"].as_u64(), cleared["can_undo"].as_bool()), (Some(0), Some(false)));
 }
+
+#[tokio::test]
+async fn suggestions_find_lost_detail_and_paint_it_back() {
+    let f = Fixture::new("suggest").await;
+    f.ok("open_stack", json!({ "folder": f.path("Stacks/synthetic") })).await;
+    f.ok("render", json!({ "stack": "s1", "settings": { "method": "a" } })).await;
+    // band 1 is sharp only in frame 1: frame 0 painted there loses the detail
+    let damage = json!([{ "shape": "rect", "x": 72, "y": 40, "w": 48, "h": 100 }]);
+    f.ok("retouch", json!({ "output": "o1", "action": "copy", "frame": 0, "shapes": damage })).await;
+    let (s, images) = f.ok("suggest_retouch", json!({ "output": "o1", "halo": false })).await;
+    assert_eq!(images, 1);
+    let rows = s["suggestions"].as_array().unwrap();
+    let fix = rows.iter().find(|r| r["frame"] == 1).unwrap_or_else(|| panic!("no stroke from frame 1: {s}"));
+    assert_eq!(fix["kind"], "lost detail");
+    // the place holds the damage
+    let (x, w) = (fix["x"].as_i64().unwrap(), fix["w"].as_i64().unwrap());
+    assert!(x <= 80 && x + w >= 112, "{fix}");
+    let n = fix["n"].as_u64().unwrap();
+    let (after, before) = (fix["lost_pct_after"].as_f64().unwrap(), fix["lost_pct_before"].as_f64().unwrap());
+    assert!(before > 10.0 && after < before / 3.0, "the estimate brings the detail back: {fix}");
+    let (painted, _) = f.ok("retouch", json!({ "output": "o1", "action": "copy", "suggestion": n })).await;
+    let r50 = |when: &str| painted["scores"][when][0].as_f64().unwrap();
+    assert!(r50("after") > r50("before") + 0.1, "{painted}");
+    assert_eq!(painted["strokes"], 2);
+    // a suggestion goes with copy alone, and must exist
+    assert_eq!(f.call("retouch", json!({ "output": "o1", "action": "erase", "suggestion": n })).await.is_error, Some(true));
+    assert_eq!(f.call("retouch", json!({ "output": "o1", "action": "copy", "suggestion": n, "frame": 1 })).await.is_error, Some(true));
+    assert_eq!(f.call("retouch", json!({ "output": "o1", "action": "copy", "suggestion": 99 })).await.is_error, Some(true));
+    // halos: the reference renders once and is kept, and it has nothing to compare with itself
+    let (h, _) = f.ok("suggest_retouch", json!({ "output": "o1", "lost": false })).await;
+    assert!(h["suggestions"].is_array(), "{h}");
+    let (reference, _) = f.ok("view", json!({ "output": "o2" })).await;
+    assert!(reference["label"].as_str().is_some_and(|l| l.starts_with("C 4 halo")), "{reference}");
+    f.ok("suggest_retouch", json!({ "output": "o1", "lost": false })).await;
+    assert_eq!(f.call("view", json!({ "output": "o3" })).await.is_error, Some(true));
+    assert_eq!(f.call("suggest_retouch", json!({ "output": "o2", "lost": false })).await.is_error, Some(true));
+    assert_eq!(f.call("suggest_retouch", json!({ "output": "o1", "reference": "o1" })).await.is_error, Some(true));
+}

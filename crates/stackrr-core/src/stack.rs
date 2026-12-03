@@ -289,9 +289,32 @@ fn pyramid_select(src: &dyn FrameSource, p: &Params, progress: &dyn Progress) ->
         };
         let code = ((k * 65535) / (n.max(2) - 1)) as u16;
         let first = k == 0;
+        // halo reduction: coarse levels and the base from the frame with the most fine detail nearby
+        let support: Option<Vec<Vec<f32>>> = (p.halo_reduction && !is_a && levels > 1).then(|| {
+            let dims: Vec<(usize, usize)> = lap.iter().map(|l| (l.w, l.h)).collect();
+            let mut s = energy::focus_support(&energy::energy(&lap[0]), &dims);
+            for (i, sv) in s.iter_mut().enumerate().skip(1) {
+                let c = coverage(&pr.full, i, dims[i].0, dims[i].1);
+                sv.iter_mut().zip(&c).for_each(|(v, m)| *v *= m);
+            }
+            s
+        });
 
         for i in 0..levels {
             let (l, wv, w) = (&lap[i], &wpyr[i], lap[i].w);
+            if let Some(s) = support.as_ref().filter(|_| i >= 1) {
+                if first {
+                    acc[i].data.copy_from_slice(&l.data);
+                    accw[i].copy_from_slice(&s[i]);
+                    if i == 1 {
+                        depth.data.fill(code);
+                    }
+                } else {
+                    let d = (i == 1).then_some(depth.data.as_mut_slice());
+                    select_by_support(&mut acc[i].data, &l.data, &mut accw[i], &s[i], d, w, nc, code);
+                }
+                continue;
+            }
             // Keep the sample of the frame with the largest weight so far.
             let merge = |o: &mut [f32], px: &[f32], wr: &[u16], awr: &mut [f32], mut dr: Option<&mut [u16]>| {
                 for (j, (o, px)) in o.chunks_mut(nc).zip(px.chunks(nc)).enumerate() {
@@ -312,7 +335,7 @@ fn pyramid_select(src: &dyn FrameSource, p: &Params, progress: &dyn Progress) ->
                 rows.for_each(|(((o, px), wr), awr)| merge(o, px, wr, awr, None));
             }
         }
-        if !is_a && p.fixes.c_base_average {
+        if !is_a && p.fixes.c_base_average && support.is_none() {
             let last = &lap[levels - 1];
             match &mut base_sum {
                 None => base_sum = Some(last.clone()),
@@ -402,6 +425,9 @@ fn energy_select(src: &dyn FrameSource, p: &Params, progress: &dyn Progress) -> 
     let mut depth = Plane16::new(0, 0);
     let mut depth_level = 0;
     let mut max = 65535.0f32;
+    // halo reduction: per guided level the best focus support so far, and the top level it picked
+    let mut best_s: Vec<Vec<f32>> = Vec::new();
+    let mut top_s = Image::new(0, 0, 0);
 
     for k in 0..n {
         check(progress)?;
@@ -423,6 +449,16 @@ fn energy_select(src: &dyn FrameSource, p: &Params, progress: &dyn Progress) -> 
             *e *= m;
             *d *= m;
         });
+        let support: Option<Vec<Vec<f32>>> = (p.halo_reduction && !lap.is_empty()).then(|| {
+            let mut dims: Vec<(usize, usize)> = lap.iter().map(|l| (l.w, l.h)).collect();
+            dims.push((top.w, top.h));
+            let mut s = energy::focus_support(&energies[0], &dims);
+            for (i, sv) in s.iter_mut().enumerate().skip(1) {
+                let c = covers.get(i).unwrap_or(&cover);
+                sv.iter_mut().zip(c).for_each(|(v, m)| *v *= m);
+            }
+            s
+        });
         if k == 0 {
             depth_level = lap.len().min(1);
             let (dw, dh) = lap.get(depth_level).map_or((top.w, top.h), |l| (l.w, l.h));
@@ -433,12 +469,21 @@ fn energy_select(src: &dyn FrameSource, p: &Params, progress: &dyn Progress) -> 
                 den = energies.iter().map(|e| vec![1.0; e.len()]).collect();
             }
             (acc, best) = (lap, energies);
+            if let Some(s) = support {
+                best_s = s;
+                top_s = top.clone();
+            }
             (top_e, top_d) = (top.clone(), top);
             (best_e, best_d) = (ent, dev);
         } else {
             let nc = top.c;
             for (i, ((a, b), (l, e))) in acc.iter_mut().zip(best.iter_mut()).zip(lap.iter().zip(&energies)).enumerate() {
                 let w = l.w;
+                if let Some(s) = support.as_ref().filter(|_| i >= 1) {
+                    let d = (i == depth_level).then_some(depth.data.as_mut_slice());
+                    select_by_support(&mut a.data, &l.data, &mut best_s[i], &s[i], d, w, nc, code);
+                    continue;
+                }
                 let blend = den.get_mut(i).map(|dn| (dn, &covers[i], floors[i]));
                 let d = (i == depth_level).then_some(&mut depth.data);
                 let rows = a.data.par_chunks_mut(w * nc).zip(l.data.par_chunks(w * nc)).zip(b.par_chunks_mut(w)).zip(e.par_chunks(w));
@@ -454,6 +499,10 @@ fn energy_select(src: &dyn FrameSource, p: &Params, progress: &dyn Progress) -> 
                         .zip(dn.par_chunks_mut(w).zip(cv.par_chunks(w)))
                         .for_each(|(((r, ev), dr), (dnr, cvr))| merge(r, ev, Some(dr), Some((dnr, cvr, fl)))),
                 }
+            }
+            if let Some(s) = &support {
+                let i = s.len() - 1;
+                select_by_support(&mut top_s.data, &top.data, &mut best_s[i], &s[i], None, top.w, nc, code);
             }
             for (j, px) in top.data.chunks(nc).enumerate() {
                 if ent[j] > best_e[j] {
@@ -488,10 +537,38 @@ fn energy_select(src: &dyn FrameSource, p: &Params, progress: &dyn Progress) -> 
     });
 
     progress.report(Stage::Finish, 0.95);
-    top_e.data.iter_mut().zip(&top_d.data).for_each(|(e, d)| *e = (*e + d) / 2.0);
-    acc.push(top_e);
+    if p.halo_reduction && !best_s.is_empty() {
+        acc.push(top_s);
+    } else {
+        top_e.data.iter_mut().zip(&top_d.data).for_each(|(e, d)| *e = (*e + d) / 2.0);
+        acc.push(top_e);
+    }
     let image = energy::collapse(acc, max);
     Ok(StackOutput { image, depth: depth_out, transforms: reg.transforms(), crop: reg.crop(), warnings: reg.warnings() })
+}
+
+/// Halo reduction: take the new frame's samples where its focus support `sv` beats the best so far
+/// `bs`, rows of `w` pixels in parallel, writing its depth code into `d`.
+#[allow(clippy::too_many_arguments)]
+fn select_by_support(o: &mut [f32], px: &[f32], bs: &mut [f32], sv: &[f32], d: Option<&mut [u16]>, w: usize, nc: usize, code: u16) {
+    let rows = o.par_chunks_mut(w * nc).zip(px.par_chunks(w * nc)).zip(bs.par_chunks_mut(w).zip(sv.par_chunks(w)));
+    match d {
+        Some(d) => rows.zip(d.par_chunks_mut(w)).for_each(|(((o, px), (bs, sv)), dr)| select_row(o, px, bs, sv, Some(dr), nc, code)),
+        None => rows.for_each(|((o, px), (bs, sv))| select_row(o, px, bs, sv, None, nc, code)),
+    }
+}
+
+/// One row of [`select_by_support`].
+fn select_row(o: &mut [f32], px: &[f32], bs: &mut [f32], sv: &[f32], mut d: Option<&mut [u16]>, nc: usize, code: u16) {
+    for (j, (b, &s)) in bs.iter_mut().zip(sv).enumerate() {
+        if s > *b {
+            *b = s;
+            o[j * nc..(j + 1) * nc].copy_from_slice(&px[j * nc..(j + 1) * nc]);
+            if let Some(d) = d.as_deref_mut() {
+                d[j] = code;
+            }
+        }
+    }
 }
 
 /// One row of a Method D level: take or blend in the new frame's samples by local energy.

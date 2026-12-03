@@ -63,6 +63,8 @@ pub struct SettingsArgs {
     pub hot_pixels: Option<bool>,
     /// Raws: merge the color planes at half resolution instead of demosaiced frames, default false
     pub raw_planes: Option<bool>,
+    /// Methods C and D: coarse tones from the frame where nearby edges are sharp, against glows and ghost outlines on soft backgrounds. May cost some detail, default false
+    pub halo_reduction: Option<bool>,
 }
 
 impl SettingsArgs {
@@ -101,25 +103,30 @@ impl SettingsArgs {
         if let Some(v) = self.raw_planes {
             s.raw_planes = v;
         }
+        if let Some(v) = self.halo_reduction {
+            s.halo_reduction = v;
+        }
         s
     }
 }
 
-/// A method and its main setting, over `base`.
-fn variant(base: &StackSettings, method: MethodArg, smoothing: Option<f64>) -> StackSettings {
-    SettingsArgs { method: Some(method), smoothing, ..Default::default() }.over(base)
+/// A method, its main setting and halo reduction, over `base`.
+fn variant(base: &StackSettings, method: MethodArg, smoothing: Option<f64>, halo: bool) -> StackSettings {
+    SettingsArgs { method: Some(method), smoothing, halo_reduction: Some(halo), ..Default::default() }.over(base)
 }
 
-/// The variants a preview tries when none are given: A 8, B 8 4, C 4, D 4, D 8.
+/// The variants a preview tries when none are given: A 8, B 8 4, C 4 halo, D 4, D 4 halo. C with
+/// halo reduction won on every count in the blind labels of 2026-12-02/03 (fewer halos, less lost
+/// detail, far fewer pixels outside every frame's range); D is shown both ways.
 pub fn default_variants(base: &StackSettings) -> Vec<StackSettings> {
     let d = StackSettings::default();
     let base = StackSettings { radius: d.radius, smoothing: d.smoothing, feathering: d.feathering, ..base.clone() };
     vec![
-        variant(&base, MethodArg::A, None),
-        variant(&base, MethodArg::B, None),
-        variant(&base, MethodArg::C, Some(4.0)),
-        variant(&base, MethodArg::D, Some(4.0)),
-        variant(&base, MethodArg::D, Some(8.0)),
+        variant(&base, MethodArg::A, None, false),
+        variant(&base, MethodArg::B, None, false),
+        variant(&base, MethodArg::C, Some(4.0), true),
+        variant(&base, MethodArg::D, Some(4.0), false),
+        variant(&base, MethodArg::D, Some(4.0), true),
     ]
 }
 
@@ -176,7 +183,7 @@ pub enum ImagesArg {
 pub struct PreviewArgs {
     /// Stack handle from open_stack
     pub stack: String,
-    /// Variants to stack, default: A 8, B 8 4, C 4, D 4, D 8
+    /// Variants to stack, default: A 8, B 8 4, C 4 halo, D 4, D 4 halo
     pub variants: Option<Vec<SettingsArgs>>,
     /// Frame numbers to leave out
     pub exclude: Option<Vec<usize>>,
@@ -252,6 +259,24 @@ pub struct ViewArgs {
     pub develop: Option<bool>,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SuggestArgs {
+    /// Output handle
+    pub output: String,
+    /// Places of each kind, default 3, at most 6
+    pub count: Option<usize>,
+    /// Look for halos, default true: places whose tone near edges departs from a halo-reduced reference
+    pub halo: Option<bool>,
+    /// Look for lost detail, default true: places that keep less fine detail than the sharpest frames
+    pub lost: Option<bool>,
+    /// Halo reference, an output of the same stack. Default: C 4 with halo reduction on the same frames, rendered once and kept as an output
+    pub reference: Option<String>,
+    /// Enlargement without smoothing, default 3
+    pub zoom: Option<usize>,
+    /// How much each flaw costs when strokes are weighed, as in compare
+    pub priorities: Option<Priorities>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum RetouchAction {
@@ -314,6 +339,8 @@ pub struct RetouchArgs {
     pub action: RetouchAction,
     /// copy: the frame to paint from, as numbered in the stack (compare names the sharpest frame of each region)
     pub frame: Option<usize>,
+    /// copy: paint suggestion n of the last suggest_retouch on this output, its frame and stroke, instead of frame and shapes
+    pub suggestion: Option<usize>,
     /// clone: where to paint from, relative to the painted spot, [dx, dy] in canvas pixels
     pub offset: Option<[f32; 2]>,
     /// Where to paint, in canvas pixels
@@ -516,7 +543,7 @@ mod tests {
         assert_eq!((s.limits.rotation, s.limits.scale), (5.0, StackSettings::default().limits.scale));
         // the default variants keep the stack's alignment but use the default method values
         let v = default_variants(&s);
-        assert_eq!(v.iter().map(|v| v.label()).collect::<Vec<_>>(), ["A 8", "B 8 4", "C 4", "D 4", "D 8"]);
+        assert_eq!(v.iter().map(|v| v.label()).collect::<Vec<_>>(), ["A 8", "B 8 4", "C 4 halo", "D 4", "D 4 halo"]);
         assert!(v.iter().all(|v| !v.align && v.raw_planes && v.limits.rotation == 5.0));
     }
 }

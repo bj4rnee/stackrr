@@ -4,6 +4,7 @@
 pub mod card;
 pub mod edits;
 pub mod export;
+pub mod halo;
 pub mod output;
 pub mod project;
 pub mod raw_edit;
@@ -13,3 +14,4 @@ pub mod settings;
 pub mod sheet;
 pub mod sources;
 pub mod stack;
+pub mod suggest;

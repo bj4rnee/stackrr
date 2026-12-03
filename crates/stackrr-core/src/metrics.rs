@@ -191,6 +191,11 @@ impl Reference {
         self.frame_luma.len()
     }
 
+    /// Per pixel the frame with the most fine detail and that detail, row-major.
+    pub fn sharpest(&self) -> (&[u16], &[f32]) {
+        (&self.argmax, &self.best)
+    }
+
     /// Add the next aligned frame's luma.
     pub fn add(&mut self, luma: &[f32]) {
         let a = amplitude(luma, self.w, self.h);

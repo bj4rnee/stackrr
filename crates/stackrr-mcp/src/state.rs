@@ -56,6 +56,8 @@ pub struct Workspace {
     pub stacks: Vec<StackEntry>,
     pub variants: Vec<Variant>,
     pub outputs: VecDeque<OutputEntry>,
+    /// The strokes of the last suggest_retouch per output, numbered from 1.
+    pub suggestions: std::collections::HashMap<String, Vec<Option<stackrr_app::suggest::Stroke>>>,
     /// Counts uses of stacks, to close the one used longest ago.
     tick: u64,
 }
@@ -167,12 +169,22 @@ impl Workspace {
             frames: output.frames.clone(),
             output: Arc::new(Mutex::new(output)),
         });
-        // the oldest outputs go first, painted ones stay
+        // the outputs used longest ago go first, painted ones stay
         while self.outputs.len() > OUTPUTS_KEPT {
             let Some(k) = self.outputs.iter().position(|o| !painted(o)) else { break };
-            self.outputs.remove(k);
+            if let Some(gone) = self.outputs.remove(k) {
+                self.suggestions.remove(&gone.id);
+            }
         }
         id
+    }
+
+    /// Mark output `id` as used now: the outputs used longest ago are dropped first.
+    pub fn touch(&mut self, id: &str) {
+        if let Some(k) = self.outputs.iter().position(|o| o.id == id) {
+            let o = self.outputs.remove(k).expect("an index found just now");
+            self.outputs.push_back(o);
+        }
     }
 
     pub fn output(&self, id: &str) -> Result<&OutputEntry, String> {

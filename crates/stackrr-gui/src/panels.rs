@@ -304,6 +304,11 @@ fn stack_settings(app: &mut App, ui: &mut Ui) {
             "Softens the transitions between frames. 0 takes each pixel from one frame.",
         );
     }
+    if matches!(st.method, Method::C | Method::D) {
+        check_row(ui, &mut st.halo_reduction, "Halo reduction").on_hover_text(
+            "Takes the broad tones near edges from the frame where the edge is sharp. Removes most glows and dark rims around the subject. Renders a little slower.",
+        );
+    }
     ui.add_space(6.0);
 
     egui::CollapsingHeader::new(RichText::new(icons::with_label(Icon::Crosshair, "Alignment")).strong()).default_open(false).show(ui, |ui| {

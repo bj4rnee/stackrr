@@ -10,6 +10,7 @@ mod progress;
 mod prompts;
 mod retouch;
 mod state;
+mod suggest;
 #[cfg(test)]
 mod tests;
 
@@ -75,7 +76,7 @@ Workflow per stack: open_stack (a folder, files, a card group or a .stackrr proj
 Frames are numbered from 0 in stack order. Coordinates are full-resolution pixels of the first frame (x right, y down).
 Scores: r50 and r10 are the detail kept (1 = as sharp as the sharpest frame). lost_pct and over_pct are detail pixels lost or overshooting. doubling_pct is detail no single frame explains: doubled hairs, background drawn over the subject. range_pct are pixels brighter or darker than every frame: glare, added contrast, dark rims. grain is the noise in flat areas (1 = an average frame). score ranks variants by priorities you can set from what your user cares about. Halos and taste are judged on compare sheets.
 open_stack reports how well neighboring frames agree where they are sharp: agree_next is [median correlation, % disagreeing], near [1, 0] when the subject held still. A stack that moved doubles structure with every method: say so instead of polishing it, stack the steady runs of frames apart, leave out the moved frames, or prefer B. Fine motion (hairs, small parallax) only shows at full resolution in compare.
-Methods: A short stacks, keeps color. B depth map, smooth surfaces, needs frames in focus order. C pyramid, crossing details, may add glare. D pyramid by local energy, hairs over busy backgrounds, smoothing calms grain. Rails and tripods rarely rotate: a rotation limit of 0 steadies their alignment.
+Methods: A short stacks, keeps color. B depth map, smooth surfaces, needs frames in focus order. C pyramid, crossing details. D pyramid by local energy, hairs over busy backgrounds, smoothing calms grain. halo_reduction (C and D) takes the broad tones near edges from the frame where the edge is sharp: it removes most glows and dark rims around subjects, for C without losing detail, so prefer C with it over plain C. suggest_retouch finds places of an output with halos (against a halo-reduced reference) or lost detail and tries every frame there as a brush source; it offers only strokes that cost no detail and leave no visible seam, so often none: then a better render is the fix. Judge each row yourself. Rails and tripods rarely rotate: a rotation limit of 0 steadies their alignment.
 Camera cards are read-only. Writes go only to the folders the server was started with; outputs go to <output folder>/<capture date>/<stack name> unless a call names a folder.";
 
 struct State {
@@ -376,7 +377,97 @@ impl Server {
     }
 
     #[tool(
-        description = "Paint on an output like the stackrr app's brushes: copy from a source frame (bring back detail the stack lost, remove a halo or a doubled hair; compare names the sharpest frame of each region), clone from another spot, erase back to the render, undo, redo, clear. Shapes in canvas pixels. Returns the region before and after side by side with scores against the sharpest frames there. Strokes go into exports and projects, onto the raw data of a raw stack."
+        description = "Brush suggestions for an output: places with a halo (tone near edges departs from a halo-reduced reference, C 4 halo, rendered once and kept as an output) or with lost detail (less fine detail than the sharpest frames), each with the frame and stroke that help most there, tried on full-resolution crops of every frame first. A sheet shows the output, the result after the stroke, the reference and the frame. Paint one with retouch action copy and suggestion n.",
+        annotations(read_only_hint = true)
+    )]
+    async fn suggest_retouch(&self, Parameters(a): Parameters<SuggestArgs>, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        log(&format!("suggest_retouch {a:?}"));
+        let (halo, lost) = (a.halo.unwrap_or(true), a.lost.unwrap_or(true));
+        if !halo && !lost {
+            return Ok(tool_error("ask for halo, lost or both"));
+        }
+        let (sid, stack, output, frames, settings, base) = {
+            let mut ws = self.state.ws.lock().unwrap();
+            let (sid, output, frames, settings) =
+                tried!(ws.output(&a.output).map(|o| (o.stack.clone(), o.output.clone(), o.frames.clone(), o.settings.clone())));
+            ws.touch(&a.output);
+            let s = tried!(ws.stack(&sid));
+            (sid, s.stack.clone(), output, frames, settings, s.base.clone())
+        };
+        let reference_settings =
+            SettingsArgs { method: Some(MethodArg::C), smoothing: Some(4.0), halo_reduction: Some(true), ..Default::default() }.over(&base);
+        // the given reference, else one rendered before for these frames, else a new one; none when
+        // the output is that reference
+        let mut note = None;
+        let known = {
+            let ws = self.state.ws.lock().unwrap();
+            match &a.reference {
+                _ if !halo => None,
+                Some(r) => {
+                    let o = tried!(ws.output(r));
+                    if o.stack != sid {
+                        return Ok(tool_error(format!("{r} belongs to stack {}, {} to {sid}", o.stack, a.output)));
+                    }
+                    if o.id == a.output {
+                        return Ok(tool_error("the reference must be another output"));
+                    }
+                    Some(Some((o.id.clone(), o.output.clone())))
+                }
+                None if settings == reference_settings => {
+                    note = Some("the output is the halo-reduced reference itself: give another output as reference to look for halos");
+                    None
+                }
+                None => Some(
+                    ws.outputs
+                        .iter()
+                        .find(|o| o.stack == sid && o.frames == frames && o.settings == reference_settings)
+                        .map(|o| (o.id.clone(), o.output.clone())),
+                ),
+            }
+        };
+        let reference = match known {
+            None => None,
+            Some(Some(k)) => Some(k),
+            Some(None) => {
+                let (st, rs, fr) = (stack.clone(), reference_settings.clone(), frames.clone());
+                let rendered = tried!(
+                    progress::run_heavy(&self.state.heavy, &ctx, move |p| {
+                        let mut s = st.lock().unwrap();
+                        p.task("Rendering the reference with halo reduction", 0.0, 1.0);
+                        s.render(&rs, &fr, p)
+                    })
+                    .await
+                );
+                let mut ws = self.state.ws.lock().unwrap();
+                let id = ws.add_output(&sid, rendered);
+                let arc = tried!(ws.output(&id).map(|o| o.output.clone()));
+                Some((id, arc))
+            }
+        };
+        if !lost && reference.is_none() {
+            return Ok(tool_error(note.unwrap_or("no halo reference")));
+        }
+        let oid = a.output.clone();
+        let (count, zoom, priorities) = (a.count.unwrap_or(3).clamp(1, 6), a.zoom.unwrap_or(3), a.priorities.unwrap_or_default());
+        let (mut json, picture, strokes) = tried!(
+            progress::run_heavy(&self.state.heavy, &ctx, move |p| {
+                let mut s = stack.lock().unwrap();
+                let o = output.lock().unwrap();
+                let r = reference.as_ref().map(|(id, r)| (id.as_str(), r.lock().unwrap()));
+                let req = suggest::Request { output: &oid, reference: r.as_ref().map(|(id, g)| (*id, &**g)), lost, count, zoom, priorities };
+                suggest::suggest_retouch(&mut s, &o, &req, p)
+            })
+            .await
+        );
+        if let Some(n) = note {
+            json["reference_note"] = json!(n);
+        }
+        self.state.ws.lock().unwrap().suggestions.insert(a.output.clone(), strokes);
+        Ok(result(json, picture.into_iter().collect()))
+    }
+
+    #[tool(
+        description = "Paint on an output like the stackrr app's brushes: copy from a source frame (bring back detail the stack lost, remove a halo or a doubled hair; compare names the sharpest frame of each region, suggest_retouch offers ready strokes), clone from another spot, erase back to the render, undo, redo, clear. Shapes in canvas pixels. Returns the region before and after side by side with scores against the sharpest frames there. Strokes go into exports and projects, onto the raw data of a raw stack."
     )]
     async fn retouch(&self, Parameters(a): Parameters<RetouchArgs>, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, ErrorData> {
         log(&format!("retouch {a:?}"));
@@ -396,12 +487,27 @@ impl Server {
         if action == retouch::Action::Clone && a.offset.is_none() {
             return Ok(tool_error("clone needs offset: where to paint from, relative to the painted spot"));
         }
+        // a suggestion brings its frame and stroke
+        let (frame, shapes, hardness) = match a.suggestion {
+            Some(n) => {
+                if action != retouch::Action::Copy || a.frame.is_some() || a.shapes.is_some() {
+                    return Ok(tool_error("a suggestion is painted with action copy, without frame and shapes"));
+                }
+                let ws = self.state.ws.lock().unwrap();
+                let Some(st) = ws.suggestions.get(&a.output).and_then(|v| v.get(n.wrapping_sub(1))).cloned().flatten() else {
+                    return Ok(tool_error(format!("no suggestion {n} with a stroke for {}, suggest_retouch lists them", a.output)));
+                };
+                let r = stackrr_app::suggest::RADIUS;
+                (Some(st.frame), st.dabs.iter().map(|&(x, y)| retouch::Shape::Circle { x, y, r }).collect(), stackrr_app::suggest::HARDNESS)
+            }
+            None => (a.frame, a.shapes.iter().flatten().map(ShapeArgs::shape).collect(), a.hardness.unwrap_or(50)),
+        };
         let req = retouch::Request {
             action,
-            frame: a.frame,
+            frame,
             offset: a.offset.map_or((0.0, 0.0), |o| (o[0], o[1])),
-            shapes: a.shapes.iter().flatten().map(ShapeArgs::shape).collect(),
-            hardness: a.hardness.unwrap_or(50),
+            shapes,
+            hardness,
             tolerance: a.tolerance.unwrap_or(100),
             brightness: a.brightness.unwrap_or(0),
             zoom: a.zoom.unwrap_or(3),

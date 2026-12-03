@@ -18,6 +18,8 @@ pub struct StackSettings {
     pub hot_pixels: bool,
     /// Merge raws as half-resolution colour planes instead of demosaiced frames.
     pub raw_planes: bool,
+    /// Methods C and D: coarse tones from the frame where nearby edges are sharp.
+    pub halo_reduction: bool,
 }
 
 impl Default for StackSettings {
@@ -32,6 +34,7 @@ impl Default for StackSettings {
             auto_crop: true,
             hot_pixels: true,
             raw_planes: false,
+            halo_reduction: false,
         }
     }
 }
@@ -46,6 +49,7 @@ impl StackSettings {
             depth_map: true,
             align: self.align.then_some(self.limits),
             auto_crop: self.auto_crop,
+            halo_reduction: self.halo_reduction && matches!(self.method, Method::C | Method::D),
             ..Params::default()
         }
     }
@@ -57,6 +61,7 @@ impl StackSettings {
     pub fn label(&self) -> String {
         let m = self.method.short();
         match self.method {
+            Method::C | Method::D if self.halo_reduction => format!("{m} {} halo", self.smoothing),
             Method::C | Method::D => format!("{m} {}", self.smoothing),
             Method::A => format!("{m} {}", self.radius),
             _ => format!("{m} {} {}", self.radius, self.smoothing),

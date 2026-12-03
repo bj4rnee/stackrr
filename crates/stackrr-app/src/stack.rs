@@ -348,19 +348,19 @@ impl Stack {
         let (_, crop, reference) = self.last_reference().expect("reference of the previews");
         let tile = ((TILE.0 as f32 * self.scale).round() as usize, (TILE.1 as f32 * self.scale).round() as usize);
         let images: Vec<&Image> = previews.iter().map(|p| &p.image).collect();
-        let (ox, oy) = crop.map_or((0, 0), |c| (c.x1, c.y1));
-        Ok(hard_regions(reference, &images, tile, count)
-            .into_iter()
-            .map(|(pr, _)| {
-                // a canvas tile centered on the preview tile
-                let cx = ((pr.x1 + pr.x2) as f32 / 2.0 + ox as f32) / self.scale;
-                let cy = ((pr.y1 + pr.y2) as f32 / 2.0 + oy as f32) / self.scale;
-                let (w, h) = (TILE.0 as i32, TILE.1 as i32);
-                let x1 = (cx.round() as i32 - w / 2).clamp(0, (self.size.0 as i32 - w).max(0));
-                let y1 = (cy.round() as i32 - h / 2).clamp(0, (self.size.1 as i32 - h).max(0));
-                Rect { x1, y1, x2: x1 + w, y2: y1 + h }
-            })
-            .collect())
+        let offset = crop.map_or((0, 0), |c| (c.x1, c.y1));
+        Ok(hard_regions(reference, &images, tile, count).into_iter().map(|(pr, _)| self.tile_on_canvas(pr, offset)).collect())
+    }
+
+    /// The canvas tile of the comparison size centered on rectangle `pr` of a preview reference
+    /// cropped at `(ox, oy)`, kept on the canvas.
+    pub fn tile_on_canvas(&self, pr: Rect, (ox, oy): (i32, i32)) -> Rect {
+        let cx = ((pr.x1 + pr.x2) as f32 / 2.0 + ox as f32) / self.scale;
+        let cy = ((pr.y1 + pr.y2) as f32 / 2.0 + oy as f32) / self.scale;
+        let (w, h) = (TILE.0 as i32, TILE.1 as i32);
+        let x1 = (cx.round() as i32 - w / 2).clamp(0, (self.size.0 as i32 - w).max(0));
+        let y1 = (cy.round() as i32 - h / 2).clamp(0, (self.size.1 as i32 - h).max(0));
+        Rect { x1, y1, x2: x1 + w, y2: y1 + h }
     }
 
     /// Canvas rectangle of a preview rectangle.
