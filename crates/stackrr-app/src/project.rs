@@ -2,7 +2,7 @@
 
 use crate::edits::StrokeRecord;
 use crate::settings::{SortOrder, StackSettings};
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use stackrr_core::Transform;
 use std::path::{Component, Path, PathBuf};
@@ -67,13 +67,18 @@ impl Project {
         std::fs::write(path, text).with_context(|| format!("writing {}", path.display()))
     }
 
-    /// Read a project; source paths come back absolute.
+    /// Read a project; source paths come back absolute, or as written when they are absolute on
+    /// another system.
     pub fn load(path: &Path) -> Result<Project> {
+        let size = std::fs::metadata(path).with_context(|| format!("reading {}", path.display()))?.len();
+        if size > MAX_BYTES {
+            bail!("{} is {} MB, too large for a stackrr project", path.display(), size >> 20);
+        }
         let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
         let mut p: Project = serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
         let dir = path.parent().unwrap_or(Path::new("."));
         for s in &mut p.sources {
-            if s.path.is_relative() {
+            if s.path.is_relative() && !absolute_elsewhere(&s.path) {
                 s.path = dir.join(&s.path);
             } else {
                 // projects saved on Windows before paths were written plain
@@ -82,6 +87,52 @@ impl Project {
         }
         Ok(p)
     }
+
+    /// Refuses a project whose source images are not where it says.
+    pub fn check_sources(&self) -> Result<()> {
+        let missing: Vec<&Path> = self.sources.iter().map(|s| s.path.as_path()).filter(|p| !p.is_file()).collect();
+        match missing.first() {
+            Some(first) => bail!(missing_message(first, missing.len(), self.sources.len())),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Projects are settings, alignment and strokes: a few MB at most.
+const MAX_BYTES: u64 = 256 << 20;
+
+/// The message for `missing` of a project's `total` source images not found, `first` of them.
+/// Most often the images were moved or deleted; a project from another computer looks the same.
+pub fn missing_message(first: &Path, missing: usize, total: usize) -> String {
+    let which = if missing == total {
+        format!("None of the {total} source images of this project were found")
+    } else {
+        format!("{missing} of the {total} source images of this project were not found")
+    };
+    // `..` of a relative path resolved by name, for reading only. Other paths as written
+    let mut shown = PathBuf::new();
+    let dots = first.components().any(|c| matches!(c, Component::ParentDir | Component::CurDir));
+    for c in first.components().filter(|_| dots) {
+        match c {
+            Component::ParentDir if matches!(shown.components().next_back(), Some(Component::Normal(_))) => {
+                shown.pop();
+            }
+            Component::CurDir => {}
+            c => shown.push(c),
+        }
+    }
+    format!(
+        "{which}, for example {}. They were moved, renamed or deleted since the project was saved, or the project was saved on another computer",
+        if dots { shown.display() } else { first.display() }
+    )
+}
+
+/// A path that is absolute on another system: `/Volumes/…` from macOS read on Windows, which has
+/// no drive there, or `C:\…` and `\\server\…` from Windows read elsewhere. Never below the project.
+fn absolute_elsewhere(p: &Path) -> bool {
+    let s = p.to_string_lossy();
+    let b = s.as_bytes();
+    p.has_root() || s.starts_with(r"\\") || (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/'))
 }
 
 #[cfg(test)]
@@ -137,5 +188,35 @@ mod tests {
         // an absolute path other systems and programs can read: no `\\?\` from Windows
         assert!(!deep_text.contains('?'), "{deep_text}");
         assert_eq!(found, [true, true]);
+    }
+
+    #[test]
+    fn paths_from_other_systems_stay_as_written() {
+        let root = std::env::temp_dir().join(format!("stackrr-project-foreign-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("p.stackrr");
+        let written = ["/Volumes/SD/DCIM/100OMSYS/P1.ORF", r"C:\Users\me\P2.ORF", r"\\nas\photos\P3.ORF", "near/P4.ORF"];
+        let sources = written.iter().map(|p| ProjectSource { path: PathBuf::from(p), enabled: true }).collect();
+        // written as is: save would make the paths relative or canonical
+        std::fs::write(&file, serde_json::to_string(&Project::of(sources, StackSettings::default(), Vec::new())).unwrap()).unwrap();
+        let p = Project::load(&file).unwrap();
+        let err = p.check_sources().unwrap_err().to_string();
+        std::fs::remove_dir_all(&root).unwrap();
+        let paths: Vec<String> = p.sources.iter().map(|s| s.path.to_string_lossy().into_owned()).collect();
+        assert_eq!(paths[..3], written[..3]);
+        assert!(p.sources[3].path.starts_with(&root), "{}", paths[3]);
+        assert!(err.starts_with("None of the 4 source images of this project were found, for example /Volumes/SD/DCIM/100OMSYS/P1.ORF."), "{err}");
+        assert!(err.contains("moved, renamed or deleted") && err.contains("another computer"), "{err}");
+    }
+
+    #[test]
+    fn huge_files_are_not_read_as_projects() {
+        let file = std::env::temp_dir().join(format!("stackrr-project-huge-{}.stackrr", std::process::id()));
+        let f = std::fs::File::create(&file).unwrap();
+        f.set_len(MAX_BYTES + 1).unwrap();
+        drop(f);
+        let err = Project::load(&file).err().map(|e| e.to_string()).unwrap_or_default();
+        std::fs::remove_file(&file).unwrap();
+        assert!(err.contains("too large"), "{err}");
     }
 }

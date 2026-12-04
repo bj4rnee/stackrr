@@ -170,7 +170,11 @@ pub fn open_stack(
     p: &Reporter,
 ) -> Result<Opened> {
     let (files, project, default_order) = match from {
-        Frames::Folder(f) => (stackrr_io::collect_inputs(&[roots.readable(Path::new(&f))?])?, None, OrderArg::Name),
+        Frames::Folder(f) => {
+            // each file checked too: a link in the folder may lead outside the roots
+            let files = stackrr_io::collect_inputs(&[roots.readable(Path::new(&f))?])?;
+            (files.iter().map(|f| roots.readable(f)).collect::<Result<_>>()?, None, OrderArg::Name)
+        }
         Frames::Files(list) => {
             ensure!(!list.is_empty(), "no files given");
             (list.iter().map(|f| roots.readable(Path::new(f))).collect::<Result<_>>()?, None, OrderArg::Given)
@@ -179,7 +183,25 @@ pub fn open_stack(
             let path = roots.readable(Path::new(&path))?;
             ensure!(order.is_none() && !reverse, "a project keeps its frame order, leave out order and reverse");
             let pr = Project::load(&path)?;
-            let files = pr.sources.iter().map(|s| roots.readable(&s.path)).collect::<Result<_>>().context("a frame of the project")?;
+            let (mut files, mut missing) = (Vec::new(), Vec::new());
+            for s in &pr.sources {
+                // absolute on another system (`/Volumes/…` on Windows): nothing to look for here
+                if !s.path.is_absolute() {
+                    missing.push(s.path.clone());
+                    continue;
+                }
+                match roots.readable(&s.path) {
+                    Ok(f) => files.push(f),
+                    // only inside the roots: outside, the error says so whether the file is there or not
+                    Err(e) if e.root_cause().downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) => {
+                        missing.push(s.path.clone())
+                    }
+                    Err(e) => return Err(e).context("a frame of the project"),
+                }
+            }
+            if let Some(first) = missing.first() {
+                bail!(stackrr_app::project::missing_message(first, missing.len(), pr.sources.len()));
+            }
             (files, Some((path, pr)), OrderArg::Given)
         }
     };
@@ -191,6 +213,7 @@ pub fn open_stack(
     let base = settings.map_or_else(|| saved.clone(), |s| s.over(&saved));
     let excluded: Vec<usize> =
         project.as_ref().map(|(_, pr)| pr.sources.iter().enumerate().filter(|(_, s)| !s.enabled).map(|(k, _)| k).collect()).unwrap_or_default();
+    let project_path = project.as_ref().map(|(p, _)| p.clone());
     let to_render = project.map(|(_, pr)| pr.outputs).unwrap_or_default();
     let loading = if to_render.is_empty() { 0.85 } else { 0.4 };
     p.task("Loading previews", 0.0, loading);
@@ -207,6 +230,9 @@ pub fn open_stack(
         let transforms = Some(po.transforms).filter(|t| !t.is_empty());
         let mut out = stack.render_with(&po.settings, &po.frames, transforms, p)?;
         out.replay(&po.strokes).context("painting the project's strokes")?;
+        if let Some(path) = &project_path {
+            out.mark_saved(path);
+        }
         outputs.push((out, po.strokes.len()));
     }
     Ok(Opened { stack, name, base, baseline, report, excluded, outputs })
@@ -258,6 +284,26 @@ const SMALL_AREA_SHARE: f32 = 5e-5;
 /// scattered over the image.
 const SMALL_AREA_DENSITY: f32 = 0.02;
 
+/// The frames at either end of `measured` (in stack order) for which `out` holds, up to the first
+/// one it does not: end frames that only add blur. A frame kept for its small sharp area ends the
+/// run, the frames past it lie inside the stack.
+fn end_runs(measured: &[usize], out: impl Fn(usize) -> bool) -> Vec<usize> {
+    let front: Vec<usize> = measured.iter().copied().take_while(|&k| out(k)).collect();
+    let back = measured.iter().rev().copied().take_while(|&k| out(k)).filter(|k| !front.contains(k));
+    front.iter().copied().chain(back).collect()
+}
+
+#[cfg(test)]
+#[test]
+fn end_runs_stop_at_a_kept_frame() {
+    // 0 and 1 show nothing, 2 holds a small sharp area, 3 nothing, 4 and 5 the subject, 6 nothing
+    let empty = [true, true, false, true, false, false, true];
+    let small = [false, false, true, false, false, false, false];
+    let runs = end_runs(&[0, 1, 2, 3, 4, 5, 6], |k| empty[k] && !small[k]);
+    assert_eq!(runs, [0, 1, 6]);
+    assert_eq!(end_runs(&[0, 1], |_| true), [0, 1]);
+}
+
 /// The frame table and the frames worth leaving out, with reasons. The measures come from the last
 /// analysis of the stack, which may cover only some of its frames: the others show no measures.
 pub(crate) fn frame_report(stack: &mut Stack) -> FrameReport {
@@ -305,10 +351,9 @@ pub(crate) fn frame_report(stack: &mut Stack) -> FrameReport {
             flags[k].push("not_measured");
         }
     }
-    let ends = measured.iter().take_while(|&&k| empty(k)).chain(measured.iter().rev().take_while(|&&k| empty(k)));
-    for &k in ends {
-        if !flags[k].contains(&"no_focus") && !flags[k].contains(&"small_area") {
-            flags[k].push(if areas[k].is_some() { "small_area" } else { "no_focus" });
+    for k in end_runs(&measured, |k| empty(k) && areas[k].is_none()) {
+        if !flags[k].contains(&"no_focus") {
+            flags[k].push("no_focus");
         }
     }
     for (k, f) in flags.iter_mut().enumerate() {
@@ -683,8 +728,8 @@ pub struct ExportJob<'a> {
 }
 
 /// Write the parts of an output: the image, a project with `others` (the stack's other outputs),
-/// the depth map, layers, an animation, the transforms.
-pub fn export(roots: &Roots, stack: &Stack, out: &Output, others: Vec<ProjectOutput>, job: &ExportJob, p: &Reporter) -> Result<Value> {
+/// the depth map, layers, an animation, the transforms. Returns the project written, if one was.
+pub fn export(roots: &Roots, stack: &Stack, out: &Output, others: Vec<ProjectOutput>, job: &ExportJob, p: &Reporter) -> Result<(Value, Option<PathBuf>)> {
     if let Some(n) = job.name {
         crate::archive::check_name(n)?;
     }
@@ -729,6 +774,7 @@ pub fn export(roots: &Roots, stack: &Stack, out: &Output, others: Vec<ProjectOut
     let t0 = Instant::now();
     let mut written = Vec::new();
     let mut imported = false;
+    let mut project = None;
     let n = parts.len() as f32;
     for (i, &part) in parts.iter().enumerate() {
         let path = target(part);
@@ -750,6 +796,7 @@ pub fn export(roots: &Roots, stack: &Stack, out: &Output, others: Vec<ProjectOut
                     strokes: o.strokes.clone(),
                 }));
                 Project::of(list, out.settings.clone(), outputs).save(&path)?;
+                project = Some(path.clone());
             }
             PartArg::Depth => {
                 let depth =
@@ -771,7 +818,7 @@ pub fn export(roots: &Roots, stack: &Stack, out: &Output, others: Vec<ProjectOut
         };
         written.push(entry);
     }
-    Ok(json!({ "written": written, "sources_copied": imported, "seconds": r(t0.elapsed().as_secs_f32(), 1) }))
+    Ok((json!({ "written": written, "sources_copied": imported, "seconds": r(t0.elapsed().as_secs_f32(), 1) }), project))
 }
 
 /// An image cropped to canvas or pixel rectangle `r` with a ruler, or fitted within `side`.

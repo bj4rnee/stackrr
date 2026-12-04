@@ -77,6 +77,7 @@ Frames are numbered from 0 in stack order. Coordinates are full-resolution pixel
 Scores: r50 and r10 are the detail kept (1 = as sharp as the sharpest frame). lost_pct and over_pct are detail pixels lost or overshooting. doubling_pct is detail no single frame explains: doubled hairs, background drawn over the subject. range_pct are pixels brighter or darker than every frame: glare, added contrast, dark rims. grain is the noise in flat areas (1 = an average frame). score ranks variants by priorities you can set from what your user cares about. Halos and taste are judged on compare sheets.
 open_stack reports how well neighboring frames agree where they are sharp: agree_next is [median correlation, % disagreeing], near [1, 0] when the subject held still. A stack that moved doubles structure with every method: say so instead of polishing it, stack the steady runs of frames apart, leave out the moved frames, or prefer B. Fine motion (hairs, small parallax) only shows at full resolution in compare.
 Methods: A short stacks, keeps color. B depth map, smooth surfaces, needs frames in focus order. C pyramid, crossing details. D pyramid by local energy, hairs over busy backgrounds, smoothing calms grain. halo_reduction (C and D) is experimental and off by default. It takes the broad tones near edges from the frame where the edge is sharp. It can reduce glows and dark rims around subjects, but results vary between stacks and it can make an image worse and renders slower. Try it when compare shows strong halos, and keep it only if the sheet looks better than the same method without it. Brushes: copy with a tight stroke is the main fix. It replaces pixels with the frame's, so it removes smears, ghost outlines, ragged edges and halos that a frame shows clean. Broad copy strokes also bring in what the frame has out of focus. detail adds only the frame's finer texture on the output's own tones. It leaves no seams and is safe with broad strokes, but it does not fix smears or halos and often changes little. suggest_retouch finds places with halos (against a halo-reduced reference) or lost detail and tries every frame there with both brushes. It offers only strokes that cost no detail and leave no visible seam, so sometimes none: then a better render is the fix. Judge each row yourself. A halo row where the output is clean and the reference glows is the reference's flaw: skip it. Judge strokes on the image, not the numbers: where a soft stroke edge mixes two frames, doubling_pct rises a few points even when nothing doubled. A real double shows as a second hair or edge in the after image. Frames flagged small_area are the only sharp source of a thin or faint part, often an antenna tip or a leg: leaving them out leaves that part blurred. Rails and tripods rarely rotate: a rotation limit of 0 steadies their alignment.
+Memory: two stacks stay open, opening a third closes the one used longest ago unless it has strokes no exported project holds. At most three stacks with such strokes stay open: export a project (parts [\"project\"]) or close_stack before opening more. close_stack frees a stack you are done with.
 Camera cards are read-only. Writes go only to the folders the server was started with; outputs go to <output folder>/<capture date>/<stack name> unless a call names a folder.";
 
 struct State {
@@ -129,6 +130,7 @@ impl Server {
     )]
     async fn open_stack(&self, Parameters(a): Parameters<OpenStackArgs>, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, ErrorData> {
         log(&format!("open_stack {a:?}"));
+        tried!(self.state.ws.lock().unwrap().may_open());
         let st = self.state.clone();
         let side = a.preview_side.map(|s| s.clamp(400, 4000));
         let mut name = a.name.clone();
@@ -267,6 +269,7 @@ impl Server {
                 _ => return Ok(tool_error("give either variant or settings")),
             }
         };
+        tried!(self.state.ws.lock().unwrap().room_for_output());
         let side = a.image_side.unwrap_or(0);
         let label = ops::describe(&settings);
         let rendered = tried!(
@@ -429,6 +432,7 @@ impl Server {
             None => None,
             Some(Some(k)) => Some(k),
             Some(None) => {
+                tried!(self.state.ws.lock().unwrap().room_for_output());
                 let (st, rs, fr) = (stack.clone(), reference_settings.clone(), frames.clone());
                 let rendered = tried!(
                     progress::run_heavy(&self.state.heavy, &ctx, move |p| {
@@ -485,9 +489,6 @@ impl Server {
             RetouchAction::Redo => retouch::Action::Redo,
             RetouchAction::Clear => retouch::Action::Clear,
         };
-        if action == retouch::Action::Clone && a.offset.is_none() {
-            return Ok(tool_error("clone needs offset: where to paint from, relative to the painted spot"));
-        }
         // a suggestion brings its frame and stroke
         let (frame, shapes, hardness) = match a.suggestion {
             Some(n) => {
@@ -505,7 +506,12 @@ impl Server {
                 let r = stackrr_app::suggest::RADIUS;
                 (Some(st.frame), st.dabs.iter().map(|&(x, y)| retouch::Shape::Circle { x, y, r }).collect(), stackrr_app::suggest::HARDNESS)
             }
-            None => (a.frame, a.shapes.iter().flatten().map(ShapeArgs::shape).collect(), a.hardness.unwrap_or(50)),
+            None => {
+                if action == retouch::Action::Clone && a.offset.is_none() {
+                    return Ok(tool_error("clone needs offset: where to paint from, relative to the painted spot"));
+                }
+                (a.frame, a.shapes.iter().flatten().map(ShapeArgs::shape).collect(), a.hardness.unwrap_or(50))
+            }
         };
         let req = retouch::Request {
             action,
@@ -542,10 +548,11 @@ impl Server {
             (s.stack.clone(), s.name.clone(), output, others)
         };
         let st = self.state.clone();
+        let others_all = others.clone();
         let json = tried!(
             progress::run_heavy(&self.state.heavy, &ctx, move |p| {
                 let s = stack.lock().unwrap();
-                let o = output.lock().unwrap();
+                let mut o = output.lock().unwrap();
                 let format = match a.format {
                     Some(f) => ExportFormat::from(f),
                     None if s.raw => ExportFormat::Dng,
@@ -561,8 +568,15 @@ impl Server {
                     Some(d) => PathBuf::from(d),
                     None => ops::default_dir(&st.out, &s, &name),
                 };
-                // the project keeps every output of the stack, the exported one first
-                let others = others.iter().map(|x| x.lock().unwrap().project_output(|k| k)).collect();
+                // the project keeps every output of the stack, the exported one first, with the
+                // version of each one's edits it holds
+                let (others, versions): (Vec<_>, Vec<_>) = others
+                    .iter()
+                    .map(|x| {
+                        let x = x.lock().unwrap();
+                        (x.project_output(|k| k), x.edits.version)
+                    })
+                    .unzip();
                 let parts = a.parts.clone().unwrap_or_else(|| vec![PartArg::Image, PartArg::Project]);
                 let job = ops::ExportJob {
                     format,
@@ -572,7 +586,17 @@ impl Server {
                     name: a.name.as_deref(),
                     overwrite: a.overwrite.unwrap_or(false),
                 };
-                ops::export(&st.roots, &s, &o, others, &job, p)
+                let (json, project) = ops::export(&st.roots, &s, &o, others, &job, p)?;
+                if let Some(path) = project {
+                    o.mark_saved(&path);
+                    for (x, v) in others_all.iter().zip(versions) {
+                        let mut x = x.lock().unwrap();
+                        if x.edits.version == v {
+                            x.mark_saved(&path);
+                        }
+                    }
+                }
+                Ok(json)
             })
             .await
         );
@@ -747,6 +771,15 @@ impl Server {
             .await
         );
         Ok(result(json, Vec::new()))
+    }
+
+    #[tool(
+        description = "Close a stack you are done with, with its outputs, to free memory. Refuses while outputs have strokes no exported project holds, unless discard is set. A closed output's strokes come back from its project with open_stack."
+    )]
+    async fn close_stack(&self, Parameters(a): Parameters<CloseStackArgs>) -> Result<CallToolResult, ErrorData> {
+        log(&format!("close_stack {a:?}"));
+        let outputs = tried!(self.state.ws.lock().unwrap().close_stack(&a.stack, a.discard.unwrap_or(false)));
+        Ok(result(json!({ "closed": a.stack, "outputs_closed": outputs }), Vec::new()))
     }
 
     #[tool(

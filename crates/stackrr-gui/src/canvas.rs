@@ -3,6 +3,7 @@ use crate::display;
 use crate::icons::{self, Icon};
 use crate::outputs::{Done, Output, OutputState, Shown};
 use crate::retouch::Tool;
+use crate::session::SourceState;
 use crate::settings::Layout;
 use crate::theme;
 use crate::viewer::{self, Layer};
@@ -98,7 +99,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             Some(l) => l.layer.canvas_rect(),
             None => full_size
                 .map(|(w, h)| Rect::from_min_size(Pos2::ZERO, vec2(w as f32, h as f32)))
-                .unwrap_or(Rect::from_min_size(Pos2::ZERO, vec2(1.0, 1.0))),
+                // nothing to fit to until a source is loaded
+                .unwrap_or(Rect::NOTHING),
         },
     };
 
@@ -232,8 +234,14 @@ fn paint_source(app: &mut App, ui: &mut Ui, pane: Rect, retouchable: bool) {
         if let Some(layer) = full {
             layer.paint(ui, &painter, &app.view, pane, Color32::WHITE);
         } else {
+            let failed = match s.sources.get(idx).map(|x| &x.state) {
+                Some(SourceState::Failed(e)) => Some(format!("Can't read {name}: {e}")),
+                _ => None,
+            };
             if let Some(layer) = s.layer(idx) {
                 layer.paint(ui, &painter, &app.view, pane, Color32::WHITE);
+            } else if let Some(text) = failed {
+                centered_note(ui, pane, &text, false);
             } else {
                 centered_note(ui, pane, "Loading…", true);
             }

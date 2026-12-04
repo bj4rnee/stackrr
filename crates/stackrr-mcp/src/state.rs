@@ -15,6 +15,10 @@ const OUTPUTS_KEPT: usize = 6;
 /// Stacks kept open. Each holds its frames as previews, about 15 MB a frame at 1800 px, so opening
 /// another closes the one used longest ago, with its outputs.
 const STACKS_KEPT: usize = 2;
+/// Stacks that may hold strokes no project holds. Such a stack stays open with its outputs, a GB or
+/// more each for a 20 MP raw stack, so opening another one is refused beyond this: a computer
+/// with 16 GB must not run out of memory.
+pub const UNSAVED_KEPT: usize = 3;
 
 /// A stack and what tools need to know about it without waiting for a job that works on it.
 pub struct StackEntry {
@@ -60,11 +64,19 @@ pub struct Workspace {
     pub suggestions: std::collections::HashMap<String, Vec<Option<stackrr_app::suggest::Stroke>>>,
     /// Counts uses of stacks, to close the one used longest ago.
     tick: u64,
+    /// Outputs closed whose strokes a project holds, with that project.
+    in_projects: std::collections::HashMap<String, std::path::PathBuf>,
 }
 
-/// Whether an output has strokes. An output locked by a running job counts as painted.
+/// Whether an output has strokes no project holds, so it must stay. An output locked by a running
+/// job counts as one.
 fn painted(o: &OutputEntry) -> bool {
-    o.output.try_lock().map_or(true, |out| out.edits.is_edited())
+    o.output.try_lock().map_or(true, |out| out.unsaved_strokes())
+}
+
+/// What an output still knows of a project that holds its strokes.
+fn project_of(o: &OutputEntry) -> Option<std::path::PathBuf> {
+    o.output.try_lock().ok().and_then(|out| out.edits.is_edited().then(|| out.saved.as_ref().map(|(_, p)| p.clone())).flatten())
 }
 
 impl Workspace {
@@ -100,12 +112,83 @@ impl Workspace {
             let free = self.stacks.iter().enumerate().filter(|(_, s)| s.id != id && !painted.contains(&s.id));
             let Some(oldest) = free.min_by_key(|(_, s)| s.used).map(|(i, _)| i) else { break };
             let closed = self.stacks.remove(oldest).id;
-            for v in self.variants.iter_mut().filter(|v| v.stack == closed) {
-                v.preview = None;
-            }
-            self.outputs.retain(|o| o.stack != closed);
+            self.forget_stack(&closed);
         }
         id
+    }
+
+    /// The stacks with strokes no project holds, with those outputs.
+    pub fn unsaved(&self) -> Vec<(String, Vec<String>)> {
+        let mut v: Vec<(String, Vec<String>)> = Vec::new();
+        for o in self.outputs.iter().filter(|o| painted(o)) {
+            match v.iter_mut().find(|(s, _)| *s == o.stack) {
+                Some((_, outs)) => outs.push(o.id.clone()),
+                None => v.push((o.stack.clone(), vec![o.id.clone()])),
+            }
+        }
+        v
+    }
+
+    /// Refuses to open another stack while too many hold strokes no project holds.
+    pub fn may_open(&self) -> Result<(), String> {
+        let unsaved = self.unsaved();
+        if unsaved.len() < UNSAVED_KEPT {
+            return Ok(());
+        }
+        let list: Vec<String> = unsaved.iter().map(|(s, o)| format!("{s} (outputs {})", o.join(", "))).collect();
+        Err(format!(
+            "{} stacks have strokes no project holds: {}. To keep memory in bounds, export a project of one (export with parts [\"project\"]) or close one with close_stack, then open the next",
+            unsaved.len(),
+            list.join(", ")
+        ))
+    }
+
+    /// Refuses another output while every kept output holds strokes no project holds.
+    pub fn room_for_output(&self) -> Result<(), String> {
+        if self.outputs.len() < OUTPUTS_KEPT || self.outputs.iter().any(|o| !painted(o)) {
+            return Ok(());
+        }
+        let ids: Vec<&str> = self.outputs.iter().map(|o| o.id.as_str()).collect();
+        Err(format!(
+            "all {} outputs in memory have strokes no project holds ({}). Export a project of their stack or close it with close_stack, then render again",
+            ids.len(),
+            ids.join(", ")
+        ))
+    }
+
+    /// Close stack `id` with its outputs. Strokes no project holds are lost only with `discard`.
+    pub fn close_stack(&mut self, id: &str, discard: bool) -> Result<Vec<String>, String> {
+        let Some(k) = self.stacks.iter().position(|s| s.id == id) else {
+            return Err(if self.made("s", id) { format!("stack {id} is closed already") } else { format!("no stack {id}") });
+        };
+        if let Some((_, outs)) = self.unsaved().into_iter().find(|(s, _)| s == id)
+            && !discard
+        {
+            return Err(format!(
+                "{id} has outputs with strokes no project holds ({}): export a project first, or pass discard true to lose them",
+                outs.join(", ")
+            ));
+        }
+        self.stacks.remove(k);
+        Ok(self.forget_stack(id))
+    }
+
+    /// Drop what belongs to a closed stack, keep the scores of its variants. Returns its outputs.
+    fn forget_stack(&mut self, id: &str) -> Vec<String> {
+        for v in self.variants.iter_mut().filter(|v| v.stack == id) {
+            v.preview = None;
+        }
+        let (gone, kept): (VecDeque<OutputEntry>, VecDeque<OutputEntry>) = std::mem::take(&mut self.outputs).into_iter().partition(|o| o.stack == id);
+        self.outputs = kept;
+        gone.into_iter().map(|o| self.forget_output(o)).collect()
+    }
+
+    fn forget_output(&mut self, o: OutputEntry) -> String {
+        self.suggestions.remove(&o.id);
+        if let Some(p) = project_of(&o) {
+            self.in_projects.insert(o.id.clone(), p);
+        }
+        o.id
     }
 
     /// The stack `id`, marked as used now.
@@ -173,7 +256,7 @@ impl Workspace {
         while self.outputs.len() > OUTPUTS_KEPT {
             let Some(k) = self.outputs.iter().position(|o| !painted(o)) else { break };
             if let Some(gone) = self.outputs.remove(k) {
-                self.suggestions.remove(&gone.id);
+                self.forget_output(gone);
             }
         }
         id
@@ -189,7 +272,11 @@ impl Workspace {
 
     pub fn output(&self, id: &str) -> Result<&OutputEntry, String> {
         self.outputs.iter().find(|o| o.id == id).ok_or_else(|| {
-            if self.made("o", id) { format!("output {id} was dropped to save memory, render it again") } else { format!("no output {id}") }
+            match self.in_projects.get(id) {
+                Some(p) => format!("output {id} was closed to save memory. Its strokes are in {}: open_stack with that project brings it back", p.display()),
+                None if self.made("o", id) => format!("output {id} was closed to save memory, render it again"),
+                None => format!("no output {id}"),
+            }
         })
     }
 }

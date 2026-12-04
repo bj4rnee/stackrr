@@ -21,6 +21,10 @@ pub const HARDNESS: i32 = 50;
 /// Halo places scoring below this look like the reference: most clean places score below, few
 /// places with a halo do.
 pub const MIN_HALO: f32 = 0.15;
+/// Least share of a place's detail a stroke must win back. A place that loses less than this
+/// can never be offered a stroke: on 16 stacks from a card a quarter of the lost detail places
+/// lost less, none got a stroke, and the least loss of a place that did was 6 %.
+pub const MIN_LOST: f32 = 0.02;
 /// Largest tone step a stroke may leave along its edge, in display-encoded values: about 5 of 255
 /// levels, barely visible as a soft edge on a smooth area.
 pub const SEAM_MAX: f32 = 0.02;
@@ -337,7 +341,7 @@ fn at_place(
     let smooth: Vec<bool> = halo::grow(&detail, w, h, 2).iter().map(|d| !d).collect();
     let enough = |gain: f32| match place.kind {
         Kind::Halo => gain >= (0.2 * h0.unwrap_or(0.0)).max(0.05),
-        Kind::Lost => gain >= 0.02,
+        Kind::Lost => gain >= MIN_LOST,
     };
     // the broad tone of what a stroke paints toward, against the output's: shown values are
     // encoded for display, close to even steps for the eye, so the plain difference tells what shows

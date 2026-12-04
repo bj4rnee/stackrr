@@ -204,6 +204,16 @@ async fn brackets_are_archived_verified_and_never_replaced() {
     let (year, _) = f.ok("archive_status", json!({ "dir": f.path("Pictures/stacks/2026") })).await;
     assert_eq!((year["folders"].as_array().map(Vec::len), &year["next_number"]), (Some(0), &Value::Null), "{year}");
     assert_eq!(year["folders_of_folders"], json!([{ "folder": "11", "folders": 1 }]));
+    // from the top of a year/month layout the card's groups are found in their brackets
+    let (top, _) = f.ok("archive_status", json!({ "dir": f.path("Pictures/stacks"), "card": "c1" })).await;
+    assert_eq!(top["card_in_archive"]["rows"][0], json!(["g1", N, N, ["2026/11/01-test"]]), "{top}");
+    // a folder made ahead keeps its number, a dated folder has none
+    std::fs::create_dir_all(folder.with_file_name("03-later")).unwrap();
+    std::fs::create_dir_all(folder.with_file_name("2026-11-30 walk")).unwrap();
+    let (more, _) = f.ok("archive_status", json!({ "dir": dir })).await;
+    assert_eq!(more["next_number"], "04", "{more}");
+    let later = more["folders"].as_array().unwrap().iter().find(|x| x["folder"] == "03-later").cloned();
+    assert_eq!(later.map(|x| x["empty"].clone()), Some(json!(true)), "{more}");
     // a different file of the same name is never replaced
     std::fs::write(folder.join("f0.tif"), b"other").unwrap();
     let clash = f.call("archive_group", json!({ "card": "c1", "group": "g1", "dir": dir, "name": "01-test" })).await;
@@ -440,6 +450,8 @@ async fn suggestions_find_lost_detail_and_paint_it_back() {
     assert_eq!(painted["strokes"], 2);
     // a suggestion goes with its own action, without frame or shapes, and must exist
     assert_eq!(f.call("retouch", json!({ "output": "o1", "action": "erase", "suggestion": n })).await.is_error, Some(true));
+    let clone = f.call("retouch", json!({ "output": "o1", "action": "clone", "suggestion": n })).await;
+    assert!(format!("{:?}", clone.content).contains("is painted with action"), "{:?}", clone.content);
     assert_eq!(f.call("retouch", json!({ "output": "o1", "action": action, "suggestion": n, "frame": 1 })).await.is_error, Some(true));
     assert_eq!(f.call("retouch", json!({ "output": "o1", "action": action, "suggestion": 99 })).await.is_error, Some(true));
     // halos: the reference renders once and is kept, and it has nothing to compare with itself
@@ -475,4 +487,71 @@ async fn the_detail_brush_brings_back_detail_and_replays() {
     let reopened = open["project"]["outputs"][0]["output"].as_str().unwrap().to_string();
     let (again, _) = f.ok("view", json!({ "output": reopened, "rect": region })).await;
     assert_eq!(again["scores"], painted["scores"]);
+}
+
+#[tokio::test]
+async fn strokes_no_project_holds_keep_their_stack_open() {
+    let f = Fixture::new("unsaved").await;
+    let folder = f.path("Stacks/synthetic");
+    let rect = json!([{ "shape": "rect", "x": 140, "y": 60, "w": 40, "h": 40 }]);
+    f.ok("open_stack", json!({ "folder": folder })).await;
+    f.ok("render", json!({ "stack": "s1", "settings": { "method": "a" } })).await;
+    f.ok("retouch", json!({ "output": "o1", "action": "copy", "frame": 0, "shapes": rect })).await;
+    // painted and not saved: closing would lose the strokes
+    let refused = f.call("close_stack", json!({ "stack": "s1" })).await;
+    assert_eq!(refused.is_error, Some(true));
+    let dir = f.path("Pictures/unsaved");
+    f.ok("export", json!({ "output": "o1", "dir": dir, "name": "one", "parts": ["project"] })).await;
+    let (closed, _) = f.ok("close_stack", json!({ "stack": "s1" })).await;
+    assert_eq!(closed["outputs_closed"], json!(["o1"]));
+    let gone = f.call("view", json!({ "output": "o1" })).await;
+    assert!(format!("{:?}", gone.content).contains("one.stackrr"), "{:?}", gone.content);
+    // three stacks with unsaved strokes stay open, a fourth is refused before it loads
+    for k in 2..5 {
+        let (s, _) = f.ok("open_stack", json!({ "folder": folder })).await;
+        assert_eq!(s["stack"], format!("s{k}"));
+        let (o, _) = f.ok("render", json!({ "stack": s["stack"], "settings": { "method": "a" } })).await;
+        f.ok("retouch", json!({ "output": o["output"], "action": "copy", "frame": 0, "shapes": rect })).await;
+    }
+    let full = f.call("open_stack", json!({ "folder": folder })).await;
+    assert_eq!(full.is_error, Some(true));
+    assert!(format!("{:?}", full.content).contains("close_stack"), "{:?}", full.content);
+    f.ok("close_stack", json!({ "stack": "s2", "discard": true })).await;
+    // a project's outputs come back saved: its stack may close
+    let (back, _) = f.ok("open_stack", json!({ "project": format!("{dir}/one.stackrr") })).await;
+    assert_eq!(back["project"]["outputs"][0]["strokes"], 1, "{back}");
+    f.ok("close_stack", json!({ "stack": back["stack"] })).await;
+}
+
+#[tokio::test]
+async fn a_project_with_missing_frames_says_why() {
+    let f = Fixture::new("missing").await;
+    let copy = f.root.join("Pictures").join("copy");
+    std::fs::create_dir_all(&copy).unwrap();
+    for k in 0..N {
+        std::fs::copy(f.root.join("Stacks").join("synthetic").join(format!("f{k}.tif")), copy.join(format!("f{k}.tif"))).unwrap();
+    }
+    f.ok("open_stack", json!({ "folder": copy })).await;
+    f.ok("render", json!({ "stack": "s1", "settings": { "method": "a" } })).await;
+    let dir = f.path("Pictures/p");
+    f.ok("export", json!({ "output": "o1", "dir": dir, "name": "p", "parts": ["project"] })).await;
+    std::fs::remove_file(copy.join("f2.tif")).unwrap();
+    let r = f.call("open_stack", json!({ "project": format!("{dir}/p.stackrr") })).await;
+    let text = format!("{:?}", r.content);
+    assert_eq!(r.is_error, Some(true));
+    assert!(text.contains("1 of the 4 source images of this project were not found") && text.contains("f2.tif"), "{text}");
+    assert!(text.contains("another computer"), "{text}");
+    // a project saved on a Mac with its frames on a card: the same answer, nothing looked up
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        use stackrr_app::project::{Project, ProjectSource};
+        let mac = std::path::PathBuf::from(f.path("Pictures/mac"));
+        std::fs::create_dir_all(&mac).unwrap();
+        let sources = vec![ProjectSource { path: "/Volumes/NO CARD/DCIM/100OMSYS/P1.ORF".into(), enabled: true }];
+        let project = Project::of(sources, stackrr_app::settings::StackSettings::default(), Vec::new());
+        std::fs::write(mac.join("mac.stackrr"), serde_json::to_string(&project).unwrap()).unwrap();
+        let r = f.call("open_stack", json!({ "project": mac.join("mac.stackrr") })).await;
+        let text = format!("{:?}", r.content);
+        assert!(text.contains("None of the 1 source images") && text.contains("/Volumes/NO CARD"), "{text}");
+    }
 }

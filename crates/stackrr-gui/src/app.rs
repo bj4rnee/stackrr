@@ -7,7 +7,7 @@ use crate::outputs::{self, Action, Done, LiveCard, Output, OutputState, Shown};
 use crate::project::{PendingOutput, Project, ProjectOutput, ProjectSource};
 use crate::raw_edit::RawEdit;
 use crate::retouch::{Brush, Edits};
-use crate::session::{Session, Source};
+use crate::session::{Session, Source, SourceState};
 use crate::settings::{Layout, Prefs, SortOrder, StackSettings};
 use crate::theme;
 use crate::view3d::View3d;
@@ -97,6 +97,8 @@ pub struct App {
     quit: Option<bool>,
     /// Outputs of an opened project, rendered once its sources are loaded.
     pending_project: Vec<PendingOutput>,
+    /// A message that stays until it is dismissed: title and text.
+    pub alert: Option<(String, String)>,
     title: Option<String>,
     #[cfg(target_os = "macos")]
     native_menu: Option<crate::menubar::NativeMenu>,
@@ -140,6 +142,7 @@ impl App {
             saves: 0,
             quit: None,
             pending_project: Vec::new(),
+            alert: None,
             title: None,
             #[cfg(target_os = "macos")]
             native_menu: None,
@@ -292,9 +295,10 @@ impl App {
     }
 
     pub fn open_project(&mut self, path: PathBuf) {
-        let project = match Project::load(&path) {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let project = match Project::load(&path).and_then(|p| p.check_sources().map(|_| p)) {
             Ok(p) => p,
-            Err(e) => return self.notify(format!("{e:#}"), true),
+            Err(e) => return self.alert = Some((format!("{name} can't be opened"), format!("{e:#}"))),
         };
         let before = self.sessions;
         self.open(project.sources.iter().map(|x| x.path.clone()).collect());
@@ -948,6 +952,10 @@ impl App {
         } else {
             parts.push(format!("{} sources, {} checked", s.sources.len(), s.enabled().len()));
         }
+        let failed = s.sources.iter().filter(|x| matches!(x.state, SourceState::Failed(_))).count();
+        if failed > 0 {
+            parts.push(format!("{failed} can't be read"));
+        }
         if let Some((w, h)) = s.full_size() {
             parts.push(format!("{w} × {h}"));
         }
@@ -1011,6 +1019,22 @@ impl App {
                 self.shown = Shown::Live;
             }
             None => {}
+        }
+    }
+
+    /// The alert, if there is one, until OK.
+    fn show_alert(&mut self, ctx: &egui::Context) {
+        let Some((title, text)) = &self.alert else { return };
+        let modal = egui::Modal::new(egui::Id::unique("alert")).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.label(RichText::new(title).size(15.0).strong().color(theme::TEXT));
+            ui.add_space(6.0);
+            ui.label(RichText::new(text).color(theme::TEXT_DIM));
+            ui.add_space(12.0);
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| ui.add(egui::Button::new(RichText::new("OK").strong())).clicked()).inner
+        });
+        if modal.inner || modal.should_close() {
+            self.alert = None;
         }
     }
 
@@ -1186,6 +1210,7 @@ impl eframe::App for App {
             self.view3d.leave();
         }
         self.confirm_quit(&ctx);
+        self.show_alert(&ctx);
 
         let bar = Frame::new().fill(theme::PANEL).inner_margin(Margin::symmetric(8, 6));
         egui::Panel::top("top").frame(bar).exact_size(44.0).show(ui, |ui| self.top_bar(ui));

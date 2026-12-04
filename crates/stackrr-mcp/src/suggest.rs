@@ -39,17 +39,25 @@ pub fn suggest_retouch(stack: &mut Stack, out: &Output, req: &Request, p: &Repor
             }
         }
     }
-    if places.is_empty() {
+    let none = || {
         let why = match (req.reference.is_some(), req.lost) {
             (true, true) => "no place departs from the reference near edges or loses detail against the frames",
             (true, false) => "no place departs from the reference near edges",
             _ => "no place loses detail against the frames",
         };
-        return Ok((json!({ "output": req.output, "suggestions": [], "note": why }), None, Vec::new()));
+        json!({ "output": req.output, "suggestions": [], "note": why })
+    };
+    if places.is_empty() {
+        return Ok((none(), None, Vec::new()));
     }
     p.task("Trying every frame at full resolution", 0.3, 1.0);
     let priorities = req.priorities;
     let found = suggest::suggest(stack, out, req.reference.map(|(_, r)| r), &places, &|s| priorities.score(s), p)?;
+    // a place that loses less than a stroke must win back is no place to fix
+    let found: Vec<_> = found.into_iter().filter(|s| s.place.kind != Kind::Lost || s.lost.0 >= suggest::MIN_LOST).collect();
+    if found.is_empty() {
+        return Ok((none(), None, Vec::new()));
+    }
 
     let mut rows = Vec::new();
     let mut labels = Vec::new();

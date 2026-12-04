@@ -9,7 +9,7 @@ use crate::settings::StackSettings;
 use crate::sources::aligned_source;
 use stackrr_core::depth::frame_code;
 use stackrr_core::{Image, Image16, Rect};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub struct Output {
@@ -20,6 +20,9 @@ pub struct Output {
     pub result: Rendered,
     pub edits: Edits,
     pub raw: Option<Arc<RawEdit>>,
+    /// The project that holds the strokes as they are, with the edits' version then: written to it
+    /// or read from it.
+    pub saved: Option<(u64, PathBuf)>,
 }
 
 impl Edits {
@@ -41,7 +44,17 @@ impl Output {
     pub fn new(settings: StackSettings, frames: Vec<usize>, files: Vec<PathBuf>, result: Rendered) -> Self {
         let raw = result.raw.as_ref().map(|r| Arc::new(RawEdit::of(r)));
         let edits = Edits::of(&result);
-        Self { settings, frames, files, result, edits, raw }
+        Self { settings, frames, files, result, edits, raw, saved: None }
+    }
+
+    /// Whether the output has strokes no project holds: closing it would lose them.
+    pub fn unsaved_strokes(&self) -> bool {
+        self.edits.is_edited() && self.saved.as_ref().is_none_or(|(v, _)| *v != self.edits.version)
+    }
+
+    /// Note that `project` holds the strokes as they are now.
+    pub fn mark_saved(&mut self, project: &Path) {
+        self.saved = Some((self.edits.version, project.to_path_buf()));
     }
 
     /// Size of the shown image (developed for raws).

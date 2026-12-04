@@ -114,6 +114,11 @@ fn walk(root: &Path) -> Result<(Vec<PathBuf>, Skipped)> {
             if p.file_name().is_some_and(|n| n.as_encoded_bytes().starts_with(b".")) {
                 continue;
             }
+            // a link may lead outside the folder, or back into it and around forever
+            if e.file_type().is_ok_and(|t| t.is_symlink()) {
+                skipped.push((p, "link".into()));
+                continue;
+            }
             if p.is_dir() {
                 dirs.push(p);
             } else if stackrr_io::load::is_stackable(&p) {
@@ -290,6 +295,36 @@ pub fn contact_sheet(card: &Card, groups: &[usize], per_group: usize) -> stackrr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A link back up the tree would be walked forever; links are left out instead.
+    #[test]
+    fn links_are_not_followed() {
+        let root = std::env::temp_dir().join(format!("stackrr-walk-links-{}", std::process::id()));
+        let inner = root.join("a");
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::write(inner.join("x.txt"), b"x").unwrap();
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink(&root, inner.join("up")).is_ok();
+        // a junction needs no rights a test may lack, unlike a symbolic link
+        #[cfg(windows)]
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(inner.join("up"))
+            .arg(&root)
+            .output()
+            .is_ok_and(|o| o.status.success());
+        let walked = walk(&root);
+        // remove the link itself, never what it points to
+        #[cfg(unix)]
+        let _ = std::fs::remove_file(inner.join("up"));
+        #[cfg(windows)]
+        let _ = std::fs::remove_dir(inner.join("up"));
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(made, "could not make a link to test with");
+        let (_, skipped) = walked.unwrap();
+        let why: Vec<&str> = skipped.iter().map(|(_, w)| w.as_str()).collect();
+        assert_eq!(why, ["link", "not an image stackrr reads"]);
+    }
 
     #[test]
     fn stacked_and_edited_pictures_are_results() {

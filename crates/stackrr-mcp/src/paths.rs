@@ -39,7 +39,15 @@ impl Roots {
     /// The canonical form of an existing `path` the server may read. Checked in the form
     /// `std::fs::canonicalize` gives, like the roots, and answered plain (no `\\?\` on Windows).
     pub fn readable(&self, path: &Path) -> Result<PathBuf> {
-        let c = std::fs::canonicalize(path).with_context(|| format!("{} not found", path.display()))?;
+        let c = match std::fs::canonicalize(path) {
+            Ok(c) => c,
+            // a path outside the roots is refused the same whether it exists or not, so answers
+            // tell nothing about files there
+            Err(_) if !self.read.iter().any(|r| below_by_name(&lexical(path), &plain(r.clone()))) => {
+                bail!("{} is outside the folders stackrr may read (home, mounted volumes, --allow)", path.display())
+            }
+            Err(e) => return Err(e).with_context(|| format!("{} not found", path.display())),
+        };
         if !self.read.iter().any(|r| c.starts_with(r)) {
             bail!("{} is outside the folders stackrr may read (home, mounted volumes, --allow)", shown(&c));
         }
@@ -76,6 +84,38 @@ impl Roots {
 
 fn plain(path: PathBuf) -> PathBuf {
     stackrr_app::paths::plain(path)
+}
+
+/// `path` made absolute without touching the file system, `.` and `..` resolved by name. Only to
+/// word an error for a path that does not exist.
+fn lexical(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let abs = plain(std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()));
+    let mut out = PathBuf::new();
+    for c in abs.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Whether `path` is `root` or below it by name, ignoring case where the file system usually does.
+fn below_by_name(path: &Path, root: &Path) -> bool {
+    let key = |p: &Path| -> Vec<String> {
+        p.components()
+            .map(|c| {
+                let s = c.as_os_str().to_string_lossy();
+                if cfg!(any(windows, target_os = "macos")) { s.to_lowercase() } else { s.into_owned() }
+            })
+            .collect()
+    };
+    let (p, r) = (key(path), key(root));
+    p.len() >= r.len() && p[..r.len()] == r[..]
 }
 
 /// `path` for messages: plain where possible.
@@ -222,6 +262,28 @@ mod tests {
         assert_eq!(refused, [true; 5]);
         #[cfg(windows)]
         assert_eq!(windows, [true; 4]);
+    }
+
+    #[test]
+    fn answers_tell_nothing_about_files_outside() {
+        let root = std::env::temp_dir().join(format!("stackrr-roots-probe-{}", std::process::id()));
+        let (inside, outside) = (root.join("in"), root.join("out"));
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("exists.txt"), b"x").unwrap();
+        let roots = Roots::only(&[&inside], &[]);
+        let err = |p: PathBuf| roots.readable(&p).unwrap_err().to_string();
+        let answers = [
+            err(outside.join("exists.txt")),
+            err(outside.join("missing.txt")),
+            err(inside.join("..").join("out").join("missing.txt")),
+            err(inside.join("missing.txt")),
+        ];
+        std::fs::remove_dir_all(&root).unwrap();
+        for a in &answers[..3] {
+            assert!(a.contains("outside the folders"), "{a}");
+        }
+        assert!(answers[3].contains("not found"), "{}", answers[3]);
     }
 
     #[test]

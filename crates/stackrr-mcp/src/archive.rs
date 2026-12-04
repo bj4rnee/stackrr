@@ -306,16 +306,61 @@ pub fn write_note(roots: &Roots, dir: &Path, name: &str, markdown: &str, overwri
     Ok(json!({ "path": path, "bytes": markdown.len() }))
 }
 
+/// The number of a bracket folder named "NN-name", any count of digits, so a month may hold more
+/// than 999 brackets. A name that starts with a date ("2026-10-11 bees", "2026-10") is a dated
+/// folder, not number 2026.
+fn bracket_number(name: &str) -> Option<usize> {
+    let (n, rest) = name.split_once('-')?;
+    if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let n: usize = n.parse().ok()?;
+    let r = rest.as_bytes();
+    let month = r.len() >= 2 && r[..2].iter().all(u8::is_ascii_digit) && (r.len() == 2 || !r[2].is_ascii_digit());
+    let dated = (1900..=2099).contains(&n) && month && (1..=12).contains(&rest[..2].parse::<u32>().unwrap_or(0));
+    (!dated).then_some(n)
+}
+
+/// Note the images in the folders below `dir`, `depth` levels deep, by their folder's path below
+/// the archive (`label/…`). Links and hidden folders are left out.
+fn index_nested(dir: &Path, label: &str, depth: usize, archived: &mut std::collections::HashMap<std::ffi::OsString, Vec<(u64, String)>>) {
+    if depth == 0 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        let name = e.file_name();
+        if name.as_encoded_bytes().starts_with(b".") || !e.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        let here = format!("{label}/{}", name.to_string_lossy());
+        let Ok(inner) = std::fs::read_dir(e.path()) else { continue };
+        for f in inner.flatten() {
+            let p = f.path();
+            if f.file_type().is_ok_and(|t| t.is_file())
+                && !f.file_name().as_encoded_bytes().starts_with(b".")
+                && stackrr_io::load::is_stackable(&p)
+                && let Ok(m) = f.metadata()
+            {
+                archived.entry(f.file_name()).or_default().push((m.len(), here.clone()));
+            }
+        }
+        index_nested(&e.path(), &here, depth - 1, archived);
+    }
+}
+
 /// The bracket folders below `dir` with their contents and the next free number, the folders of
 /// such folders (years, months) apart, and which groups of `card` are archived there already.
 pub fn archive_status(roots: &Roots, dir: &Path, card: Option<&Card>, notes: bool) -> Result<Value> {
     let dir = roots.readable(dir)?;
     let hidden = |p: &Path| p.file_name().is_some_and(|n| n.as_encoded_bytes().starts_with(b"."));
+    // links are left out: they may lead outside the folders stackrr may read
     let mut subdirs: Vec<PathBuf> = std::fs::read_dir(&dir)
         .with_context(|| format!("reading {}", dir.display()))?
         .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
         .map(|e| e.path())
-        .filter(|p| p.is_dir() && !hidden(p))
+        .filter(|p| !hidden(p))
         .collect();
     subdirs.sort();
     // file name to size and folder of every archived image
@@ -328,7 +373,7 @@ pub fn archive_status(roots: &Roots, dir: &Path, card: Option<&Card>, notes: boo
     let mut unreadable = Vec::new();
     for d in &subdirs {
         let name = name_of(d);
-        let (mut images, mut bytes, mut unfinished, mut inner) = (0usize, 0u64, Vec::new(), 0usize);
+        let (mut images, mut bytes, mut unfinished, mut inner, mut visible) = (0usize, 0u64, Vec::new(), 0usize, 0usize);
         let entries = match std::fs::read_dir(d) {
             Ok(x) => x,
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
@@ -340,6 +385,9 @@ pub fn archive_status(roots: &Roots, dir: &Path, card: Option<&Card>, notes: boo
         for e in entries.flatten() {
             let p = e.path();
             let Ok(m) = e.metadata() else { continue };
+            if !hidden(&p) {
+                visible += 1;
+            }
             if m.is_dir() && !hidden(&p) {
                 inner += 1;
             }
@@ -357,10 +405,13 @@ pub fn archive_status(roots: &Roots, dir: &Path, card: Option<&Card>, notes: boo
         let md = d.join("stack.md");
         if images == 0 && inner > 0 && !md.is_file() {
             groups.push(json!({ "folder": name, "folders": inner }));
+            // the brackets of years and months, for the card's groups found here
+            if card.is_some() {
+                index_nested(d, &name, 2, &mut archived);
+            }
             continue;
         }
-        // a bracket folder is numbered "NN-name"
-        if let Some(n) = name.split_once('-').and_then(|(n, _)| n.parse::<usize>().ok()) {
+        if let Some(n) = bracket_number(&name) {
             next = next.max(n + 1);
         }
         let mut f = json!({
@@ -372,6 +423,10 @@ pub fn archive_status(roots: &Roots, dir: &Path, card: Option<&Card>, notes: boo
         });
         if !unfinished.is_empty() {
             f["unfinished_copies"] = json!(unfinished);
+        }
+        if visible == 0 {
+            // made ahead or left over: its number counts as taken
+            f["empty"] = json!(true);
         }
         if notes && md.is_file() {
             f["notes"] = json!(std::fs::read_to_string(&md)?);
@@ -427,6 +482,16 @@ pub fn archive_status(roots: &Roots, dir: &Path, card: Option<&Card>, notes: boo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bracket_numbers_and_dated_folders() {
+        let n = |s: &str| bracket_number(s);
+        assert_eq!([n("01-bee"), n("7-fly"), n("999-x"), n("1000-wasp"), n("12345-ant")], [Some(1), Some(7), Some(999), Some(1000), Some(12345)]);
+        // dates are not numbers, brackets past them still are
+        assert_eq!([n("2026-10-11-bees"), n("2026-10"), n("2026-10-11"), n("1999-12-31 party")], [None; 4]);
+        assert_eq!([n("2026-bees"), n("2026-13-x"), n("2200-10-x"), n("1500-10-x")], [Some(2026), Some(2026), Some(2200), Some(1500)]);
+        assert_eq!([n("bee"), n("-bee"), n("1a-bee"), n("2026")], [None; 4]);
+    }
 
     /// Read backs past the cache see every byte, also of files that do not end on a sector.
     #[test]

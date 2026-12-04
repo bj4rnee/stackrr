@@ -512,6 +512,14 @@ pub struct ArchiveStatusArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct CloseStackArgs {
+    /// Stack handle
+    pub stack: String,
+    /// Close it even when outputs have strokes no exported project holds, losing them. Default false
+    pub discard: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct NoteArgs {
     /// Folder to write into
     pub dir: String,

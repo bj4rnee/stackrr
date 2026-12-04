@@ -4214,7 +4214,7 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
 name = "stackrr-app"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "anyhow",
  "image",
@@ -4229,7 +4229,7 @@ dependencies = [
 
 [[package]]
 name = "stackrr-cli"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "anyhow",
  "clap",
@@ -4242,7 +4242,7 @@ dependencies = [
 
 [[package]]
 name = "stackrr-core"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "rayon",
  "serde",
@@ -4251,7 +4251,7 @@ dependencies = [
 
 [[package]]
 name = "stackrr-gui"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -4279,7 +4279,7 @@ dependencies = [
 
 [[package]]
 name = "stackrr-io"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "anyhow",
  "gif",
@@ -4296,7 +4296,7 @@ dependencies = [
 
 [[package]]
 name = "stackrr-mcp"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4318,7 +4318,7 @@ dependencies = [
 
 [[package]]
 name = "stackrr-raw"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "anyhow",
  "image",
