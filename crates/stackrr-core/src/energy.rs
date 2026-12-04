@@ -215,10 +215,10 @@ pub fn gaussian(v: &[f32], w: usize, h: usize, sigma: f32) -> Vec<f32> {
     out
 }
 
-/// Smoothing of the focus support in pixels of each level, as shinestacker's `halo_smoothing`.
+/// Smoothing of the focus support in pixels of each level.
 pub const HALO_SMOOTHING: f32 = 8.0;
 
-/// A frame's focus support for halo reduction (shinestacker): its fine-detail amplitude, the square
+/// A frame's focus support for halo reduction: its fine-detail amplitude, the square
 /// root of the finest level's `energy`, reduced level by level to the `dims` of the coarser levels
 /// and smoothed there. Index 0 is the finest level and stays unsmoothed.
 pub fn focus_support(fine_energy: &[f32], dims: &[(usize, usize)]) -> Vec<Vec<f32>> {

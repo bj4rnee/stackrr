@@ -63,7 +63,8 @@ pub struct AlignedSource {
 pub enum Msg {
     Loaded {
         session: u64,
-        /// The session's load the source belongs to: previews are loaded again when their size changes.
+        /// Load count of the session when the request was made. A new preview size starts a new load, so
+        /// results of older loads are dropped.
         load: u64,
         key: usize,
         result: Result<Box<Loaded>, String>,

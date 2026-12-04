@@ -1,5 +1,5 @@
-//! How good a stacked result is, measured against its own aligned frames with exact geometry. A
-//! port of the bench metrics validated in session 9 (`dev/bench/fusionmetrics.py`), on luma:
+//! How good a stacked result is, measured against its own aligned frames with exact geometry, on
+//! luma:
 //!
 //! - `A(I) = sqrt(G1.5((I - G1(I))^2))` is the local fine-detail amplitude, `A*` the largest `A`
 //!   over the frames (the sharpest frame there), `A_mean` the mean.
@@ -12,8 +12,7 @@
 //!   contrast, dark rims).
 //! - Doubling: share of dense detail pixels (top 30 % of `A*`) whose fine structure no single frame
 //!   explains: the local residual against the closest frame is above half of `A*`. Blends of
-//!   frames that disagree, such as doubled hairs or background drawn over the subject. Validated
-//!   on the blind picks of 2026-12-01.
+//!   frames that disagree, such as doubled hairs or background drawn over the subject.
 //! - Agreement of neighboring frames: the median local correlation of their fine structure where
 //!   both are sharp. Near 1 for a still subject, near 0 when it moved.
 
@@ -147,6 +146,15 @@ struct Masks {
     dense: Vec<u32>,
     flat: Vec<u32>,
     inner: Vec<u32>,
+}
+
+/// The pixels where one frame is clearly the sharpest, from [`Reference::sole_areas`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SoleArea {
+    /// Number of such pixels.
+    pub pixels: usize,
+    /// The middle 80 % of them in x and in y: `(x0, y0, x1, y1)`, end exclusive.
+    pub rect: (usize, usize, usize, usize),
 }
 
 /// What the aligned frames of a stack offer per pixel, accumulated frame by frame.
@@ -298,6 +306,43 @@ impl Reference {
             count[argmax[i as usize] as usize] += 1;
         }
         count.iter().map(|&c| c as f32 / masks.detail.len().max(1) as f32).collect()
+    }
+
+    /// Per frame: where it is clearly the sharpest, faint and thin structure included. A pixel
+    /// counts for the sharpest frame there when that frame's detail is above 1.5 times the
+    /// frames' mean and 3 times the stack's noise (the median of the mean). [`Reference::wins`]
+    /// only counts the strongest detail, so it gives nothing to a frame that alone comes close to
+    /// a soft antenna tip at the end of a bracket. This does.
+    pub fn sole_areas(&self) -> Vec<SoleArea> {
+        let n = self.frames().max(1) as f32;
+        let inner = self.inner_index();
+        let mut mean: Vec<f32> = inner.par_iter().map(|&i| self.sum[i as usize] / n).collect();
+        let noise = quantile(&mut mean, 0.5);
+        let mut at: Vec<(Vec<u32>, Vec<u32>)> = vec![(Vec::new(), Vec::new()); self.frames()];
+        for &i in &inner {
+            let i = i as usize;
+            let b = self.best[i];
+            // strict, so pixels where every frame is flat (clipped to black or white) count for none
+            if b > 3.0 * noise && b > 1.5 * self.sum[i] / n {
+                let (xs, ys) = &mut at[self.argmax[i] as usize];
+                xs.push((i % self.w) as u32);
+                ys.push((i / self.w) as u32);
+            }
+        }
+        at.into_iter()
+            .map(|(mut xs, mut ys)| {
+                if xs.is_empty() {
+                    return SoleArea::default();
+                }
+                let span = |v: &mut Vec<u32>| {
+                    v.sort_unstable();
+                    let at = |q: f64| v[((v.len() - 1) as f64 * q).round() as usize] as usize;
+                    (at(0.1), at(0.9) + 1)
+                };
+                let ((x0, x1), (y0, y1)) = (span(&mut xs), span(&mut ys));
+                SoleArea { pixels: xs.len(), rect: (x0, y0, x1, y1) }
+            })
+            .collect()
     }
 
     /// Per pair of neighbors (frames `k` and `k + 1`): how their fine structure agrees where both
@@ -455,5 +500,58 @@ mod tests {
         let wins = r.wins();
         assert!(wins[0] > 0.3 && wins[1] > 0.3, "{wins:?}");
         assert_eq!(r.sharpest_frame((60, 10, 90, 50)).map(|(k, _)| k), Some(1));
+    }
+
+    #[test]
+    fn a_frame_alone_on_a_faint_spot_gets_a_sole_area_but_no_wins() {
+        let (w, h) = (128, 96);
+        // a little noise in every frame, so the stack has a noise floor
+        let noise = |k: usize| move |x: usize, y: usize| 0.004 * (((x * 7 + y * 13 + k * 29) % 11) as f32 / 10.0 - 0.5);
+        let frame = |k: usize, strong: (usize, usize), faint: Option<(usize, usize)>| -> Vec<f32> {
+            let n = noise(k);
+            (0..h)
+                .flat_map(|y| (0..w).map(move |x| (x, y)))
+                .map(|(x, y): (usize, usize)| {
+                    let checker = if (x / 2 + y / 2).is_multiple_of(2) { 1.0 } else { -1.0 };
+                    let mut v = 0.4 + n(x, y);
+                    if x >= strong.0 && x < strong.1 && y < 40 {
+                        v += 0.3 * checker;
+                    }
+                    if let Some((x0, y0)) = faint
+                        && x >= x0
+                        && x < x0 + 10
+                        && y >= y0
+                        && y < y0 + 10
+                    {
+                        v += 0.06 * checker;
+                    }
+                    v
+                })
+                .collect()
+        };
+        let mut r = Reference::new(w, h, 4);
+        // frame 0 holds only a faint 10 by 10 spot, frames 1 and 2 the strong detail in the top
+        // third, the rest is background with noise
+        r.add(&frame(0, (0, 0), Some((100, 76))));
+        r.add(&frame(1, (8, 40), None));
+        r.add(&frame(2, (40, 72), None));
+        let wins = r.wins();
+        assert!(wins[0] < 0.001, "{wins:?}");
+        let areas = r.sole_areas();
+        let a = areas[0];
+        let (x0, y0, x1, y1) = a.rect;
+        assert!(a.pixels >= 50, "{a:?}");
+        assert!(x0 >= 95 && x1 <= 115 && y0 >= 71 && y1 <= 91, "{a:?}");
+        assert!(areas[1].pixels > 500 && areas[2].pixels > 500, "{areas:?}");
+    }
+
+    #[test]
+    fn flat_frames_have_no_sole_area() {
+        let (w, h) = (64, 48);
+        let mut r = Reference::new(w, h, 4);
+        for _ in 0..3 {
+            r.add(&vec![0.0; w * h]);
+        }
+        assert!(r.sole_areas().iter().all(|a| a.pixels == 0));
     }
 }

@@ -1,6 +1,6 @@
 //! Workflows as MCP prompts: what a photographer asks for, written out for the agent. Clients
-//! list them (Claude Code as slash commands). The server stays general, the way someone works
-//! goes into the arguments.
+//! list them (Claude Code as slash commands). Personal conventions such as folder names are prompt
+//! arguments, so the server code fits any photographer.
 
 use crate::Server;
 use rmcp::handler::server::wrapper::Parameters;

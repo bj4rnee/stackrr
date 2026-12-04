@@ -6,7 +6,7 @@ use crate::menu::{Command, Entry, MENUS};
 use crate::outputs::{self, Action, Done, LiveCard, Output, OutputState, Shown};
 use crate::project::{PendingOutput, Project, ProjectOutput, ProjectSource};
 use crate::raw_edit::RawEdit;
-use crate::retouch::{Brush, Edits, Tool};
+use crate::retouch::{Brush, Edits};
 use crate::session::{Session, Source};
 use crate::settings::{Layout, Prefs, SortOrder, StackSettings};
 use crate::theme;
@@ -349,7 +349,7 @@ impl App {
         let Some(records) = o.restore.clone() else { return };
         let (method, n, files) = (o.settings.method, o.frames.len(), o.files.clone());
         let Some(d) = o.done_mut() else { return };
-        let needed: BTreeSet<usize> = records.iter().filter(|r| r.tool == Tool::CopySource).filter_map(|r| r.frame).collect();
+        let needed: BTreeSet<usize> = records.iter().filter(|r| r.tool.uses_source()).filter_map(|r| r.frame).collect();
         let missing: Vec<usize> = needed.into_iter().filter(|k| !d.edits.sources.contains_key(k)).collect();
         if missing.is_empty() {
             let raw = d.raw.clone();

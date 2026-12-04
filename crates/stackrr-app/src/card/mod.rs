@@ -58,8 +58,8 @@ const MAKERS: [&str; 18] = [
     "pixelmator",
 ];
 
-/// Why a file is the result of stacking or editing rather than a shot, if it is one. `aspects`
-/// holds the shapes of the raws per camera model.
+/// Why a file is the result of stacking or editing rather than a shot, if it is one. `aspects`:
+/// the aspect ratios of the raws per camera model, long side over short side.
 fn result_reason(m: &meta::FileMeta, aspects: &HashMap<String, Vec<f64>>) -> Option<String> {
     if let Some(sw) = &m.software {
         let s = sw.to_ascii_lowercase();

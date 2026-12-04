@@ -39,7 +39,7 @@ pub struct Variant {
 pub struct OutputEntry {
     pub id: String,
     pub stack: String,
-    /// Fixed when rendered, readable while a job holds the output.
+    /// The settings `output` was rendered with. Readable without locking `output`.
     pub settings: StackSettings,
     pub frames: Vec<usize>,
     pub output: Arc<Mutex<Output>>,
@@ -62,7 +62,7 @@ pub struct Workspace {
     tick: u64,
 }
 
-/// Whether an output carries strokes. One a job holds right now counts as painted: it may be.
+/// Whether an output has strokes. An output locked by a running job counts as painted.
 fn painted(o: &OutputEntry) -> bool {
     o.output.try_lock().map_or(true, |out| out.edits.is_edited())
 }

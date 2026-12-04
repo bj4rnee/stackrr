@@ -1,7 +1,7 @@
-//! A full-resolution output of a stack: the render, its edits, where it lies on the canvas, and
-//! what a project file keeps of it.
+//! A full-resolution output of a stack: the render, its edits, its place on the canvas, and its
+//! entry in a project file.
 
-use crate::edits::{Edits, StrokeRecord, Tool};
+use crate::edits::{Edits, StrokeRecord};
 use crate::project::ProjectOutput;
 use crate::raw_edit::RawEdit;
 use crate::render::Rendered;
@@ -26,7 +26,12 @@ impl Edits {
     /// The edits of a fresh render: its image and depth map, or its CFA planes for a raw.
     pub fn of(r: &Rendered) -> Self {
         match &r.raw {
-            Some(raw) => Edits::new(raw.planes.clone(), raw.plane_depth.clone()),
+            // the color planes have half the canvas resolution
+            Some(raw) => {
+                let mut e = Edits::new(raw.planes.clone(), raw.plane_depth.clone());
+                e.pixel_scale = 0.5;
+                e
+            }
             None => Edits::new(r.image.clone(), r.depth.clone().filter(|d| (d.w, d.h) == (r.image.w, r.image.h))),
         }
     }
@@ -95,7 +100,7 @@ impl Output {
 
     /// Paint recorded strokes, as when a project opens: their source frames are aligned first.
     pub fn replay(&mut self, records: &[StrokeRecord]) -> anyhow::Result<()> {
-        let needed: Vec<usize> = records.iter().filter(|r| r.tool == Tool::CopySource).filter_map(|r| r.frame).collect();
+        let needed: Vec<usize> = records.iter().filter(|r| r.tool.uses_source()).filter_map(|r| r.frame).collect();
         self.load_sources(&needed)?;
         let (method, n, raw) = (self.settings.method, self.frames.len(), self.raw.clone());
         self.edits.replay(records, |k| frame_code(method, k, n), |img| raw.as_ref().map(|r| r.rgb(img)));

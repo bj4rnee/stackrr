@@ -96,6 +96,26 @@ pub fn text(img: &mut Image, x: usize, y: usize, s: &str, color: [f32; 3]) {
     }
 }
 
+/// Distance between the tops of two lines of text.
+const LINE_STEP: usize = LINE + 2 * DOT;
+
+/// `s` broken at spaces into lines at most `width` pixels wide. A word longer than a line is cut.
+fn wrap(s: &str, width: usize) -> Vec<String> {
+    let max = (width / (6 * DOT)).max(1);
+    let mut lines: Vec<String> = Vec::new();
+    for word in s.split(' ').filter(|w| !w.is_empty()) {
+        let word: String = word.chars().take(max).collect();
+        match lines.last_mut() {
+            Some(line) if line.chars().count() + 1 + word.chars().count() <= max => {
+                line.push(' ');
+                line.push_str(&word);
+            }
+            _ => lines.push(word),
+        }
+    }
+    lines
+}
+
 fn filled(w: usize, h: usize, color: [f32; 3]) -> Image {
     let mut img = Image::new(w, h, 3);
     img.data.chunks_mut(3).for_each(|p| p.copy_from_slice(&color));
@@ -122,16 +142,21 @@ fn blit(dst: &mut Image, src: &Image, x: usize, y: usize, zoom: usize) {
 
 /// A grid of crops: one row per region, one column per result. Cells are `cell` pixels before
 /// the zoom, smaller crops (at an output's edge) sit at their top-left. `None` cells stay empty.
+/// Column labels wider than a cell wrap onto more lines.
 pub fn grid(columns: &[String], rows: &[String], cells: &[Vec<Option<Image>>], cell: (usize, usize), zoom: usize) -> Image {
     let (cw, ch) = (cell.0 * zoom, cell.1 * zoom);
     let left = rows.iter().map(|r| text_width(r)).max().unwrap_or(0) + 2 * GAP;
-    let top = LINE + 2 * GAP;
+    let heads: Vec<Vec<String>> = columns.iter().map(|c| wrap(c, cw)).collect();
+    let lines = heads.iter().map(Vec::len).max().unwrap_or(1).max(1);
+    let top = LINE + (lines - 1) * LINE_STEP + 2 * GAP;
     let w = left + columns.len() * (cw + GAP);
     let h = top + rows.len() * (ch + GAP);
     let mut img = filled(w, h, BACKGROUND);
-    for (j, label) in columns.iter().enumerate() {
-        let x = left + j * (cw + GAP) + cw.saturating_sub(text_width(label)) / 2;
-        text(&mut img, x, GAP, label, INK);
+    for (j, head) in heads.iter().enumerate() {
+        for (k, line) in head.iter().enumerate() {
+            let x = left + j * (cw + GAP) + cw.saturating_sub(text_width(line)) / 2;
+            text(&mut img, x, GAP + k * LINE_STEP, line, INK);
+        }
     }
     for (i, label) in rows.iter().enumerate() {
         let y = top + i * (ch + GAP);
@@ -146,7 +171,8 @@ pub fn grid(columns: &[String], rows: &[String], cells: &[Vec<Option<Image>>], c
 }
 
 /// `crop` enlarged `zoom` times with a ruler: canvas coordinates every `step` pixels on the top and
-/// left edges. `origin` is the canvas position of the crop's top-left pixel.
+/// left edges, or a multiple of `step` where the numbers would touch. `origin` is the canvas
+/// position of the crop's top-left pixel.
 pub fn ruled(crop: &Image, origin: (i32, i32), zoom: usize, step: i32) -> Image {
     let label = |v: i32| v.to_string();
     let left = text_width(&label(origin.1 + crop.h as i32)) + 2 * GAP;
@@ -154,6 +180,9 @@ pub fn ruled(crop: &Image, origin: (i32, i32), zoom: usize, step: i32) -> Image 
     let (w, h) = (left + crop.w * zoom, top + crop.h * zoom);
     let mut img = filled(w, h, BACKGROUND);
     blit(&mut img, crop, left, top, zoom);
+    // a longer step where the numbers would touch at this zoom
+    let room = text_width(&label(origin.0.max(origin.1) + crop.w.max(crop.h) as i32)) + GAP;
+    let step = [1, 2, 5, 10, 20, 50].iter().map(|m| step * m).find(|s| *s as usize * zoom >= room).unwrap_or(step * 100);
     let first = |o: i32| (o + step - 1).div_euclid(step) * step;
     let mut v = first(origin.0);
     while v < origin.0 + crop.w as i32 {
@@ -186,10 +215,20 @@ mod tests {
         red.data.chunks_mut(3).for_each(|p| p.copy_from_slice(&[1.0, 0.0, 0.0]));
         let g = grid(&["D 4".into(), "B 8 4".into()], &["1".into()], &[vec![Some(red), None]], (4, 3), 3);
         let left = text_width("1") + 2 * GAP;
-        let top = LINE + 2 * GAP;
+        // cells 12 pixels wide hold one character per line, so "B 8 4" takes three lines
+        let top = LINE + 2 * LINE_STEP + 2 * GAP;
         assert_eq!(g.px(left, top), &[1.0, 0.0, 0.0]);
         assert_eq!(g.px(left + 11, top + 8), &[1.0, 0.0, 0.0]);
         assert_eq!(g.px(left + 12 + GAP, top), &BACKGROUND);
         assert_eq!(g.h, top + 9 + GAP);
+    }
+
+    #[test]
+    fn labels_wrap_at_spaces_to_the_cell_width() {
+        let w = text_width("AFTER THE");
+        assert_eq!(wrap("AFTER THE STROKE", w), ["AFTER THE", "STROKE"]);
+        assert_eq!(wrap("O3 C 4 HALO", w), ["O3 C 4", "HALO"]);
+        assert_eq!(wrap("SHARPEST", text_width("SHARP")), ["SHARP"]);
+        assert_eq!(wrap("B 8 4", 1000), ["B 8 4"]);
     }
 }

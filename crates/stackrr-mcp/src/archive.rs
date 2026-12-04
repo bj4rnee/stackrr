@@ -1,4 +1,4 @@
-//! Archiving brackets: verified copies, their notes and what an archive folder holds.
+//! Archiving brackets: verified copies, their notes, and the contents of an archive folder.
 
 use crate::card::{group_id, shutter};
 use crate::ops::{name_of, r};
@@ -12,8 +12,8 @@ use stackrr_app::settings::StackSettings;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-/// Read size for copies and hashes. Uncached reads from the SMB share of 2026-12-02 ran at 2 MB/s
-/// in 1 MB requests and 4.5 MB/s in 16 MB ones.
+/// Read size for copies and hashes. Uncached reads from network shares run about twice as fast in
+/// 16 MB requests as in 1 MB ones.
 const CHUNK: usize = 16 << 20;
 
 /// `path` opened to read past this machine's file cache where the system allows it, so a read
@@ -282,7 +282,8 @@ pub fn write_note(roots: &Roots, dir: &Path, name: &str, markdown: &str, overwri
     Ok(json!({ "path": path, "bytes": markdown.len() }))
 }
 
-/// What a folder of archived brackets holds, and which groups of `card` are in it already.
+/// The bracket folders below `dir` with their contents and the next free number, the folders of
+/// such folders (years, months) apart, and which groups of `card` are archived there already.
 pub fn archive_status(roots: &Roots, dir: &Path, card: Option<&Card>, notes: bool) -> Result<Value> {
     let dir = roots.readable(dir)?;
     let hidden = |p: &Path| p.file_name().is_some_and(|n| n.as_encoded_bytes().starts_with(b"."));
@@ -291,16 +292,18 @@ pub fn archive_status(roots: &Roots, dir: &Path, card: Option<&Card>, notes: boo
     // file name to size and folder of every archived image
     let mut archived: std::collections::HashMap<std::ffi::OsString, Vec<(u64, String)>> = std::collections::HashMap::new();
     let mut folders = Vec::new();
+    // folders without images that hold folders themselves: years or months of a layout
+    let mut groups = Vec::new();
     let mut next = 1;
     for d in &subdirs {
         let name = name_of(d);
-        if let Some(n) = name.split('-').next().and_then(|n| n.parse::<usize>().ok()) {
-            next = next.max(n + 1);
-        }
-        let (mut images, mut bytes, mut unfinished) = (0usize, 0u64, Vec::new());
+        let (mut images, mut bytes, mut unfinished, mut inner) = (0usize, 0u64, Vec::new(), 0usize);
         for e in std::fs::read_dir(d)?.flatten() {
             let p = e.path();
             let Ok(m) = e.metadata() else { continue };
+            if m.is_dir() && !hidden(&p) {
+                inner += 1;
+            }
             if !m.is_file() || hidden(&p) {
                 continue;
             }
@@ -313,6 +316,14 @@ pub fn archive_status(roots: &Roots, dir: &Path, card: Option<&Card>, notes: boo
             }
         }
         let md = d.join("stack.md");
+        if images == 0 && inner > 0 && !md.is_file() {
+            groups.push(json!({ "folder": name, "folders": inner }));
+            continue;
+        }
+        // a bracket folder is numbered "NN-name"
+        if let Some(n) = name.split_once('-').and_then(|(n, _)| n.parse::<usize>().ok()) {
+            next = next.max(n + 1);
+        }
         let mut f = json!({
             "folder": name,
             "images": images,
@@ -329,6 +340,14 @@ pub fn archive_status(roots: &Roots, dir: &Path, card: Option<&Card>, notes: boo
         folders.push(f);
     }
     let mut out = json!({ "dir": dir, "folders": folders, "next_number": format!("{next:02}") });
+    if !groups.is_empty() {
+        out["folders_of_folders"] = json!(groups);
+        if folders.is_empty() {
+            out["next_number"] = Value::Null;
+            out["note"] =
+                json!("this folder holds folders of bracket folders (years or months, for example): call archive_status on the one you write to");
+        }
+    }
     let catalog = dir.join("catalog.md");
     if catalog.is_file() {
         out["catalog_md"] = json!(std::fs::read_to_string(&catalog)?);

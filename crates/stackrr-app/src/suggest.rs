@@ -3,21 +3,23 @@
 //! retouch brush paints it. The person or agent judges each one; a stroke that scores better can
 //! still look worse.
 
+use crate::edits::Tool;
 use crate::halo;
 use crate::output::Output;
 use crate::regions::{TILE, hard_regions, measure};
 use crate::stack::Stack;
 use anyhow::{Context, Result};
 use rayon::prelude::*;
+use stackrr_core::detail::detail_target;
 use stackrr_core::metrics::{Reference, Scores, amplitude, gaussian, luma, quantile};
 use stackrr_core::retouch::{Point, Stroker};
-use stackrr_core::{Image, Progress, Rect};
+use stackrr_core::{Image, Image16, Progress, Rect};
 
 /// Brush radius of suggested strokes in canvas pixels, and their hardness.
 pub const RADIUS: f32 = 6.0;
 pub const HARDNESS: i32 = 50;
-/// Halo places scoring below this look like the reference. In the blind labels of 2026-12-02/03
-/// about 60 % of the clean tiles score below, and 5 % of the halo tiles.
+/// Halo places scoring below this look like the reference: most clean places score below, few
+/// places with a halo do.
 pub const MIN_HALO: f32 = 0.15;
 /// Largest tone step a stroke may leave along its edge, in display-encoded values: about 5 of 255
 /// levels, barely visible as a soft edge on a smooth area.
@@ -47,16 +49,18 @@ pub struct Place {
     pub rect: Rect,
 }
 
-/// A stroke to paint: copy from `frame` (as numbered in the stack) with circles of [`RADIUS`] at
+/// A stroke to paint with `tool` from `frame` (as numbered in the stack), circles of [`RADIUS`] at
 /// `dabs`, canvas pixels.
 #[derive(Clone, Debug)]
 pub struct Stroke {
+    pub tool: Tool,
     pub frame: usize,
     pub dabs: Vec<(f32, f32)>,
 }
 
 #[derive(Clone, Debug)]
 pub struct Refused {
+    pub tool: Tool,
     /// As numbered in the stack.
     pub frame: usize,
     /// Lost detail and halo score with its stroke, the tone step along the stroke's edge.
@@ -248,11 +252,14 @@ impl HaloMap {
 
 /// A stroke from one frame, tried on a place.
 struct Trial {
+    tool: Tool,
     gain: f32,
     /// Position in the output's frames.
     frame: usize,
     dabs: Vec<(f32, f32)>,
     alpha: Vec<f32>,
+    /// What the stroke paints toward: the frame for copy, the output with the frame's detail.
+    target: Image,
     after: Scores,
     halo: Option<f32>,
     lost: f32,
@@ -261,9 +268,6 @@ struct Trial {
 /// What one frame of a place offers, measured once.
 struct FrameData {
     amp: Vec<f32>,
-    /// Broad tone against the output's, smoothed 3 px. Shown values are encoded for display,
-    /// close to even steps for the eye, so the plain difference tells what shows.
-    step: Vec<f32>,
     departure: Option<Vec<f32>>,
 }
 
@@ -288,8 +292,7 @@ fn at_place(
         .map(|f| {
             f.map(|f| {
                 let l = luma(f);
-                let step = gaussian(&l, w, h, 3.0).iter().zip(&tone_o).map(|(f, o)| f - o).collect();
-                FrameData { amp: amplitude(&l, w, h), step, departure: hm.as_ref().map(|m| m.departure(&l)) }
+                FrameData { amp: amplitude(&l, w, h), departure: hm.as_ref().map(|m| m.departure(&l)) }
             })
         })
         .collect();
@@ -336,69 +339,85 @@ fn at_place(
         Kind::Halo => gain >= (0.2 * h0.unwrap_or(0.0)).max(0.05),
         Kind::Lost => gain >= 0.02,
     };
+    // the broad tone of what a stroke paints toward, against the output's: shown values are
+    // encoded for display, close to even steps for the eye, so the plain difference tells what shows
+    let step = |target: &Image| -> Vec<f32> { gaussian(&luma(target), w, h, 3.0).iter().zip(&tone_o).map(|(t, o)| t - o).collect() };
+    let o16 = Image16::from_unit(o);
     let mut best: Option<Trial> = None;
     let mut refused: Option<(f32, Refused)> = None;
     for (i, f) in data.iter().enumerate() {
         let (Some(f), Some(img)) = (f, frames[i]) else { continue };
+        let lost_here: Vec<bool> = wanted(f);
+        let mut tries: Vec<(Tool, Vec<bool>, Image)> = Vec::new();
+        // copy: tight around what to fix, away from detail the frame lacks
         let keep = spared(f);
-        let wanted: Vec<bool> = halo::grow(&wanted(f), w, h, 2).iter().zip(&keep).map(|(&m, &k)| m && !k).collect();
-        let mask = without_specks(&wanted, w, h, 40);
-        if mask.iter().filter(|&&m| m).count() < 16 {
-            continue;
+        let copy_mask: Vec<bool> = halo::grow(&lost_here, w, h, 2).iter().zip(&keep).map(|(&m, &k)| m && !k).collect();
+        tries.push((Tool::CopySource, without_specks(&copy_mask, w, h, 40), (*img).clone()));
+        // detail: it takes only what the frame has more of, so the stroke may be broad
+        if place.kind == Kind::Lost {
+            let (t, _) = detail_target(&o16, &Image16::from_unit(img), 1.0);
+            tries.push((Tool::Detail, without_specks(&halo::grow(&lost_here, w, h, 8), w, h, 40), t.to_unit()));
         }
-        let dabs = cover(&mask, w, h);
-        let alpha = opacity(&dabs, w, h);
-        let seam = seam(&alpha, &f.step, &smooth);
-        let la = luma(&blended(o, img, &alpha));
-        let s = r.score(&la);
-        let q = score(&s);
-        let ha = hm.as_ref().map(|m| m.score(&m.departure(&la)));
-        let la_lost = lost_share(&la);
-        let gain = match (place.kind, h0, ha) {
-            (Kind::Halo, Some(h0), Some(ha)) => h0 - ha,
-            (Kind::Halo, ..) => continue,
-            (Kind::Lost, ..) => l0 - la_lost,
-        };
-        // no stroke may cost detail or leave a seam; one for lost detail must not cost the scores
-        // (in a smooth place they measure noise, so a halo stroke goes by the detail alone) or
-        // add a halo
-        let reason = if la_lost > l0 + 0.01 {
-            Some("costs detail")
-        } else if seam > SEAM_MAX {
-            Some("leaves a tone step along its edge")
-        } else if place.kind == Kind::Lost && q < q0 - 0.02 {
-            Some("lowers the scores")
-        } else if place.kind == Kind::Lost && h0.zip(ha).is_some_and(|(h0, ha)| ha > h0 + 0.05) {
-            Some("adds a halo")
-        } else if !enough(gain) {
-            Some("helps too little")
-        } else {
-            None
-        };
-        match reason {
-            None if best.as_ref().is_none_or(|b| gain > b.gain) => {
-                best = Some(Trial { gain, frame: i, dabs, alpha, after: s, halo: ha, lost: la_lost })
+        for (tool, mask, target) in tries {
+            if mask.iter().filter(|&&m| m).count() < 16 {
+                continue;
             }
-            Some(why) if gain > 0.0 && refused.as_ref().is_none_or(|r: &(f32, Refused)| gain > r.0) => {
-                refused = Some((gain, Refused { frame: i, lost: la_lost, halo: ha, seam, reason: why }));
+            let dabs = cover(&mask, w, h);
+            let alpha = opacity(&dabs, w, h);
+            let seam = seam(&alpha, &step(&target), &smooth);
+            let la = luma(&blended(o, &target, &alpha));
+            let s = r.score(&la);
+            let q = score(&s);
+            let ha = hm.as_ref().map(|m| m.score(&m.departure(&la)));
+            let la_lost = lost_share(&la);
+            let gain = match (place.kind, h0, ha) {
+                (Kind::Halo, Some(h0), Some(ha)) => h0 - ha,
+                (Kind::Halo, ..) => continue,
+                (Kind::Lost, ..) => l0 - la_lost,
+            };
+            // no stroke may cost detail or leave a seam; one for lost detail must not cost the
+            // scores (in a smooth place they measure noise, so a halo stroke goes by the detail
+            // alone) or add a halo
+            let reason = if la_lost > l0 + 0.01 {
+                Some("costs detail")
+            } else if seam > SEAM_MAX {
+                Some("leaves a tone step along its edge")
+            } else if place.kind == Kind::Lost && q < q0 - 0.02 {
+                Some("lowers the scores")
+            } else if place.kind == Kind::Lost && h0.zip(ha).is_some_and(|(h0, ha)| ha > h0 + 0.05) {
+                Some("adds a halo")
+            } else if !enough(gain) {
+                Some("helps too little")
+            } else {
+                None
+            };
+            // between equal gains the detail brush, which cannot leave a seam
+            let rank = gain + if tool == Tool::Detail { 0.005 } else { 0.0 };
+            match reason {
+                None if best.as_ref().is_none_or(|b| rank > b.gain) => {
+                    best = Some(Trial { tool, gain: rank, frame: i, dabs, alpha, target, after: s, halo: ha, lost: la_lost })
+                }
+                Some(why) if gain > 0.0 && refused.as_ref().is_none_or(|r: &(f32, Refused)| gain > r.0) => {
+                    refused = Some((gain, Refused { tool, frame: i, lost: la_lost, halo: ha, seam, reason: why }));
+                }
+                _ => {}
             }
-            _ => {}
         }
     }
     match best {
-        Some(Trial { frame: i, dabs, alpha, after, halo: ha, lost: l1, .. }) => {
+        Some(Trial { tool, frame: i, dabs, alpha, target, after, halo: ha, lost: l1, .. }) => {
             let img = frames[i].expect("a frame that was tried");
             Suggestion {
                 place,
                 rect: place.rect,
-                stroke: Some(Stroke { frame: i, dabs }),
+                stroke: Some(Stroke { tool, frame: i, dabs }),
                 painted: alpha.iter().sum::<f32>() / alpha.len().max(1) as f32,
                 before,
                 after,
                 lost: (l0, l1),
                 halo: h0.zip(ha),
                 refused: None,
-                crops: [None, Some(blended(o, img, &alpha)), None, Some(img.clone())],
+                crops: [None, Some(blended(o, &target, &alpha)), None, Some(img.clone())],
             }
         }
         None => Suggestion {

@@ -15,7 +15,7 @@ use stackrr_app::sheet;
 use stackrr_app::sources::{PreviewKind, aligned_regions, aligned_source, load_embedded};
 use stackrr_app::stack::{PreviewOut, Stack};
 use stackrr_core::depth::LayerAlpha;
-use stackrr_core::metrics::{Agreement, Scores, luma};
+use stackrr_core::metrics::{Agreement, Scores, SoleArea, luma};
 use stackrr_core::{Image, Rect, Transform, Warning};
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
@@ -23,10 +23,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 /// Share of sharp pixels where neighbors disagree, below which a stack counts as still and above
-/// which as moved. Developed previews: from the blind picks of 2026-12-01, still stacks 0 to 4 %,
-/// the moved butterfly-2 19 % (preview size, gross motion only, fine motion shows in compare).
-/// The camera's JPEGs read about a quarter higher: on 20 test-card brackets measured both ways
-/// (2026-12-02) these give the same verdict 19 times, the other was 4.6 % developed.
+/// which as moved. At preview size this sees gross motion only, fine motion shows in compare. The
+/// camera's JPEGs read about a quarter higher than developed previews.
 pub(crate) fn thresholds(kind: PreviewKind) -> (f32, f32) {
     match kind {
         PreviewKind::Developed => (0.05, 0.12),
@@ -249,29 +247,73 @@ pub(crate) struct FrameReport {
     pub verdict: &'static str,
     /// Frames on either side of a pair of neighbors that disagree.
     pub disagreeing: Vec<usize>,
-    /// Frames worth leaving out or checking: kind ("exclude", "exclude or check", "check") and frame.
+    /// Frames worth leaving out or checking: kind ("exclude", "exclude or check", "check", or
+    /// "small_area" for a frame that is the only sharp source of a small part) and frame.
     pub suggested: Vec<(&'static str, usize)>,
 }
 
-/// The frame table and the frames worth leaving out, with reasons.
+/// Pixels per preview pixel a frame needs where it is clearly the sharpest, for that area to count.
+const SMALL_AREA_SHARE: f32 = 5e-5;
+/// Least share of the area's box those pixels fill: thin structure in one place, not noise
+/// scattered over the image.
+const SMALL_AREA_DENSITY: f32 = 0.02;
+
+/// The frame table and the frames worth leaving out, with reasons. The measures come from the last
+/// analysis of the stack, which may cover only some of its frames: the others show no measures.
 pub(crate) fn frame_report(stack: &mut Stack) -> FrameReport {
     let n = stack.len();
-    let wins = stack.last_reference_mut().map(|r| r.wins()).unwrap_or_default();
-    let agree: Vec<Option<Agreement>> = stack.last_reference_mut().map(|r| r.agreement().to_vec()).unwrap_or_default();
-    let luma = stack.last_reference().map(|(.., r)| r.frame_luma.clone()).unwrap_or_default();
+    let measured: Vec<usize> = stack.last_reference().map(|(f, ..)| f.to_vec()).unwrap_or_default();
+    let offset = stack.last_reference().and_then(|(_, c, _)| c).map_or((0, 0), |c| (c.x1, c.y1));
+    let mut wins: Vec<Option<f32>> = vec![None; n];
+    let mut luma: Vec<Option<f32>> = vec![None; n];
+    // agreement of each measured frame with the next measured one
+    let mut agree: Vec<Option<(usize, Agreement)>> = vec![None; n];
+    let mut sole: Vec<Option<SoleArea>> = vec![None; n];
+    let mut preview_area = 0.0;
+    if let Some(r) = stack.last_reference_mut() {
+        let w = r.wins();
+        let a = r.agreement().to_vec();
+        let s = r.sole_areas();
+        preview_area = (r.w * r.h) as f32;
+        for (i, &k) in measured.iter().enumerate() {
+            wins[k] = w.get(i).copied();
+            luma[k] = r.frame_luma.get(i).copied();
+            sole[k] = s.get(i).copied();
+            if let (Some(Some(x)), Some(&next)) = (a.get(i), measured.get(i + 1)) {
+                agree[k] = Some((next, *x));
+            }
+        }
+    }
+    // where a frame without a share of the strongest detail is still clearly the sharpest
+    let small_area = |k: usize| -> Option<Rect> {
+        let a = sole[k]?;
+        let (x0, y0, x1, y1) = a.rect;
+        let boxed = ((x1 - x0) * (y1 - y0)).max(1) as f32;
+        (a.pixels as f32 >= SMALL_AREA_SHARE * preview_area && a.pixels as f32 >= SMALL_AREA_DENSITY * boxed).then(|| {
+            let r = Rect { x1: x0 as i32 + offset.0, y1: y0 as i32 + offset.1, x2: x1 as i32 + offset.0, y2: y1 as i32 + offset.1 };
+            stack.to_canvas(r)
+        })
+    };
+    let areas: Vec<Option<Rect>> = (0..n).map(small_area).collect();
     let t = stack.preview_transforms().to_vec();
     let (pw, ph) = stack.previews[0].size();
     let (cx, cy) = (pw as f32 / 2.0, ph as f32 / 2.0);
-    let win = |k: usize| wins.get(k).copied().unwrap_or(0.0);
+    let empty = |k: usize| wins[k].is_some_and(|w| w < 0.001);
     let mut flags: Vec<Vec<&str>> = vec![Vec::new(); n];
-    for k in (0..n).take_while(|&k| win(k) < 0.001).chain((0..n).rev().take_while(|&k| win(k) < 0.001)) {
-        if !flags[k].contains(&"no_focus") {
-            flags[k].push("no_focus");
+    for k in 0..n {
+        if wins[k].is_none() {
+            flags[k].push("not_measured");
+        }
+    }
+    let ends = measured.iter().take_while(|&&k| empty(k)).chain(measured.iter().rev().take_while(|&&k| empty(k)));
+    for &k in ends {
+        if !flags[k].contains(&"no_focus") && !flags[k].contains(&"small_area") {
+            flags[k].push(if areas[k].is_some() { "small_area" } else { "no_focus" });
         }
     }
     for (k, f) in flags.iter_mut().enumerate() {
-        if win(k) < 0.001 && !f.contains(&"no_focus") {
-            f.push("never_sharpest");
+        if empty(k) && !f.contains(&"no_focus") && !f.contains(&"small_area") {
+            f.push(if areas[k].is_some() { "small_area" } else { "never_sharpest" });
         }
     }
     if !t.is_empty() {
@@ -287,11 +329,11 @@ pub(crate) fn frame_report(stack: &mut Stack) -> FrameReport {
     }
     // the subject moved, or the frames are misaligned, between neighbors that disagree
     for (k, a) in agree.iter().enumerate() {
-        if let Some(a) = a
+        if let Some((next, a)) = a
             && (a.median < 0.4 || a.unsteady > 0.5)
         {
             flags[k].push("moved_after");
-            flags[k + 1].push("moved_before");
+            flags[*next].push("moved_before");
         }
     }
     for w in stack.warnings() {
@@ -310,18 +352,18 @@ pub(crate) fn frame_report(stack: &mut Stack) -> FrameReport {
                 }
                 None => (1.0, 0.0, 0.0, 0.0, 0.0),
             };
-            let next = agree.get(k).copied().flatten().map(|a| json!([r(a.median, 2), r(100.0 * a.unsteady, 0)]));
+            let next = agree[k].map(|(_, a)| json!([r(a.median, 2), r(100.0 * a.unsteady, 0)]));
             json!([
                 k,
                 name_of(&stack.files[k]),
-                r(100.0 * win(k), 1),
+                wins[k].map(|w| r(100.0 * w, 1)),
                 next,
                 r(gain, 3),
                 r(scale, 2),
                 r(rot, 2),
                 r(sx, 1),
                 r(sy, 1),
-                r(luma.get(k).copied().unwrap_or(0.0), 3),
+                luma[k].map(|l| r(l, 3)),
                 flags[k]
             ])
         })
@@ -330,27 +372,40 @@ pub(crate) fn frame_report(stack: &mut Stack) -> FrameReport {
     let mut suggested = Vec::new();
     for (k, f) in flags.iter().enumerate() {
         let why = if f.contains(&"no_focus") {
-            Some(("exclude", "sharpest nowhere. End frames like this only add blur and halos to C and D"))
+            Some(("exclude", "sharpest nowhere. End frames like this only add blur and halos to C and D".to_string()))
         } else if f.contains(&"brightness_jump") {
-            Some(("exclude or check", "brightness differs from its neighbors (flash did not fire?)"))
+            Some(("exclude or check", "brightness differs from its neighbors (flash did not fire?)".to_string()))
+        } else if let Some(a) = areas[k].filter(|_| f.contains(&"small_area")) {
+            Some((
+                "check",
+                format!(
+                    "sharpest only in a small area, x {} y {} w {} h {}: often a thin or faint part of the subject (an antenna tip, a leg, a near petal) that no other frame holds. View the frame aligned onto an output there before leaving it out",
+                    a.x1,
+                    a.y1,
+                    a.width(),
+                    a.height()
+                ),
+            ))
         } else if f.contains(&"moved_after") || f.contains(&"moved_before") {
             Some((
                 "check",
-                "its fine structure disagrees with a neighbor (subject moved or misaligned). C and D double it, A and B less, leaving it out may help",
+                "its fine structure disagrees with a neighbor (subject moved or misaligned). C and D double it, A and B less, leaving it out may help".to_string(),
             ))
         } else if f.contains(&"never_sharpest") {
-            Some(("check", "sharpest nowhere in the middle of the stack (blurred or a duplicate)"))
+            Some(("check", "sharpest nowhere in the middle of the stack (blurred or a duplicate)".to_string()))
         } else {
             None
         };
         if let Some((kind, why)) = why {
             suggest.push(json!({ "frame": k, "file": name_of(&stack.files[k]), "why": format!("{kind}: {why}") }));
-            suggested.push((kind, k));
+            // check_groups lists these apart, they are the reason to keep a frame
+            let key = if kind == "check" && f.contains(&"small_area") && areas[k].is_some() { "small_area" } else { kind };
+            suggested.push((key, k));
         }
     }
     // the share of all compared sharp pixels where neighbors disagree
     let (mut bad, mut total) = (0.0f64, 0usize);
-    for a in agree.iter().flatten() {
+    for (_, a) in agree.iter().flatten() {
         bad += (a.unsteady * a.pixels as f32) as f64;
         total += a.pixels;
     }
@@ -362,9 +417,9 @@ pub(crate) fn frame_report(stack: &mut Stack) -> FrameReport {
         Some(_) => ("moved", "the subject moved, every method doubles structure. Stack the steady runs of frames apart, or skip the stack"),
         None => ("unknown", "too little sharp overlap between neighbors"),
     };
-    let disagree: Vec<(usize, Agreement)> =
-        agree.iter().enumerate().filter_map(|(k, a)| a.filter(|a| a.median < 0.4 || a.unsteady > 0.5).map(|a| (k, a))).collect();
-    let pairs: Vec<Value> = disagree.iter().map(|(k, a)| json!([k, k + 1, r(a.median, 2), r(100.0 * a.unsteady, 0)])).collect();
+    let disagree: Vec<(usize, usize, Agreement)> =
+        agree.iter().enumerate().filter_map(|(k, a)| a.filter(|(_, a)| a.median < 0.4 || a.unsteady > 0.5).map(|(next, a)| (k, next, a))).collect();
+    let pairs: Vec<Value> = disagree.iter().map(|(k, next, a)| json!([k, next, r(a.median, 2), r(100.0 * a.unsteady, 0)])).collect();
     let json = json!({
         "agreement": {
             "unsteady_pct": share.map(|s| r(100.0 * s, 1)),
@@ -379,7 +434,7 @@ pub(crate) fn frame_report(stack: &mut Stack) -> FrameReport {
         "suggested": suggest,
         "warnings": stack.warnings().iter().map(|w| warning_json(w, &stack.files)).collect::<Vec<_>>(),
     });
-    let disagreeing = disagree.iter().flat_map(|(k, _)| [*k, k + 1]).collect();
+    let disagreeing = disagree.iter().flat_map(|(k, next, _)| [*k, *next]).collect();
     FrameReport { json, share, verdict, disagreeing, suggested }
 }
 

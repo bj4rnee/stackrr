@@ -328,8 +328,8 @@ fn exif_fields<R: Read + Seek>(t: &mut Tiff<R>, entries: &[Entry], all: bool, m:
 const CR3_META: [u8; 16] = [0x85, 0xc0, 0xb6, 0x87, 0x82, 0x0f, 0x11, 0xe0, 0x81, 0x11, 0xf4, 0xce, 0x46, 0x2b, 0x6a, 0x48];
 const CR3_PREVIEW: [u8; 16] = [0xea, 0xf4, 0x2b, 0x5e, 0x1c, 0x98, 0x4b, 0x88, 0xb9, 0xfb, 0xb7, 0xdc, 0x40, 0x6e, 0x4d, 0x16];
 
-/// What a CR3 holds where: the TIFF structures of IFD0 (CMT1) and EXIF (CMT2), the preview JPEG
-/// (PRVW) and the full-size JPEG of the first track.
+/// File offsets of a CR3's parts: the TIFF structures of IFD0 (CMT1) and EXIF (CMT2), the preview
+/// JPEG (PRVW) and the full-size JPEG of the first track.
 #[derive(Default)]
 struct Cr3 {
     cmt1: Option<u64>,

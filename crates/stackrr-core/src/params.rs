@@ -102,8 +102,7 @@ pub struct Params {
     pub transforms: Option<Vec<Transform>>,
     /// Methods C and D: take the coarse levels and the base from the frame with the most fine
     /// detail nearby (the frame where a nearby edge is sharp) instead of the strongest one, which
-    /// keeps blurred outlines of other frames out of soft backgrounds (shinestacker's halo
-    /// reduction).
+    /// keeps blurred outlines of other frames out of soft backgrounds.
     pub halo_reduction: bool,
 }
 

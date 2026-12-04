@@ -1,8 +1,6 @@
 //! Where an output may show halos: places near edges whose broad tone departs from a reference
-//! render with halo reduction (method C), which the blind labels of 2026-12-02/03 found cleanest.
-//! A ranking for a person or an agent to look at, not a verdict: on the labeled tiles it ranks a
-//! halo above a clean place about 88 % of the time, while one threshold for every scene does not
-//! hold.
+//! rendered with halo reduction (method C). A ranking for a person or an agent to look at, not a
+//! verdict: no single threshold separates halos from clean places in every scene.
 
 use crate::output::Output;
 use rayon::prelude::*;

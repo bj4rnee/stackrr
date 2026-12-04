@@ -22,6 +22,8 @@ use stackrr_core::{Image, Rect};
 pub enum Action {
     /// Paint from a source frame aligned onto the output.
     Copy,
+    /// Paint a source frame's fine detail where it is sharper, on the output's own tones.
+    Detail,
     /// Paint from another spot of the output.
     Clone,
     /// Paint the rendered result back.
@@ -219,19 +221,19 @@ pub fn retouch(stack: &Stack, out: &mut Output, req: &Request, p: &Reporter) -> 
     let c = out.canvas_rect();
     let crop = |out: &Output, r: Rect| out.display_crop(r).map(|(img, _)| img).context("the region misses the output");
     let (rect, before) = match req.action {
-        Action::Copy | Action::Clone | Action::Erase => {
+        Action::Copy | Action::Detail | Action::Clone | Action::Erase => {
             ensure!(!req.shapes.is_empty(), "give shapes to paint");
             let rect = bounds(&req.shapes)
                 .and_then(|b| clipped(out, b))
                 .with_context(|| format!("the shapes miss the output, which covers x {} to {} and y {} to {}", c.x1, c.x2, c.y1, c.y2))?;
             let before = crop(out, rect)?;
             let (tool, k) = match req.action {
-                Action::Copy => {
-                    let f = req.frame.context("copy needs the frame to paint from")?;
+                Action::Copy | Action::Detail => {
+                    let f = req.frame.context("copy and detail need the frame to paint from")?;
                     let k = out.frames.iter().position(|&x| x == f).with_context(|| format!("frame {f} is not part of this output"))?;
                     p.task(&format!("Aligning frame {f} onto the output"), 0.0, 0.4);
                     out.load_sources(&[k])?;
-                    (Tool::CopySource, Some(k))
+                    (if req.action == Action::Copy { Tool::CopySource } else { Tool::Detail }, Some(k))
                 }
                 Action::Clone => (Tool::Clone, None),
                 _ => (Tool::Erase, None),
@@ -281,7 +283,7 @@ pub fn retouch(stack: &Stack, out: &mut Output, req: &Request, p: &Reporter) -> 
         "can_redo": out.edits.can_redo(),
         "scores": scores,
         "score_columns": SCORE_COLUMNS,
-        "note": "left before, right after. The scores compare the region with the sharpest frames there",
+        "note": "left before, right after. The scores compare the region with the sharpest frames there. Judge by the image: where the stroke edge mixes two frames, doubling_pct rises a little even when nothing doubled",
         "image": picture.info(),
     });
     Ok((json, picture))

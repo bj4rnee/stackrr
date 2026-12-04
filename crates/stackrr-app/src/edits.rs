@@ -1,7 +1,8 @@
 //! Retouching an output: the edited image, its depth map and the stroke history with undo.
 
+use stackrr_core::detail::DetailTarget;
 use stackrr_core::image::{Image16, Plane16};
-use stackrr_core::retouch::{Point, Stroker, clone_dab, copy_from_source_dab, erase_dab};
+use stackrr_core::retouch::{Point, Stroker, clone_dab, copy_detail_dab, copy_from_source_dab, erase_dab};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -10,6 +11,15 @@ pub enum Tool {
     CopySource,
     Clone,
     Erase,
+    /// The source frame's fine detail where it is sharper, on the result's own tones.
+    Detail,
+}
+
+impl Tool {
+    /// Whether the tool paints from a source frame.
+    pub fn uses_source(self) -> bool {
+        matches!(self, Tool::CopySource | Tool::Detail)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -111,6 +121,8 @@ struct Active {
     /// RGB for the colour tolerance when the image is not RGB itself.
     reference: Option<Image16>,
     bounds: Option<Bounds>,
+    /// What a detail stroke paints toward.
+    detail: Option<DetailTarget>,
 }
 
 /// Retouching state of one output: the rendered image, the edited copy and the stroke history.
@@ -126,6 +138,8 @@ pub struct Edits {
     pub sources: HashMap<usize, Arc<Image16>>,
     /// Bumped on every change of `current` or `depth`.
     pub version: u64,
+    /// Pixels of the edited image per canvas pixel: 0.5 for the color planes of a raw.
+    pub pixel_scale: f32,
 }
 
 impl Edits {
@@ -140,6 +154,7 @@ impl Edits {
             active: None,
             sources: HashMap::new(),
             version: 0,
+            pixel_scale: 1.0,
         }
     }
 
@@ -168,6 +183,7 @@ impl Edits {
             snapshot_depth: self.depth.clone(),
             reference,
             bounds: None,
+            detail: (tool == Tool::Detail).then(|| DetailTarget::new(self.pixel_scale)),
         });
     }
 
@@ -204,6 +220,12 @@ impl Edits {
             }
             Tool::Clone => clone_dab(&mut a.stroker, &mut self.current, &a.snapshot, a.stroke.offset, reference, &p),
             Tool::Erase => erase_dab(&mut a.stroker, &mut self.current, self.depth.as_mut().zip(self.base_depth.as_ref()), &self.base, reference, &p),
+            Tool::Detail => {
+                let src = a.stroke.frame.and_then(|f| self.sources.get(&f))?.clone();
+                let target = a.detail.as_mut()?;
+                target.prepare(&a.snapshot, &src, a.stroker.bbox(&p, self.current.w, self.current.h));
+                copy_detail_dab(&mut a.stroker, &mut self.current, self.depth.as_mut().map(|d| (d, frame_code)), &src, target, reference, &p)
+            }
         };
         a.stroke.points.push(p);
         a.bounds = Bounds::grow(a.bounds, bbox);
@@ -249,5 +271,55 @@ impl Edits {
         self.redo.clear();
         self.active = None;
         self.version += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn image(w: usize, h: usize, f: impl Fn(usize, usize) -> f32) -> Image16 {
+        let mut img = Image16::new(w, h, 3);
+        for y in 0..h {
+            for x in 0..w {
+                img.data[(y * w + x) * 3..][..3].fill((f(x, y).clamp(0.0, 1.0) * 65535.0).round() as u16);
+            }
+        }
+        img
+    }
+
+    fn point(x: i32, y: i32, segment: bool) -> Point {
+        Point { x, y, segment, radius: 30, brightness: 100, inv_tolerance: 0, hardness: 50, texture_only: false, preview: false }
+    }
+
+    #[test]
+    fn a_detail_stroke_brings_detail_keeps_the_tone_and_replays_the_same() {
+        let (w, h) = (160, 120);
+        let base = image(w, h, |x, _| 0.4 + 0.001 * x as f32);
+        let source = image(w, h, |x, y| 0.405 + 0.001 * x as f32 + if (x / 2 + y / 2) % 2 == 0 { 0.1 } else { -0.1 });
+        let paint = |e: &mut Edits| {
+            e.begin(Tool::Detail, Some(0), (0, 0), None);
+            for (i, x) in (50..=110).step_by(8).enumerate() {
+                e.add_point(point(x, 60, i > 0), 0);
+            }
+            e.end();
+        };
+        let mut e = Edits::new(base.clone(), None);
+        e.sources.insert(0, Arc::new(source.clone()));
+        paint(&mut e);
+        let px = |img: &Image16, x: usize, y: usize| img.data[(y * w + x) * 3] as f32 / 65535.0;
+        // the checkers arrive in the middle of the stroke
+        assert!((px(&e.current, 80, 60) - px(&e.current, 82, 60)).abs() > 0.15);
+        // the mean over a whole checker period stays the base's
+        let mean = |img: &Image16| (76..84).flat_map(|x| (56..64).map(move |y| (x, y))).map(|(x, y)| px(img, x, y)).sum::<f32>() / 64.0;
+        assert!((mean(&e.current) - mean(&base)).abs() < 0.004, "{} against {}", mean(&e.current), mean(&base));
+        // far from the stroke nothing changes
+        assert_eq!(px(&e.current, 5, 5), px(&base, 5, 5));
+        // a project's records paint the same pixels again
+        let mut again = Edits::new(base, None);
+        again.sources.insert(0, Arc::new(source));
+        again.replay(&e.records(), |_| 0, |_| None);
+        assert_eq!(again.current.data, e.current.data);
+        assert_eq!(again.records()[0].tool, Tool::Detail);
     }
 }

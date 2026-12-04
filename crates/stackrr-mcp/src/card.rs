@@ -232,6 +232,6 @@ pub fn check_groups(card: &Card, groups: &[usize], p: &Reporter) -> Result<Value
     Ok(json!({
         "columns": ["group", "frames", "unsteady_pct", "verdict", "disagreeing_frames", "suggested", "previews"],
         "rows": rows,
-        "note": "frame numbers count within each group, as open_stack and preview use them. suggested lists frames by kind: exclude (sharpest nowhere at an end, flash), check (disagrees with a neighbor, blurred or duplicate). previews: embedded are the camera's JPEGs (still below 7.5 %, moved above 16 %), developed are raws developed like the result (5 %, 12 %), open_stack measures on those",
+        "note": "frame numbers count within each group, as open_stack and preview use them. suggested lists frames by kind: exclude (sharpest nowhere at an end, flash), check (disagrees with a neighbor, blurred or duplicate), small_area (sharpest nowhere else but the only sharp source of a small part, often an antenna tip or a leg: keep it unless it hurts, open_stack names the place). On embedded previews faint thin parts are often missed: before leaving out end frames listed as exclude, open_stack checks them on developed previews. previews: embedded are the camera's JPEGs (still below 7.5 %, moved above 16 %), developed are raws developed like the result (5 %, 12 %), open_stack measures on those",
     }))
 }

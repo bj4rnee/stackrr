@@ -2,6 +2,7 @@
 //! optional colour mask, and integer (Q10) blending.
 
 use crate::colour::{hsb, hsb_difference};
+use crate::detail::DetailTarget;
 use crate::image::{Image16, Plane16};
 
 /// One recorded brush point in image coordinates.
@@ -280,6 +281,11 @@ impl Stroker {
         Self::default()
     }
 
+    /// The box the next dab at `p` covers in a `w` by `h` image.
+    pub fn bbox(&self, p: &Point, w: usize, h: usize) -> (i32, i32, i32, i32) {
+        Dab::new(p, self.prev.as_ref().unwrap_or(p), w, h).bbox
+    }
+
     /// Call `f(x, y, a)` for every pixel of the next dab with Q10 opacity `a > 0`; returns the
     /// dab's box. With a colour tolerance the mask is computed on `reference`, and dabs then add
     /// up instead of taking the stroke maximum.
@@ -364,6 +370,35 @@ pub fn copy_from_source_dab(
         if let Some((dm, code)) = depth.as_mut().filter(|_| !p.preview) {
             let j = y as usize * dm.w + x as usize;
             dm.data[j] = blend_depth(dm.data[j], *code, a);
+        }
+    })
+}
+
+/// One detail dab: paint toward `target`, prepared for this dab's box, which holds the source
+/// frame's fine detail on the image as it was when the stroke began. The depth map moves toward the
+/// frame's code as far as its detail was taken. Black source pixels (outside the frame) are skipped.
+pub fn copy_detail_dab(
+    stroker: &mut Stroker,
+    dst: &mut Image16,
+    mut depth: Option<(&mut Plane16, u16)>,
+    src: &Image16,
+    target: &DetailTarget,
+    reference: Option<&Image16>,
+    p: &Point,
+) -> (i32, i32, i32, i32) {
+    let (w, c) = (dst.w, dst.c);
+    stroker.dab(p, dst.w, dst.h, reference, |x, y, a| {
+        let i = (y as usize * w + x as usize) * c;
+        if src.data[i..i + c].iter().all(|&v| v == 0) {
+            return;
+        }
+        let (t, share) = target.at(x as usize, y as usize, w);
+        for (d, &v) in dst.data[i..i + c].iter_mut().zip(t) {
+            *d = blend(*d, v as i32, a);
+        }
+        if let Some((dm, code)) = depth.as_mut().filter(|_| !p.preview) {
+            let j = y as usize * dm.w + x as usize;
+            dm.data[j] = blend_depth(dm.data[j], *code, (a as f32 * share) as i32);
         }
     })
 }

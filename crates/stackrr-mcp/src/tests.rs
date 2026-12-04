@@ -200,6 +200,10 @@ async fn brackets_are_archived_verified_and_never_replaced() {
         (Some("01-test"), Some(N as u64), Some(true), Some(true))
     );
     assert_eq!(status["card_in_archive"]["rows"][0], json!(["g1", N, N, ["01-test"]]));
+    // the year above it holds month folders, not brackets
+    let (year, _) = f.ok("archive_status", json!({ "dir": f.path("Pictures/stacks/2026") })).await;
+    assert_eq!((year["folders"].as_array().map(Vec::len), &year["next_number"]), (Some(0), &Value::Null), "{year}");
+    assert_eq!(year["folders_of_folders"], json!([{ "folder": "11", "folders": 1 }]));
     // a different file of the same name is never replaced
     std::fs::write(folder.join("f0.tif"), b"other").unwrap();
     let clash = f.call("archive_group", json!({ "card": "c1", "group": "g1", "dir": dir, "name": "01-test" })).await;
@@ -429,14 +433,15 @@ async fn suggestions_find_lost_detail_and_paint_it_back() {
     let n = fix["n"].as_u64().unwrap();
     let (after, before) = (fix["lost_pct_after"].as_f64().unwrap(), fix["lost_pct_before"].as_f64().unwrap());
     assert!(before > 10.0 && after < before / 3.0, "the estimate brings the detail back: {fix}");
-    let (painted, _) = f.ok("retouch", json!({ "output": "o1", "action": "copy", "suggestion": n })).await;
+    let action = fix["apply"]["action"].as_str().unwrap();
+    let (painted, _) = f.ok("retouch", json!({ "output": "o1", "action": action, "suggestion": n })).await;
     let r50 = |when: &str| painted["scores"][when][0].as_f64().unwrap();
     assert!(r50("after") > r50("before") + 0.1, "{painted}");
     assert_eq!(painted["strokes"], 2);
-    // a suggestion goes with copy alone, and must exist
+    // a suggestion goes with its own action, without frame or shapes, and must exist
     assert_eq!(f.call("retouch", json!({ "output": "o1", "action": "erase", "suggestion": n })).await.is_error, Some(true));
-    assert_eq!(f.call("retouch", json!({ "output": "o1", "action": "copy", "suggestion": n, "frame": 1 })).await.is_error, Some(true));
-    assert_eq!(f.call("retouch", json!({ "output": "o1", "action": "copy", "suggestion": 99 })).await.is_error, Some(true));
+    assert_eq!(f.call("retouch", json!({ "output": "o1", "action": action, "suggestion": n, "frame": 1 })).await.is_error, Some(true));
+    assert_eq!(f.call("retouch", json!({ "output": "o1", "action": action, "suggestion": 99 })).await.is_error, Some(true));
     // halos: the reference renders once and is kept, and it has nothing to compare with itself
     let (h, _) = f.ok("suggest_retouch", json!({ "output": "o1", "lost": false })).await;
     assert!(h["suggestions"].is_array(), "{h}");
@@ -446,4 +451,28 @@ async fn suggestions_find_lost_detail_and_paint_it_back() {
     assert_eq!(f.call("view", json!({ "output": "o3" })).await.is_error, Some(true));
     assert_eq!(f.call("suggest_retouch", json!({ "output": "o2", "lost": false })).await.is_error, Some(true));
     assert_eq!(f.call("suggest_retouch", json!({ "output": "o1", "reference": "o1" })).await.is_error, Some(true));
+}
+
+#[tokio::test]
+async fn the_detail_brush_brings_back_detail_and_replays() {
+    let f = Fixture::new("detail").await;
+    f.ok("open_stack", json!({ "folder": f.path("Stacks/synthetic") })).await;
+    f.ok("render", json!({ "stack": "s1", "settings": { "method": "a" } })).await;
+    // band 1 is sharp only in frame 1: the flat frame 0 painted there loses it
+    let rect = json!([{ "shape": "rect", "x": 72, "y": 50, "w": 48, "h": 80 }]);
+    f.ok("retouch", json!({ "output": "o1", "action": "copy", "frame": 0, "shapes": rect })).await;
+    let region = json!({ "x": 80, "y": 60, "w": 32, "h": 60 });
+    let (back, images) = f.ok("retouch", json!({ "output": "o1", "action": "detail", "frame": 1, "shapes": rect, "hardness": 100 })).await;
+    assert_eq!(images, 1);
+    let r50 = |v: &Value, when: &str| v["scores"][when][0].as_f64().unwrap();
+    assert!(r50(&back, "after") > r50(&back, "before") + 0.3, "{back}");
+    assert_eq!(back["strokes"], 2);
+    let (painted, _) = f.ok("view", json!({ "output": "o1", "rect": region })).await;
+    // the stroke goes into the project as a detail stroke and is painted again
+    let dir = f.path("Pictures/detail");
+    f.ok("export", json!({ "output": "o1", "dir": dir, "name": "detail", "parts": ["project"] })).await;
+    let (open, _) = f.ok("open_stack", json!({ "project": format!("{dir}/detail.stackrr") })).await;
+    let reopened = open["project"]["outputs"][0]["output"].as_str().unwrap().to_string();
+    let (again, _) = f.ok("view", json!({ "output": reopened, "rect": region })).await;
+    assert_eq!(again["scores"], painted["scores"]);
 }

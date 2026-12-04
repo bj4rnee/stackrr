@@ -383,7 +383,7 @@ fn paint_stroke(app: &mut App, start: bool, stop: bool, at: Option<Pos2>) {
     if start {
         let mut offset = (0, 0);
         match brush.tool {
-            Tool::CopySource if !k.is_some_and(|k| d.edits.sources.contains_key(&k)) => return,
+            t if t.uses_source() && !k.is_some_and(|k| d.edits.sources.contains_key(&k)) => return,
             Tool::Clone => {
                 let Some((x, y)) = pixel else { return };
                 match (d.clone_offset, d.clone_source) {

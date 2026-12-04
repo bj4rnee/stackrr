@@ -121,7 +121,7 @@ pub struct Args {
     /// Keep the area not covered by all frames
     #[arg(long)]
     no_autocrop: bool,
-    /// Methods C and D: coarse tones from the frame where nearby edges are sharp, against halos
+    /// Methods C and D, experimental: broad tones near edges from the frame where the edge is sharp. Can reduce halos, results vary
     #[arg(long)]
     halo_reduction: bool,
     /// Raw stacks: keep hot and dead pixels (samples that stand out from their neighbors in every frame)

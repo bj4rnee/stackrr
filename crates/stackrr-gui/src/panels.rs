@@ -79,6 +79,11 @@ fn check(ui: &mut Ui, checked: &mut bool, enabled: bool, name: &str) -> egui::Re
 }
 
 pub fn check_row(ui: &mut Ui, checked: &mut bool, label: &str) -> egui::Response {
+    check_row_tagged(ui, checked, label, false)
+}
+
+/// A check row with a small "Experimental" tag after its label.
+fn check_row_tagged(ui: &mut Ui, checked: &mut bool, label: &str, experimental: bool) -> egui::Response {
     ui.horizontal(|ui| {
         let enabled = ui.is_enabled();
         let mut r = check(ui, checked, enabled, label);
@@ -87,9 +92,22 @@ pub fn check_row(ui: &mut Ui, checked: &mut bool, label: &str) -> egui::Response
             *checked = !*checked;
             r.mark_changed();
         }
+        if experimental {
+            ui.add_space(2.0);
+            experimental_tag(ui);
+        }
         r | text
     })
     .inner
+}
+
+/// A small amber tag for features that are still being tried out.
+fn experimental_tag(ui: &mut Ui) {
+    let galley = ui.painter().layout_no_wrap("Experimental".into(), egui::FontId::proportional(10.5), theme::WARN);
+    let (rect, _) = ui.allocate_exact_size(galley.size() + vec2(10.0, 4.0), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, 4.0, theme::PANEL.lerp_to_gamma(theme::WARN, 0.14));
+    p.galley(rect.center() - galley.size() / 2.0, galley, theme::WARN);
 }
 
 /// Short notes in small text, one bullet each.
@@ -222,16 +240,27 @@ fn method_info(m: Method) -> &'static str {
 }
 
 fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, items: &[(T, &str, &str)]) -> bool {
+    let items: Vec<(T, RichText, &str)> = items.iter().map(|(v, label, tip)| (*v, RichText::new(*label), *tip)).collect();
+    segments(ui, value, items)
+}
+
+/// [`segmented`] with icons, named in their tooltips.
+fn segmented_icons<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, items: &[(T, Icon, &str)]) -> bool {
+    let items: Vec<(T, RichText, &str)> = items.iter().map(|(v, icon, tip)| (*v, icons::rich(*icon, 16.0), *tip)).collect();
+    segments(ui, value, items)
+}
+
+fn segments<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, items: Vec<(T, RichText, &str)>) -> bool {
     let mut changed = false;
     Frame::new().fill(theme::CANVAS).corner_radius(8.0).inner_margin(Margin::same(3)).show(ui, |ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
         let w = (ui.available_width() - 2.0 * (items.len() - 1) as f32) / items.len() as f32;
         ui.horizontal(|ui| {
-            for (v, label, tip) in items {
-                let sel = *value == *v;
-                let text = RichText::new(*label).color(if sel { theme::TEXT } else { theme::TEXT_DIM });
-                if ui.add(egui::Button::selectable(sel, text).min_size(vec2(w, 26.0)).corner_radius(6.0)).on_hover_text(*tip).clicked() && !sel {
-                    *value = *v;
+            for (v, text, tip) in items {
+                let sel = *value == v;
+                let text = text.color(if sel { theme::TEXT } else { theme::TEXT_DIM });
+                if ui.add(egui::Button::selectable(sel, text).min_size(vec2(w, 26.0)).corner_radius(6.0)).on_hover_text(tip).clicked() && !sel {
+                    *value = v;
                     changed = true;
                 }
             }
@@ -305,9 +334,8 @@ fn stack_settings(app: &mut App, ui: &mut Ui) {
         );
     }
     if matches!(st.method, Method::C | Method::D) {
-        check_row(ui, &mut st.halo_reduction, "Halo reduction").on_hover_text(
-            "Takes the broad tones near edges from the frame where the edge is sharp. Removes most glows and dark rims around the subject. Renders a little slower.",
-        );
+        check_row_tagged(ui, &mut st.halo_reduction, "Halo reduction", true)
+            .on_hover_text("Can reduce glows and dark rims along edges. Results vary between stacks. Renders slower.");
     }
     ui.add_space(6.0);
 
@@ -390,15 +418,16 @@ fn retouch(app: &mut App, ui: &mut Ui) {
         return;
     }
     let alt_click = if ui.ctx().os().is_mac() { "⌥-click" } else { "Alt-click" };
-    let clone_tip = format!("Copies from another spot of the result. {alt_click} sets the source.");
+    let clone_tip = format!("Clone\nCopies from another spot of the result. {alt_click} sets the source.");
     let b = &mut app.brush;
-    segmented(
+    segmented_icons(
         ui,
         &mut b.tool,
         &[
-            (Tool::CopySource, "Copy", "Paints from the selected source frame into the result"),
-            (Tool::Clone, "Clone", &clone_tip),
-            (Tool::Erase, "Erase", "Brings back the result as rendered"),
+            (Tool::CopySource, Icon::Copy, "Copy\nPaints from the selected source frame into the result"),
+            (Tool::Clone, Icon::Stamp, &clone_tip),
+            (Tool::Erase, Icon::Eraser, "Erase\nBrings back the result as rendered"),
+            (Tool::Detail, Icon::Focus, "Detail\nAdds fine detail from the selected source frame where it is sharper. Keeps the result's tones."),
         ],
     );
     ui.add_space(6.0);
@@ -422,6 +451,8 @@ fn retouch(app: &mut App, ui: &mut Ui) {
         let mut brightness = b.brightness as f64;
         slider_row(ui, "Brightness", &mut brightness, -100.0..=100.0, 1.0, "Brightens or darkens the copied pixels");
         b.brightness = brightness as i32;
+    }
+    if b.tool.uses_source() {
         ui.label(
             RichText::new("F9 selects the sharpest frame under the cursor. ↑ and ↓ step through the sources.").size(12.0).color(theme::TEXT_DIM),
         );

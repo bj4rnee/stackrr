@@ -63,7 +63,7 @@ pub struct SettingsArgs {
     pub hot_pixels: Option<bool>,
     /// Raws: merge the color planes at half resolution instead of demosaiced frames, default false
     pub raw_planes: Option<bool>,
-    /// Methods C and D: coarse tones from the frame where nearby edges are sharp, against glows and ghost outlines on soft backgrounds. May cost some detail, default false
+    /// Methods C and D, experimental: broad tones near edges from the frame where the edge is sharp. Can reduce strong glows and dark rims, but results vary and it can make an image worse. Renders slower. Default false
     pub halo_reduction: Option<bool>,
 }
 
@@ -115,18 +115,16 @@ fn variant(base: &StackSettings, method: MethodArg, smoothing: Option<f64>, halo
     SettingsArgs { method: Some(method), smoothing, halo_reduction: Some(halo), ..Default::default() }.over(base)
 }
 
-/// The variants a preview tries when none are given: A 8, B 8 4, C 4 halo, D 4, D 4 halo. C with
-/// halo reduction won on every count in the blind labels of 2026-12-02/03 (fewer halos, less lost
-/// detail, far fewer pixels outside every frame's range); D is shown both ways.
+/// The variants a preview tries when none are given: A 8, B 8 4, C 4, D 4, D 8.
 pub fn default_variants(base: &StackSettings) -> Vec<StackSettings> {
     let d = StackSettings::default();
     let base = StackSettings { radius: d.radius, smoothing: d.smoothing, feathering: d.feathering, ..base.clone() };
     vec![
         variant(&base, MethodArg::A, None, false),
         variant(&base, MethodArg::B, None, false),
-        variant(&base, MethodArg::C, Some(4.0), true),
+        variant(&base, MethodArg::C, Some(4.0), false),
         variant(&base, MethodArg::D, Some(4.0), false),
-        variant(&base, MethodArg::D, Some(4.0), true),
+        variant(&base, MethodArg::D, Some(8.0), false),
     ]
 }
 
@@ -183,7 +181,7 @@ pub enum ImagesArg {
 pub struct PreviewArgs {
     /// Stack handle from open_stack
     pub stack: String,
-    /// Variants to stack, default: A 8, B 8 4, C 4 halo, D 4, D 4 halo
+    /// Variants to stack, default: A 8, B 8 4, C 4, D 4, D 8
     pub variants: Option<Vec<SettingsArgs>>,
     /// Frame numbers to leave out
     pub exclude: Option<Vec<usize>>,
@@ -282,6 +280,8 @@ pub struct SuggestArgs {
 pub enum RetouchAction {
     /// Paint from a source frame aligned onto the output: brings back detail the stack lost there, removes a halo or a doubled hair
     Copy,
+    /// Paint a source frame's fine detail where it is sharper than the output, keeping the output's tones: no seams, safe with broad strokes, does not add structure that moved between frames. Cannot change tones, so not for halos
+    Detail,
     /// Paint from another spot of the output (offset): covers dust or a stray hair
     Clone,
     /// Paint the rendered result back over earlier strokes
@@ -337,9 +337,9 @@ pub struct RetouchArgs {
     /// Output handle
     pub output: String,
     pub action: RetouchAction,
-    /// copy: the frame to paint from, as numbered in the stack (compare names the sharpest frame of each region)
+    /// copy and detail: the frame to paint from, as numbered in the stack (compare names the sharpest frame of each region)
     pub frame: Option<usize>,
-    /// copy: paint suggestion n of the last suggest_retouch on this output, its frame and stroke, instead of frame and shapes
+    /// Paint suggestion n of the last suggest_retouch on this output, with the action it names, instead of frame and shapes
     pub suggestion: Option<usize>,
     /// clone: where to paint from, relative to the painted spot, [dx, dy] in canvas pixels
     pub offset: Option<[f32; 2]>,
@@ -543,7 +543,7 @@ mod tests {
         assert_eq!((s.limits.rotation, s.limits.scale), (5.0, StackSettings::default().limits.scale));
         // the default variants keep the stack's alignment but use the default method values
         let v = default_variants(&s);
-        assert_eq!(v.iter().map(|v| v.label()).collect::<Vec<_>>(), ["A 8", "B 8 4", "C 4 halo", "D 4", "D 4 halo"]);
+        assert_eq!(v.iter().map(|v| v.label()).collect::<Vec<_>>(), ["A 8", "B 8 4", "C 4", "D 4", "D 8"]);
         assert!(v.iter().all(|v| !v.align && v.raw_planes && v.limits.rotation == 5.0));
     }
 }
