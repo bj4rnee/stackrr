@@ -1170,6 +1170,13 @@ impl eframe::App for App {
             }
         }
         self.dropped_files(ui);
+        #[cfg(target_os = "macos")]
+        {
+            let opened = crate::finder::take(&ctx);
+            if !opened.is_empty() {
+                self.open(opened);
+            }
+        }
         if let Some(t) = self.title.take() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(t));
         }

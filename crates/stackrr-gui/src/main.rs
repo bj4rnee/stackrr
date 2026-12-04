@@ -5,6 +5,8 @@ use std::path::PathBuf;
 
 fn main() -> eframe::Result {
     let open: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    #[cfg(target_os = "macos")]
+    stackrr_gui::listen_for_finder();
     eframe::run_native(
         "stackrr",
         stackrr_gui::native_options(),
