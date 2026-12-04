@@ -58,9 +58,9 @@ impl Project {
     }
 
     pub fn save(mut self, path: &Path) -> Result<()> {
-        let dir = std::fs::canonicalize(path.parent().unwrap_or(Path::new("."))).unwrap_or_default();
+        let dir = crate::paths::canonicalize(path.parent().unwrap_or(Path::new("."))).unwrap_or_default();
         for s in &mut self.sources {
-            let abs = std::fs::canonicalize(&s.path).unwrap_or_else(|_| s.path.clone());
+            let abs = crate::paths::canonicalize(&s.path).unwrap_or_else(|_| s.path.clone());
             s.path = relative_to(&abs, &dir).unwrap_or(abs);
         }
         let text = serde_json::to_string_pretty(&self)?;
@@ -75,6 +75,9 @@ impl Project {
         for s in &mut p.sources {
             if s.path.is_relative() {
                 s.path = dir.join(&s.path);
+            } else {
+                // projects saved on Windows before paths were written plain
+                s.path = crate::paths::plain(std::mem::take(&mut s.path));
             }
         }
         Ok(p)
@@ -125,11 +128,14 @@ mod tests {
         project(&[&near]).save(&file).unwrap();
         project(&[&away]).save(&deep_file).unwrap();
         let text = std::fs::read_to_string(&file).unwrap();
+        let deep_text = std::fs::read_to_string(&deep_file).unwrap();
         let loaded = [Project::load(&file).unwrap(), Project::load(&deep_file).unwrap()];
         let same = |a: &Path, b: &Path| std::fs::canonicalize(a).unwrap() == std::fs::canonicalize(b).unwrap();
         let found = [same(&loaded[0].sources[0].path, &near), same(&loaded[1].sources[0].path, &away)];
         std::fs::remove_dir_all(&root).unwrap();
         assert!(text.contains("\"../stack/frame 1.tif\""), "{text}");
+        // an absolute path other systems and programs can read: no `\\?\` from Windows
+        assert!(!deep_text.contains('?'), "{deep_text}");
         assert_eq!(found, [true, true]);
     }
 }

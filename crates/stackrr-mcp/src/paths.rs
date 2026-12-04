@@ -10,7 +10,8 @@ pub struct Roots {
 }
 
 impl Roots {
-    /// Reads under the home folder, mounted volumes and `read`. Writes only under `out` and
+    /// Reads under the home folder, mounted volumes (on Windows every drive but the system drive)
+    /// and `read`. Writes only under `out` and
     /// `write`: whoever starts the server names every folder it may change.
     pub fn new(read: &[PathBuf], write: &[PathBuf], out: &Path) -> Result<Self> {
         let home = std::env::home_dir().and_then(|h| std::fs::canonicalize(h).ok());
@@ -35,13 +36,14 @@ impl Roots {
         Self { read, write }
     }
 
-    /// The canonical form of an existing `path` the server may read.
+    /// The canonical form of an existing `path` the server may read. Checked in the form
+    /// `std::fs::canonicalize` gives, like the roots, and answered plain (no `\\?\` on Windows).
     pub fn readable(&self, path: &Path) -> Result<PathBuf> {
         let c = std::fs::canonicalize(path).with_context(|| format!("{} not found", path.display()))?;
         if !self.read.iter().any(|r| c.starts_with(r)) {
-            bail!("{} is outside the folders stackrr may read (home, mounted volumes, --allow)", c.display());
+            bail!("{} is outside the folders stackrr may read (home, mounted volumes, --allow)", shown(&c));
         }
-        Ok(c)
+        Ok(plain(c))
     }
 
     /// The canonical form of `path`, which need not exist yet, if the server may write there: below
@@ -49,18 +51,36 @@ impl Roots {
     pub fn writable(&self, path: &Path) -> Result<PathBuf> {
         let c = resolve(path)?;
         if let Some(card) = card_root(&c) {
-            bail!("{} is on a camera card ({}). stackrr only reads from cards", c.display(), card.display());
+            bail!("{} is on a camera card ({}). stackrr only reads from cards", shown(&c), shown(&card));
         }
         let Some(root) = self.write.iter().find(|r| c.starts_with(r)) else {
-            let roots: Vec<String> = self.write.iter().map(|r| r.display().to_string()).collect();
-            bail!("{} is outside the folders stackrr may write ({}). The server's --write option adds folders", c.display(), roots.join(", "));
+            let roots: Vec<String> = self.write.iter().map(|r| shown(r)).collect();
+            bail!("{} is outside the folders stackrr may write ({}). The server's --write option adds folders", shown(&c), roots.join(", "));
         };
         let below = c.strip_prefix(root).unwrap_or(Path::new(""));
         if below.components().any(|x| x.as_os_str().as_encoded_bytes().starts_with(b".")) {
-            bail!("{} is hidden or in a hidden folder, stackrr does not write there", c.display());
+            bail!("{} is hidden or in a hidden folder, stackrr does not write there", shown(&c));
         }
-        Ok(c)
+        // Rust writes through `\\?\` paths, which make such names as given: folders and files
+        // Explorer and most programs cannot open
+        #[cfg(windows)]
+        for x in below.components() {
+            let name = x.as_os_str().to_string_lossy();
+            if let Some(why) = stackrr_app::paths::win32_name_problem(&name) {
+                bail!("\"{name}\" {why}, stackrr does not write it");
+            }
+        }
+        Ok(plain(c))
     }
+}
+
+fn plain(path: PathBuf) -> PathBuf {
+    stackrr_app::paths::plain(path)
+}
+
+/// `path` for messages: plain where possible.
+fn shown(path: &Path) -> String {
+    plain(path.to_path_buf()).display().to_string()
 }
 
 /// `path` with its existing part canonical, the rest as given. Refuses `..` and `.`: the rest does
@@ -84,7 +104,38 @@ pub fn card_root(path: &Path) -> Option<PathBuf> {
         return dcim.parent().map(Path::to_path_buf);
     }
     let mount = mount_point(path)?;
-    (mount.parent().is_some() && mount.join("DCIM").is_dir()).then_some(mount)
+    (may_be_card(&mount) && mount.join("DCIM").is_dir()).then_some(mount)
+}
+
+/// Whether the volume whose top folder is `mount` may be a camera card: not the system's own.
+#[cfg(unix)]
+fn may_be_card(mount: &Path) -> bool {
+    mount.parent().is_some()
+}
+
+/// On Windows every volume is a drive root without a parent: all but the system drive.
+#[cfg(windows)]
+fn may_be_card(mount: &Path) -> bool {
+    drive_letter(mount) != Some(system_drive())
+}
+
+/// The drive letter of `path`, upper case, if it has one.
+#[cfg(windows)]
+fn drive_letter(path: &Path) -> Option<u8> {
+    use std::path::{Component, Prefix};
+    match path.components().next()? {
+        Component::Prefix(p) => match p.kind() {
+            Prefix::Disk(d) | Prefix::VerbatimDisk(d) => Some(d.to_ascii_uppercase()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The drive Windows runs from, `C` unless the system says otherwise.
+#[cfg(windows)]
+fn system_drive() -> u8 {
+    std::env::var("SystemDrive").ok().and_then(|d| d.bytes().next()).unwrap_or(b'C').to_ascii_uppercase()
 }
 
 /// The top folder of the file system `path` is on.
@@ -108,14 +159,16 @@ fn mount_point(path: &Path) -> Option<PathBuf> {
     path.ancestors().last().map(Path::to_path_buf)
 }
 
-/// Where removable media and network shares show up.
+/// Where removable media and network shares show up. On Windows every drive but the system's: on
+/// that one the home folder is readable, like on the other systems, but not the rest of it.
 fn volume_roots() -> Vec<PathBuf> {
     #[cfg(target_os = "macos")]
     let v: Vec<PathBuf> = vec!["/Volumes".into()];
     #[cfg(all(unix, not(target_os = "macos")))]
     let v: Vec<PathBuf> = vec!["/media".into(), "/run/media".into(), "/mnt".into()];
     #[cfg(windows)]
-    let v: Vec<PathBuf> = (b'A'..=b'Z').map(|d| PathBuf::from(format!("{}:\\", d as char))).filter(|p| p.exists()).collect();
+    let v: Vec<PathBuf> =
+        (b'A'..=b'Z').filter(|&d| d != system_drive()).map(|d| PathBuf::from(format!("{}:\\", d as char))).filter(|p| p.exists()).collect();
     v.into_iter().filter_map(|p| std::fs::canonicalize(p).ok()).collect()
 }
 
@@ -161,8 +214,37 @@ mod tests {
             roots.writable(&out.join("..").join("other").join("a.md")).is_err(),
         ];
         let readable = roots.readable(&other).is_ok();
+        // names Windows reads back as other names, or as devices
+        #[cfg(windows)]
+        let windows = ["bee.", "bee ", "CON", "nul.md"].map(|n| roots.writable(&out.join(n).join("a.md")).is_err());
         std::fs::remove_dir_all(&root).unwrap();
         assert!(ok && readable);
         assert_eq!(refused, [true; 5]);
+        #[cfg(windows)]
+        assert_eq!(windows, [true; 4]);
+    }
+
+    #[test]
+    fn paths_come_back_plain() {
+        let root = std::env::temp_dir().join(format!("stackrr-roots-plain-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("out")).unwrap();
+        let roots = Roots::only(&[], &[&root]);
+        let read = roots.readable(&root.join("out")).unwrap();
+        let write = roots.writable(&root.join("out").join("new").join("a.dng")).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        for p in [read, write] {
+            assert!(!p.to_string_lossy().starts_with(r"\\?\"), "{}", p.display());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn drives_but_the_system_one_may_be_cards() {
+        let sys = system_drive() as char;
+        let other = if sys == 'Z' { 'Y' } else { 'Z' };
+        assert!(!may_be_card(Path::new(&format!(r"{sys}:\"))));
+        assert!(!may_be_card(Path::new(&format!(r"\\?\{}:\", sys.to_ascii_lowercase()))));
+        assert!(may_be_card(Path::new(&format!(r"{other}:\"))));
+        assert!(may_be_card(Path::new(&format!(r"\\?\{other}:\"))));
     }
 }

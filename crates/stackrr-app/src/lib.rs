@@ -6,6 +6,7 @@ pub mod edits;
 pub mod export;
 pub mod halo;
 pub mod output;
+pub mod paths;
 pub mod project;
 pub mod raw_edit;
 pub mod regions;

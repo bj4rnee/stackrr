@@ -99,7 +99,17 @@ fn walk(root: &Path) -> Result<(Vec<PathBuf>, Skipped)> {
     let mut dirs = vec![root.to_path_buf()];
     while let Some(d) = dirs.pop() {
         let mut here: Vec<PathBuf> = Vec::new();
-        for e in std::fs::read_dir(&d)?.flatten() {
+        let entries = match std::fs::read_dir(&d) {
+            Ok(x) => x,
+            // a folder this user may not open below the one asked for, like System Volume
+            // Information at the top of a Windows drive: left out like other files
+            Err(e) if d != root && e.kind() == std::io::ErrorKind::PermissionDenied => {
+                skipped.push((d, "folder that cannot be opened".into()));
+                continue;
+            }
+            Err(e) => return Err(anyhow::Error::from(e).context(format!("reading {}", d.display()))),
+        };
+        for e in entries.flatten() {
             let p = e.path();
             if p.file_name().is_some_and(|n| n.as_encoded_bytes().starts_with(b".")) {
                 continue;

@@ -19,6 +19,16 @@ const CHUNK: usize = 16 << 20;
 /// `path` opened to read past this machine's file cache where the system allows it, so a read
 /// back shows what the drive holds rather than what was just written to it.
 fn open_uncached(path: &Path) -> Result<std::fs::File> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // reads straight from the drive. They must be whole sectors into sector-aligned memory,
+        // which `content_hash` reads into. Where the flag is refused, a plain read
+        const FILE_FLAG_NO_BUFFERING: u32 = 0x2000_0000;
+        if let Ok(f) = std::fs::File::options().read(true).custom_flags(FILE_FLAG_NO_BUFFERING).open(path) {
+            return Ok(f);
+        }
+    }
     let f = std::fs::File::open(path).with_context(|| format!("reading {}", path.display()))?;
     #[cfg(target_os = "macos")]
     {
@@ -41,10 +51,14 @@ fn content_hash(path: &Path, uncached: bool) -> Result<(u64, u64)> {
     use std::io::Read;
     let mut f = if uncached { open_uncached(path)? } else { std::fs::File::open(path).with_context(|| format!("reading {}", path.display()))? };
     let mut h = std::hash::DefaultHasher::new();
-    let mut buf = vec![0u8; CHUNK];
+    // whole pages from a page boundary, as uncached reads on Windows need
+    const PAGE: usize = 4096;
+    let mut mem = vec![0u8; CHUNK + PAGE];
+    let at = (PAGE - mem.as_ptr().addr() % PAGE) % PAGE;
+    let buf = &mut mem[at..at + CHUNK];
     let mut n = 0u64;
     loop {
-        let k = f.read(&mut buf)?;
+        let k = f.read(buf).with_context(|| format!("reading {}", path.display()))?;
         if k == 0 {
             break;
         }
@@ -111,6 +125,12 @@ pub(crate) fn copy_verified(src: &Path, dst: &Path) -> Result<u64> {
         if let Ok(t) = std::fs::metadata(src).and_then(|m| m.modified()) {
             let _ = std::fs::File::options().write(true).open(&partial).and_then(|f| f.set_modified(t));
         }
+        // Explorer shows the creation date, which Windows sets to now for a new file
+        #[cfg(windows)]
+        if let Ok(t) = std::fs::metadata(src).and_then(|m| m.created()) {
+            use std::os::windows::fs::FileTimesExt;
+            let _ = std::fs::File::options().write(true).open(&partial).and_then(|f| f.set_times(std::fs::FileTimes::new().set_created(t)));
+        }
         std::fs::rename(&partial, dst).with_context(|| format!("renaming {}", partial.display()))?;
         Ok((h.finish(), n))
     })();
@@ -175,6 +195,10 @@ fn bracket_md(name: &str, card: &Card, shots: &[usize], notes: Option<&str>) -> 
 pub(crate) fn check_name(name: &str) -> Result<()> {
     if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\', ':']) || name.starts_with('.') {
         bail!("\"{name}\" is not a plain file or folder name");
+    }
+    #[cfg(windows)]
+    if let Some(why) = stackrr_app::paths::win32_name_problem(name) {
+        bail!("\"{name}\" {why}, give another name");
     }
     Ok(())
 }
@@ -287,7 +311,12 @@ pub fn write_note(roots: &Roots, dir: &Path, name: &str, markdown: &str, overwri
 pub fn archive_status(roots: &Roots, dir: &Path, card: Option<&Card>, notes: bool) -> Result<Value> {
     let dir = roots.readable(dir)?;
     let hidden = |p: &Path| p.file_name().is_some_and(|n| n.as_encoded_bytes().starts_with(b"."));
-    let mut subdirs: Vec<PathBuf> = std::fs::read_dir(&dir)?.flatten().map(|e| e.path()).filter(|p| p.is_dir() && !hidden(p)).collect();
+    let mut subdirs: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .with_context(|| format!("reading {}", dir.display()))?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir() && !hidden(p))
+        .collect();
     subdirs.sort();
     // file name to size and folder of every archived image
     let mut archived: std::collections::HashMap<std::ffi::OsString, Vec<(u64, String)>> = std::collections::HashMap::new();
@@ -295,10 +324,20 @@ pub fn archive_status(roots: &Roots, dir: &Path, card: Option<&Card>, notes: boo
     // folders without images that hold folders themselves: years or months of a layout
     let mut groups = Vec::new();
     let mut next = 1;
+    // folders this user may not open, like System Volume Information at the top of a Windows drive
+    let mut unreadable = Vec::new();
     for d in &subdirs {
         let name = name_of(d);
         let (mut images, mut bytes, mut unfinished, mut inner) = (0usize, 0u64, Vec::new(), 0usize);
-        for e in std::fs::read_dir(d)?.flatten() {
+        let entries = match std::fs::read_dir(d) {
+            Ok(x) => x,
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                unreadable.push(name);
+                continue;
+            }
+            Err(e) => return Err(e).with_context(|| format!("reading {}", d.display())),
+        };
+        for e in entries.flatten() {
             let p = e.path();
             let Ok(m) = e.metadata() else { continue };
             if m.is_dir() && !hidden(&p) {
@@ -340,6 +379,9 @@ pub fn archive_status(roots: &Roots, dir: &Path, card: Option<&Card>, notes: boo
         folders.push(f);
     }
     let mut out = json!({ "dir": dir, "folders": folders, "next_number": format!("{next:02}") });
+    if !unreadable.is_empty() {
+        out["unreadable_folders"] = json!(unreadable);
+    }
     if !groups.is_empty() {
         out["folders_of_folders"] = json!(groups);
         if folders.is_empty() {
@@ -380,4 +422,40 @@ pub fn archive_status(roots: &Roots, dir: &Path, card: Option<&Card>, notes: boo
         });
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Read backs past the cache see every byte, also of files that do not end on a sector.
+    #[test]
+    fn uncached_reads_hash_like_cached_ones() {
+        let dir = std::env::temp_dir().join(format!("stackrr-hash-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sizes = [0, 5, 4096, 4097, CHUNK, CHUNK + 1234];
+        let same: Vec<bool> = sizes
+            .iter()
+            .map(|&n| {
+                let p = dir.join(format!("{n}.bin"));
+                std::fs::write(&p, (0..n).map(|i| (i * 7 % 251) as u8).collect::<Vec<u8>>()).unwrap();
+                let (a, b) = (content_hash(&p, false).unwrap(), content_hash(&p, true).unwrap());
+                a == b && b.1 == n as u64
+            })
+            .collect();
+        let src = dir.join(format!("{}.bin", CHUNK + 1234));
+        let copied = copy_verified(&src, &dir.join("copy.bin")).unwrap();
+        // the drive itself answers: Windows refuses reads of part of a sector without its cache
+        #[cfg(windows)]
+        let unbuffered = {
+            use std::io::Read;
+            open_uncached(&src).unwrap().read(&mut [0u8; 100]).is_err()
+        };
+        #[cfg(not(windows))]
+        let unbuffered = true;
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(same, [true; 6]);
+        assert_eq!(copied, (CHUNK + 1234) as u64);
+        assert!(unbuffered);
+    }
 }
