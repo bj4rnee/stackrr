@@ -170,6 +170,11 @@ impl Output {
     pub fn title(&self) -> String {
         format!("{}{}", self.id, if self.saved || self.done().is_none() { "" } else { "*" })
     }
+
+    /// Retouching without project file: not exported or saved since the last stroke.
+    pub fn unsaved_retouch(&self) -> bool {
+        !self.saved && self.done().is_some_and(|d| d.edits.is_edited())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

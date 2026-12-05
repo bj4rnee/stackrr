@@ -334,8 +334,12 @@ async fn every_part_of_an_output_can_be_written() {
     let dir = f.path("Pictures/parts");
     let parts = json!(["image", "depth", "transforms", "layers", "animation"]);
     let (ex, _) = f.ok("export", json!({ "output": "o1", "dir": dir, "name": "fly", "format": "png16", "parts": parts })).await;
-    let names: Vec<String> =
-        ex["written"].as_array().unwrap().iter().map(|w| Path::new(w["path"].as_str().unwrap()).file_name().unwrap().to_string_lossy().into_owned()).collect();
+    let names: Vec<String> = ex["written"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| Path::new(w["path"].as_str().unwrap()).file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
     assert_eq!(names, ["fly.png", "fly_depth.tif", "fly_transforms.json", "fly_layers", "fly_animation.webp"], "{ex}");
     assert_eq!(ex["written"][3]["files"], N, "{ex}");
     let escape = f.call("export", json!({ "output": "o1", "dir": dir, "name": "../../Stacks/x" })).await;

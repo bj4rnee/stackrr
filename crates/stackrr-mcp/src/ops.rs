@@ -729,7 +729,14 @@ pub struct ExportJob<'a> {
 
 /// Write the parts of an output: the image, a project with `others` (the stack's other outputs),
 /// the depth map, layers, an animation, the transforms. Returns the project written, if one was.
-pub fn export(roots: &Roots, stack: &Stack, out: &Output, others: Vec<ProjectOutput>, job: &ExportJob, p: &Reporter) -> Result<(Value, Option<PathBuf>)> {
+pub fn export(
+    roots: &Roots,
+    stack: &Stack,
+    out: &Output,
+    others: Vec<ProjectOutput>,
+    job: &ExportJob,
+    p: &Reporter,
+) -> Result<(Value, Option<PathBuf>)> {
     if let Some(n) = job.name {
         crate::archive::check_name(n)?;
     }

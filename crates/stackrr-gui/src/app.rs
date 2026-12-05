@@ -93,7 +93,8 @@ pub struct App {
     pub hover: Option<egui::Pos2>,
     saving: Vec<Saving>,
     saves: usize,
-    /// Quitting was asked for while saves were running: `Some(true)` once confirmed.
+    /// Quitting asked for while saves were running or retouching unsaved: `Some(true)` once
+    /// confirmed.
     quit: Option<bool>,
     /// Outputs of an opened project, rendered once its sources are loaded.
     pending_project: Vec<PendingOutput>,
@@ -269,6 +270,7 @@ impl App {
 
     pub fn save_project(&mut self, path: PathBuf) {
         let Some(s) = &self.session else { return };
+        let session = s.id;
         let outputs = self
             .outputs
             .iter()
@@ -289,7 +291,13 @@ impl App {
             outputs,
         };
         match project.save(&path) {
-            Ok(()) => self.notify(format!("Saved {}", path.display()), false),
+            Ok(()) => {
+                // the project has these outputs with their strokes
+                for o in self.outputs.iter_mut().filter(|o| o.session == session && o.done().is_some()) {
+                    o.saved = true;
+                }
+                self.notify(format!("Saved {}", path.display()), false);
+            }
             Err(e) => self.notify(format!("Saving the project failed: {e:#}"), true),
         }
     }
@@ -342,6 +350,8 @@ impl App {
                 && let Some(o) = self.outputs.iter_mut().find(|o| o.id == id)
             {
                 o.restore = Some(p.strokes).filter(|s| !s.is_empty());
+                // as the project file has it
+                o.saved = true;
             }
         }
     }
@@ -1038,32 +1048,46 @@ impl App {
         }
     }
 
-    /// Asks before quitting while files are being saved: quitting would leave them incomplete.
+    /// Asks before quitting while files are being saved, which quitting would leave incomplete, or
+    /// while outputs have retouching no file holds, which quitting would lose.
     fn confirm_quit(&mut self, ctx: &egui::Context) {
-        if ctx.input(|i| i.viewport().close_requested()) && !self.saving.is_empty() && self.quit != Some(true) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.quit = Some(false);
-        }
-        if self.quit != Some(false) {
+        let asked = ctx.input(|i| i.viewport().close_requested()) && self.quit != Some(true);
+        if !asked && self.quit != Some(false) {
             return;
         }
-        if self.saving.is_empty() {
+        let retouched: Vec<usize> = self.outputs.iter().filter(|o| o.unsaved_retouch()).map(|o| o.id).collect();
+        if self.saving.is_empty() && retouched.is_empty() {
             self.quit = None;
             return;
         }
-        let text = match self.saving.as_slice() {
-            [one] => format!("{} is not written yet. Quitting now leaves it incomplete.", one.name),
-            many => format!("{} files are not written yet. Quitting now leaves them incomplete.", many.len()),
-        };
+        if asked {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.quit = Some(false);
+        }
+        let mut lines = Vec::new();
+        match self.saving.as_slice() {
+            [] => {}
+            [one] => lines.push(format!("{} is not written yet. Quitting now leaves it incomplete.", one.name)),
+            many => lines.push(format!("{} files are not written yet. Quitting now leaves them incomplete.", many.len())),
+        }
+        match retouched.as_slice() {
+            [] => {}
+            [one] => lines.push(format!("Output {one} has retouching that is not saved. Quitting now loses it.")),
+            [rest @ .., last] => {
+                let rest: Vec<String> = rest.iter().map(ToString::to_string).collect();
+                lines.push(format!("Outputs {} and {last} have retouching that is not saved. Quitting now loses it.", rest.join(", ")));
+            }
+        }
+        let (title, keep) = if self.saving.is_empty() { ("Unsaved retouching", "Cancel") } else { ("Still saving", "Keep Saving") };
         let modal = egui::Modal::new(egui::Id::unique("quit")).show(ctx, |ui| {
             ui.set_width(340.0);
-            ui.label(RichText::new("Still saving").size(15.0).strong().color(theme::TEXT));
+            ui.label(RichText::new(title).size(15.0).strong().color(theme::TEXT));
             ui.add_space(6.0);
-            ui.label(RichText::new(text).color(theme::TEXT_DIM));
+            ui.label(RichText::new(lines.join("\n\n")).color(theme::TEXT_DIM));
             ui.add_space(12.0);
             // The safe choice on the right, where macOS puts the default button.
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                let keep = ui.add(egui::Button::new(RichText::new("Keep Saving").strong())).clicked();
+                let keep = ui.add(egui::Button::new(RichText::new(keep).strong())).clicked();
                 let quit = ui.button("Quit Anyway").clicked();
                 (quit, keep)
             })
@@ -1086,7 +1110,7 @@ impl App {
     }
 }
 
-/// Id of the settings popover, opened by its button and by ⌘,.
+/// Id of the settings popover, opened by its button and by ⌘+,
 fn settings_popup() -> egui::Id {
     egui::Id::unique("settings")
 }

@@ -271,12 +271,12 @@ impl Workspace {
     }
 
     pub fn output(&self, id: &str) -> Result<&OutputEntry, String> {
-        self.outputs.iter().find(|o| o.id == id).ok_or_else(|| {
-            match self.in_projects.get(id) {
-                Some(p) => format!("output {id} was closed to save memory. Its strokes are in {}: open_stack with that project brings it back", p.display()),
-                None if self.made("o", id) => format!("output {id} was closed to save memory, render it again"),
-                None => format!("no output {id}"),
+        self.outputs.iter().find(|o| o.id == id).ok_or_else(|| match self.in_projects.get(id) {
+            Some(p) => {
+                format!("output {id} was closed to save memory. Its strokes are in {}: open_stack with that project brings it back", p.display())
             }
+            None if self.made("o", id) => format!("output {id} was closed to save memory, render it again"),
+            None => format!("no output {id}"),
         })
     }
 }
