@@ -4,7 +4,7 @@ use crate::dng::stacked_raw;
 use crate::linear::linear_raw;
 use anyhow::Result;
 use rawler::RawImage;
-use stackrr_core::{Image, Params, Plane16, Prefetch, Progress, Rect, Transform, Warning, stack};
+use stackrr_core::{Image, Params, Plane16, Prefetch, Progress, Rect, Transform, Warning, align_frames, stack};
 use std::path::PathBuf;
 
 /// The first frame's raw with the stacked mosaic in place of its data.
@@ -62,6 +62,27 @@ pub fn stack_raw(files: Vec<PathBuf>, params: &Params, hot_pixels: bool, merge: 
         .map(|d| d.cropped(Rect { x1: area.x1 / 2, y1: area.y1 / 2, x2: area.x2 / 2, y2: area.y2 / 2 }).oriented(first.orientation()));
     let (codec, defects) = (src.codec.clone(), src.defects.clone());
     Ok(RawStack { first, raw, planes, linear, codec, depth, plane_depth, transforms, crop, warnings: out.warnings, defects })
+}
+
+/// Align raw files like [`stack_raw`] without merging them: transforms in plane coordinates and
+/// the alignment warnings.
+pub fn align_raw(
+    files: Vec<PathBuf>,
+    params: &Params,
+    hot_pixels: bool,
+    merge: RawMerge,
+    progress: &dyn Progress,
+) -> Result<(Vec<Transform>, Vec<Warning>)> {
+    let first = decode(&files[0])?;
+    let src = Prefetch::new(CfaSource::new(files, &first, hot_pixels, merge)?, 3);
+    let mut p = Params { auto_crop: false, ..params.clone() };
+    let full = merge == RawMerge::Demosaiced;
+    if full {
+        p.transforms = p.transforms.map(|t| t.iter().map(plane_to_full).collect());
+    }
+    let a = align_frames(&src, &p, progress)?;
+    let transforms = if full { a.transforms.iter().map(full_to_plane).collect() } else { a.transforms };
+    Ok((transforms, a.warnings))
 }
 
 /// 2×2 mean.

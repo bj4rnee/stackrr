@@ -6,8 +6,8 @@ use crate::menu::{Command, Entry, MENUS};
 use crate::outputs::{self, Action, Done, LiveCard, Output, OutputState, Shown};
 use crate::project::{PendingOutput, Project, ProjectOutput, ProjectSource};
 use crate::raw_edit::RawEdit;
-use crate::retouch::{Brush, Edits, Tool};
-use crate::session::{Session, Source};
+use crate::retouch::{Brush, Edits};
+use crate::session::{Session, Source, SourceState};
 use crate::settings::{Layout, Prefs, SortOrder, StackSettings};
 use crate::theme;
 use crate::view3d::View3d;
@@ -15,7 +15,7 @@ use crate::viewer::{Layer, View};
 use eframe::egui::{self, Align, Frame, Key, KeyboardShortcut, Margin, RichText, TextureHandle, TextureOptions, Ui, vec2};
 use stackrr_core::Transform;
 use stackrr_core::depth::frame_code;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -93,10 +93,13 @@ pub struct App {
     pub hover: Option<egui::Pos2>,
     saving: Vec<Saving>,
     saves: usize,
-    /// Quitting was asked for while saves were running: `Some(true)` once confirmed.
+    /// Quitting asked for while saves were running or retouching unsaved: `Some(true)` once
+    /// confirmed.
     quit: Option<bool>,
     /// Outputs of an opened project, rendered once its sources are loaded.
     pending_project: Vec<PendingOutput>,
+    /// A message that stays until it is dismissed: title and text.
+    pub alert: Option<(String, String)>,
     title: Option<String>,
     #[cfg(target_os = "macos")]
     native_menu: Option<crate::menubar::NativeMenu>,
@@ -140,6 +143,7 @@ impl App {
             saves: 0,
             quit: None,
             pending_project: Vec::new(),
+            alert: None,
             title: None,
             #[cfg(target_os = "macos")]
             native_menu: None,
@@ -266,6 +270,7 @@ impl App {
 
     pub fn save_project(&mut self, path: PathBuf) {
         let Some(s) = &self.session else { return };
+        let session = s.id;
         let outputs = self
             .outputs
             .iter()
@@ -286,15 +291,22 @@ impl App {
             outputs,
         };
         match project.save(&path) {
-            Ok(()) => self.notify(format!("Saved {}", path.display()), false),
+            Ok(()) => {
+                // the project has these outputs with their strokes
+                for o in self.outputs.iter_mut().filter(|o| o.session == session && o.done().is_some()) {
+                    o.saved = true;
+                }
+                self.notify(format!("Saved {}", path.display()), false);
+            }
             Err(e) => self.notify(format!("Saving the project failed: {e:#}"), true),
         }
     }
 
     pub fn open_project(&mut self, path: PathBuf) {
-        let project = match Project::load(&path) {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let project = match Project::load(&path).and_then(|p| p.check_sources().map(|_| p)) {
             Ok(p) => p,
-            Err(e) => return self.notify(format!("{e:#}"), true),
+            Err(e) => return self.alert = Some((format!("{name} can't be opened"), format!("{e:#}"))),
         };
         let before = self.sessions;
         self.open(project.sources.iter().map(|x| x.path.clone()).collect());
@@ -338,6 +350,8 @@ impl App {
                 && let Some(o) = self.outputs.iter_mut().find(|o| o.id == id)
             {
                 o.restore = Some(p.strokes).filter(|s| !s.is_empty());
+                // as the project file has it
+                o.saved = true;
             }
         }
     }
@@ -349,7 +363,7 @@ impl App {
         let Some(records) = o.restore.clone() else { return };
         let (method, n, files) = (o.settings.method, o.frames.len(), o.files.clone());
         let Some(d) = o.done_mut() else { return };
-        let needed: BTreeSet<usize> = records.iter().filter(|r| r.tool == Tool::CopySource).filter_map(|r| r.frame).collect();
+        let needed: BTreeSet<usize> = records.iter().filter(|r| r.tool.uses_source()).filter_map(|r| r.frame).collect();
         let missing: Vec<usize> = needed.into_iter().filter(|k| !d.edits.sources.contains_key(k)).collect();
         if missing.is_empty() {
             let raw = d.raw.clone();
@@ -359,7 +373,7 @@ impl App {
             return;
         }
         for k in missing {
-            if !d.edits.requested.insert(k) {
+            if !d.requested.insert(k) {
                 continue;
             }
             let (Some(path), Some(t)) = (files.get(k).cloned(), d.result.transforms.get(k).copied()) else { continue };
@@ -422,27 +436,36 @@ impl App {
                 }
                 o.state = match result {
                     Ok(r) => {
-                        let r = *r;
-                        let edit = r.raw.as_ref().map(|raw| {
-                            let source = stackrr_raw::crop_rect(&raw.first.image);
-                            Arc::new(RawEdit::new(&raw.stacked, raw.codec.clone(), raw.look, raw.first.orientation(), source))
-                        });
+                        let crate::jobs::Rendered { result: r, levels, depth_levels, thumb } = *r;
+                        let edit = r.raw.as_ref().map(|raw| Arc::new(RawEdit::of(raw)));
                         // Raw outputs are developed from their own crop, which lies `origin` into the sources.
-                        let offset = edit.as_ref().map_or_else(|| output_offset(&r), |e| e.origin);
+                        let offset = edit.as_ref().map_or_else(|| output_offset(&r), |e| egui::vec2(e.origin.0, e.origin.1));
                         if let Some(a) = &mut o.assembly {
-                            a.finish(&r.levels, r.image.w, offset);
+                            a.finish(&levels, r.image.w, offset);
                         }
-                        let layer = Layer::new(format!("out:{id}"), r.levels.clone(), 1.0, offset);
-                        let depth_layer = r.depth_levels.clone().map(|l| {
+                        let layer = Layer::new(format!("out:{id}"), levels.clone(), 1.0, offset);
+                        let depth_layer = depth_levels.map(|l| {
                             let scale = r.image.w as f32 / l[0].size[0] as f32;
                             Layer::new(format!("depth:{id}"), l, scale, offset)
                         });
-                        let thumb = ctx.load_texture(format!("othumb:{id}"), r.thumb.clone(), TextureOptions::LINEAR);
-                        let edits = match &r.raw {
-                            Some(raw) => Edits::new(raw.planes.clone(), raw.plane_depth.clone()),
-                            None => Edits::new(r.image.clone(), r.depth.clone().filter(|d| (d.w, d.h) == (r.image.w, r.image.h))),
-                        };
-                        OutputState::Done(Box::new(Done { result: r, layer, depth_layer, thumb, elapsed, edits, raw: edit, stroke_last: None }))
+                        let thumb = ctx.load_texture(format!("othumb:{id}"), thumb, TextureOptions::LINEAR);
+                        let edits = Edits::of(&r);
+                        OutputState::Done(Box::new(Done {
+                            result: r,
+                            levels,
+                            layer,
+                            depth_layer,
+                            thumb,
+                            elapsed,
+                            edits,
+                            raw: edit,
+                            stroke_last: None,
+                            source_layers: HashMap::new(),
+                            requested: HashSet::new(),
+                            clone_source: None,
+                            clone_offset: None,
+                            source_map: None,
+                        }))
                     }
                     Err(_) if o.cancel.is_cancelled() => OutputState::Cancelled,
                     Err(e) => OutputState::Failed(e),
@@ -455,7 +478,7 @@ impl App {
                 match result {
                     Ok(a) => {
                         let offset = d.layer.offset;
-                        d.edits.source_layers.insert(frame, Layer::new(format!("aligned:{output}:{frame}"), a.levels, 1.0, offset));
+                        d.source_layers.insert(frame, Layer::new(format!("aligned:{output}:{frame}"), a.levels, 1.0, offset));
                         d.edits.sources.insert(frame, std::sync::Arc::new(a.image));
                         self.restore_strokes(output);
                     }
@@ -939,6 +962,10 @@ impl App {
         } else {
             parts.push(format!("{} sources, {} checked", s.sources.len(), s.enabled().len()));
         }
+        let failed = s.sources.iter().filter(|x| matches!(x.state, SourceState::Failed(_))).count();
+        if failed > 0 {
+            parts.push(format!("{failed} can't be read"));
+        }
         if let Some((w, h)) = s.full_size() {
             parts.push(format!("{w} × {h}"));
         }
@@ -1005,32 +1032,62 @@ impl App {
         }
     }
 
-    /// Asks before quitting while files are being saved: quitting would leave them incomplete.
-    fn confirm_quit(&mut self, ctx: &egui::Context) {
-        if ctx.input(|i| i.viewport().close_requested()) && !self.saving.is_empty() && self.quit != Some(true) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.quit = Some(false);
-        }
-        if self.quit != Some(false) {
-            return;
-        }
-        if self.saving.is_empty() {
-            self.quit = None;
-            return;
-        }
-        let text = match self.saving.as_slice() {
-            [one] => format!("{} is not written yet. Quitting now leaves it incomplete.", one.name),
-            many => format!("{} files are not written yet. Quitting now leaves them incomplete.", many.len()),
-        };
-        let modal = egui::Modal::new(egui::Id::unique("quit")).show(ctx, |ui| {
-            ui.set_width(340.0);
-            ui.label(RichText::new("Still saving").size(15.0).strong().color(theme::TEXT));
+    /// The alert, if there is one, until OK.
+    fn show_alert(&mut self, ctx: &egui::Context) {
+        let Some((title, text)) = &self.alert else { return };
+        let modal = egui::Modal::new(egui::Id::unique("alert")).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.label(RichText::new(title).size(15.0).strong().color(theme::TEXT));
             ui.add_space(6.0);
             ui.label(RichText::new(text).color(theme::TEXT_DIM));
             ui.add_space(12.0);
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| ui.add(egui::Button::new(RichText::new("OK").strong())).clicked()).inner
+        });
+        if modal.inner || modal.should_close() {
+            self.alert = None;
+        }
+    }
+
+    /// Asks before quitting while files are being saved, which quitting would leave incomplete, or
+    /// while outputs have retouching no file holds, which quitting would lose.
+    fn confirm_quit(&mut self, ctx: &egui::Context) {
+        let asked = ctx.input(|i| i.viewport().close_requested()) && self.quit != Some(true);
+        if !asked && self.quit != Some(false) {
+            return;
+        }
+        let retouched: Vec<usize> = self.outputs.iter().filter(|o| o.unsaved_retouch()).map(|o| o.id).collect();
+        if self.saving.is_empty() && retouched.is_empty() {
+            self.quit = None;
+            return;
+        }
+        if asked {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.quit = Some(false);
+        }
+        let mut lines = Vec::new();
+        match self.saving.as_slice() {
+            [] => {}
+            [one] => lines.push(format!("{} is not written yet. Quitting now leaves it incomplete.", one.name)),
+            many => lines.push(format!("{} files are not written yet. Quitting now leaves them incomplete.", many.len())),
+        }
+        match retouched.as_slice() {
+            [] => {}
+            [one] => lines.push(format!("Output {one} has retouching that is not saved. Quitting now loses it.")),
+            [rest @ .., last] => {
+                let rest: Vec<String> = rest.iter().map(ToString::to_string).collect();
+                lines.push(format!("Outputs {} and {last} have retouching that is not saved. Quitting now loses it.", rest.join(", ")));
+            }
+        }
+        let (title, keep) = if self.saving.is_empty() { ("Unsaved retouching", "Cancel") } else { ("Still saving", "Keep Saving") };
+        let modal = egui::Modal::new(egui::Id::unique("quit")).show(ctx, |ui| {
+            ui.set_width(340.0);
+            ui.label(RichText::new(title).size(15.0).strong().color(theme::TEXT));
+            ui.add_space(6.0);
+            ui.label(RichText::new(lines.join("\n\n")).color(theme::TEXT_DIM));
+            ui.add_space(12.0);
             // The safe choice on the right, where macOS puts the default button.
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                let keep = ui.add(egui::Button::new(RichText::new("Keep Saving").strong())).clicked();
+                let keep = ui.add(egui::Button::new(RichText::new(keep).strong())).clicked();
                 let quit = ui.button("Quit Anyway").clicked();
                 (quit, keep)
             })
@@ -1053,7 +1110,7 @@ impl App {
     }
 }
 
-/// Id of the settings popover, opened by its button and by ⌘,.
+/// Id of the settings popover, opened by its button and by ⌘+,
 fn settings_popup() -> egui::Id {
     egui::Id::unique("settings")
 }
@@ -1139,7 +1196,7 @@ fn shortcut_help(ui: &mut Ui) {
 }
 
 /// Canvas offset of a rendered output.
-fn output_offset(r: &crate::jobs::Rendered) -> egui::Vec2 {
+fn output_offset(r: &stackrr_app::render::Rendered) -> egui::Vec2 {
     r.crop.map(|c| vec2(c.x1 as f32, c.y1 as f32)).unwrap_or(egui::Vec2::ZERO)
 }
 
@@ -1161,6 +1218,13 @@ impl eframe::App for App {
             }
         }
         self.dropped_files(ui);
+        #[cfg(target_os = "macos")]
+        {
+            let opened = crate::finder::take(&ctx);
+            if !opened.is_empty() {
+                self.open(opened);
+            }
+        }
         if let Some(t) = self.title.take() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(t));
         }
@@ -1170,6 +1234,7 @@ impl eframe::App for App {
             self.view3d.leave();
         }
         self.confirm_quit(&ctx);
+        self.show_alert(&ctx);
 
         let bar = Frame::new().fill(theme::PANEL).inner_margin(Margin::symmetric(8, 6));
         egui::Panel::top("top").frame(bar).exact_size(44.0).show(ui, |ui| self.top_bar(ui));

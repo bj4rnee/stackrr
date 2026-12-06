@@ -286,9 +286,12 @@ fn mosaic_grey(px: &[u16], w: usize, h: usize, codec: &CfaCodec) -> (Plane16, f3
 /// The four encoded half-resolution planes (channel `py * 2 + px`) with the quad grey for
 /// detection.
 pub fn cfa_frame(raw: &RawImage, codec: &CfaCodec) -> Result<Frame> {
-    let px = pixels_u16(raw)?;
-    let (w, h) = (raw.width / 2, raw.height / 2);
-    let rw = raw.width;
+    Ok(cfa_frame_of(pixels_u16(raw)?, raw.width, raw.height, codec))
+}
+
+/// [`cfa_frame`] of a mosaic of `rw` by `rh` samples.
+fn cfa_frame_of(px: &[u16], rw: usize, rh: usize, codec: &CfaCodec) -> Frame {
+    let (w, h) = (rw / 2, rh / 2);
     let mut planes = Image::new(w, h, 4);
     planes.data.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
         for x in 0..w {
@@ -302,14 +305,17 @@ pub fn cfa_frame(raw: &RawImage, codec: &CfaCodec) -> Result<Frame> {
     f.detect = Some((quad_grey(px, rw, w, h, codec), 1.0));
     f.phases = Some(CfaCodec::phases());
     f.encoding = codec.encoding();
-    Ok(f)
+    f
 }
 
 /// The balanced mosaic demosaiced (RCD) at full resolution and encoded like the planes. Every
 /// sample keeps its value in its own colour.
 pub fn rgb_frame(raw: &RawImage, codec: &CfaCodec) -> Result<Frame> {
-    let px = pixels_u16(raw)?;
-    let (w, h) = (raw.width, raw.height);
+    Ok(rgb_frame_of(pixels_u16(raw)?, raw.width, raw.height, codec))
+}
+
+/// [`rgb_frame`] of a mosaic of `w` by `h` samples.
+fn rgb_frame_of(px: &[u16], w: usize, h: usize, codec: &CfaCodec) -> Frame {
     let mut lin = vec![0f32; w * h];
     lin.par_chunks_mut(w).zip(px.par_chunks(w)).enumerate().for_each(|(y, (out, row))| {
         for (x, (o, &v)) in out.iter_mut().zip(row).enumerate() {
@@ -323,7 +329,7 @@ pub fn rgb_frame(raw: &RawImage, codec: &CfaCodec) -> Result<Frame> {
     let mut f = Frame::new(Image { w, h, c: 3, data }, 16);
     f.detect = Some(mosaic_grey(px, w, h, codec));
     f.encoding = codec.encoding();
-    Ok(f)
+    f
 }
 
 /// The encoded planes of a full-resolution encoded RGB image: every sample site takes its colour.
@@ -365,6 +371,49 @@ pub fn aligned_planes(raw: &RawImage, codec: &CfaCodec, t: &Transform) -> Result
 
 /// Interleave stacked planes into a mosaic in raw units × `scale`. Samples the planes do not
 /// cover (an odd last row or column) come from `template`.
+/// [`aligned_planes`] inside plane rectangle `(x0, y0, x1, y1)` only. Demosaics and warps just
+/// the part of the frame the rectangle needs, so crops of many frames are quick.
+pub fn aligned_planes_region(raw: &RawImage, codec: &CfaCodec, t: &Transform, (x0, y0, x1, y1): (usize, usize, usize, usize)) -> Result<Image> {
+    let px = pixels_u16(raw)?;
+    let (rw, rh) = (raw.width, raw.height);
+    // The frame area under the rectangle, in units of `f` mosaic samples, with room for the
+    // kernel and the demosaic.
+    let area = |t: &Transform, r: [usize; 4], margin: f32, lim: (usize, usize)| {
+        let m = t.mapping();
+        let c = [(r[0], r[1]), (r[2], r[1]), (r[0], r[3]), (r[2], r[3])].map(|(x, y)| m.forward(x as f32, y as f32));
+        let lo = |v: f32| (v - margin).floor().max(0.0) as usize & !1;
+        let hi = |v: f32, n: usize| (((v + margin).ceil() as usize + 2) & !1).min(n);
+        let (xs, ys) = (c.map(|p| p.0), c.map(|p| p.1));
+        let fold = |v: [f32; 4], f: fn(f32, f32) -> f32, init: f32| v.into_iter().fold(init, f);
+        (
+            lo(fold(xs, f32::min, f32::INFINITY)),
+            lo(fold(ys, f32::min, f32::INFINITY)),
+            hi(fold(xs, f32::max, 0.0), lim.0),
+            hi(fold(ys, f32::max, 0.0), lim.1),
+        )
+    };
+    let sub = |bx0: usize, by0: usize, bx1: usize, by1: usize| -> Vec<u16> {
+        (by0..by1).flat_map(|y| px[y * rw + bx0..y * rw + bx1].iter().copied()).collect()
+    };
+    Ok(match codec.merge {
+        RawMerge::Planes => {
+            let (bx0, by0, bx1, by1) = area(t, [x0, y0, x1, y1], 6.0, (rw / 2, rh / 2));
+            let frame = cfa_frame_of(&sub(2 * bx0, 2 * by0, 2 * bx1, 2 * by1), 2 * (bx1 - bx0), 2 * (by1 - by0), codec);
+            let q = Transform { src: [t.src[0] - x0 as f32, t.src[1] - y0 as f32], dst: [t.dst[0] - bx0 as f32, t.dst[1] - by0 as f32], ..*t };
+            stackrr_core::stack::aligned_to(&frame, &q, Kernel::Lanczos3, x1 - x0, y1 - y0)
+        }
+        RawMerge::Demosaiced => {
+            let tf = plane_to_full(t);
+            let r = [2 * x0, 2 * y0, 2 * x1, 2 * y1];
+            let (bx0, by0, bx1, by1) = area(&tf, r, 12.0, (rw, rh));
+            let frame = rgb_frame_of(&sub(bx0, by0, bx1, by1), bx1 - bx0, by1 - by0, codec);
+            let q =
+                Transform { src: [tf.src[0] - r[0] as f32, tf.src[1] - r[1] as f32], dst: [tf.dst[0] - bx0 as f32, tf.dst[1] - by0 as f32], ..tf };
+            rgb_planes(&stackrr_core::stack::aligned_to(&frame, &q, Kernel::Lanczos3, r[2] - r[0], r[3] - r[1]), codec)
+        }
+    })
+}
+
 pub fn cfa_mosaic(planes: &Image, codec: &CfaCodec, template: &RawImage, scale: f32) -> Result<Vec<u16>> {
     let tpl = pixels_u16(template)?;
     let (rw, rh) = (template.width, template.height);

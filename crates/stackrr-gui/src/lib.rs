@@ -7,6 +7,8 @@ mod assembly;
 mod canvas;
 mod dialogs;
 mod display;
+#[cfg(target_os = "macos")]
+mod finder;
 mod icons;
 mod jobs;
 mod menu;
@@ -24,6 +26,8 @@ mod view3d;
 mod viewer;
 
 pub use app::{App, Mode};
+#[cfg(target_os = "macos")]
+pub use finder::listen as listen_for_finder;
 pub use outputs::{OutputState, Shown};
 pub use retouch::Tool;
 pub use settings::Layout;

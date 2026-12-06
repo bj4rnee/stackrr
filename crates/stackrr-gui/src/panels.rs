@@ -12,7 +12,6 @@ use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, 
 use stackrr_core::Method;
 use stackrr_core::depth::LayerAlpha;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub fn side(app: &mut App, ui: &mut Ui) {
     if app.mode != Mode::Export {
@@ -80,6 +79,11 @@ fn check(ui: &mut Ui, checked: &mut bool, enabled: bool, name: &str) -> egui::Re
 }
 
 pub fn check_row(ui: &mut Ui, checked: &mut bool, label: &str) -> egui::Response {
+    check_row_tagged(ui, checked, label, false)
+}
+
+/// A check row with a small "Experimental" tag after its label.
+fn check_row_tagged(ui: &mut Ui, checked: &mut bool, label: &str, experimental: bool) -> egui::Response {
     ui.horizontal(|ui| {
         let enabled = ui.is_enabled();
         let mut r = check(ui, checked, enabled, label);
@@ -88,9 +92,22 @@ pub fn check_row(ui: &mut Ui, checked: &mut bool, label: &str) -> egui::Response
             *checked = !*checked;
             r.mark_changed();
         }
+        if experimental {
+            ui.add_space(2.0);
+            experimental_tag(ui);
+        }
         r | text
     })
     .inner
+}
+
+/// A small amber tag for features that are still being tried out.
+fn experimental_tag(ui: &mut Ui) {
+    let galley = ui.painter().layout_no_wrap("Experimental".into(), egui::FontId::proportional(10.5), theme::WARN);
+    let (rect, _) = ui.allocate_exact_size(galley.size() + vec2(10.0, 4.0), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, 4.0, theme::PANEL.lerp_to_gamma(theme::WARN, 0.14));
+    p.galley(rect.center() - galley.size() / 2.0, galley, theme::WARN);
 }
 
 /// Short notes in small text, one bullet each.
@@ -223,16 +240,27 @@ fn method_info(m: Method) -> &'static str {
 }
 
 fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, items: &[(T, &str, &str)]) -> bool {
+    let items: Vec<(T, RichText, &str)> = items.iter().map(|(v, label, tip)| (*v, RichText::new(*label), *tip)).collect();
+    segments(ui, value, items)
+}
+
+/// [`segmented`] with icons, named in their tooltips.
+fn segmented_icons<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, items: &[(T, Icon, &str)]) -> bool {
+    let items: Vec<(T, RichText, &str)> = items.iter().map(|(v, icon, tip)| (*v, icons::rich(*icon, 16.0), *tip)).collect();
+    segments(ui, value, items)
+}
+
+fn segments<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, items: Vec<(T, RichText, &str)>) -> bool {
     let mut changed = false;
     Frame::new().fill(theme::CANVAS).corner_radius(8.0).inner_margin(Margin::same(3)).show(ui, |ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
         let w = (ui.available_width() - 2.0 * (items.len() - 1) as f32) / items.len() as f32;
         ui.horizontal(|ui| {
-            for (v, label, tip) in items {
-                let sel = *value == *v;
-                let text = RichText::new(*label).color(if sel { theme::TEXT } else { theme::TEXT_DIM });
-                if ui.add(egui::Button::selectable(sel, text).min_size(vec2(w, 26.0)).corner_radius(6.0)).on_hover_text(*tip).clicked() && !sel {
-                    *value = *v;
+            for (v, text, tip) in items {
+                let sel = *value == v;
+                let text = text.color(if sel { theme::TEXT } else { theme::TEXT_DIM });
+                if ui.add(egui::Button::selectable(sel, text).min_size(vec2(w, 26.0)).corner_radius(6.0)).on_hover_text(tip).clicked() && !sel {
+                    *value = v;
                     changed = true;
                 }
             }
@@ -304,6 +332,10 @@ fn stack_settings(app: &mut App, ui: &mut Ui) {
             1.0,
             "Softens the transitions between frames. 0 takes each pixel from one frame.",
         );
+    }
+    if matches!(st.method, Method::C | Method::D) {
+        check_row_tagged(ui, &mut st.halo_reduction, "Halo reduction", true)
+            .on_hover_text("Can reduce glows and dark rims along edges. Results vary between stacks. Renders slower.");
     }
     ui.add_space(6.0);
 
@@ -386,15 +418,16 @@ fn retouch(app: &mut App, ui: &mut Ui) {
         return;
     }
     let alt_click = if ui.ctx().os().is_mac() { "⌥-click" } else { "Alt-click" };
-    let clone_tip = format!("Copies from another spot of the result. {alt_click} sets the source.");
+    let clone_tip = format!("Clone\nCopies from another spot of the result. {alt_click} sets the source.");
     let b = &mut app.brush;
-    segmented(
+    segmented_icons(
         ui,
         &mut b.tool,
         &[
-            (Tool::CopySource, "Copy", "Paints from the selected source frame into the result"),
-            (Tool::Clone, "Clone", &clone_tip),
-            (Tool::Erase, "Erase", "Brings back the result as rendered"),
+            (Tool::CopySource, Icon::Copy, "Copy\nPaints from the selected source frame into the result"),
+            (Tool::Clone, Icon::Stamp, &clone_tip),
+            (Tool::Erase, Icon::Eraser, "Erase\nBrings back the result as rendered"),
+            (Tool::Detail, Icon::Focus, "Detail\nAdds fine detail from the selected source frame where it is sharper. Keeps the result's tones."),
         ],
     );
     ui.add_space(6.0);
@@ -418,6 +451,8 @@ fn retouch(app: &mut App, ui: &mut Ui) {
         let mut brightness = b.brightness as f64;
         slider_row(ui, "Brightness", &mut brightness, -100.0..=100.0, 1.0, "Brightens or darkens the copied pixels");
         b.brightness = brightness as i32;
+    }
+    if b.tool.uses_source() {
         ui.label(
             RichText::new("F9 selects the sharpest frame under the cursor. ↑ and ↓ step through the sources.").size(12.0).color(theme::TEXT_DIM),
         );
@@ -608,62 +643,18 @@ fn format_notes(format: ExportFormat, raw: bool) -> &'static [&'static str] {
 pub fn save_frames(app: &mut App, id: usize, layers: Option<PathBuf>, animation: Option<PathBuf>) {
     let Some(o) = app.outputs.iter().find(|o| o.id == id) else { return };
     let Some(d) = o.done() else { return };
-    let (files, transforms, crop) = (o.files.clone(), d.result.transforms.clone(), d.result.crop);
-    let (method, mode) = (o.settings.method, app.prefs.layer_alpha);
-    let raw = d.result.raw.as_ref().zip(d.raw.clone()).map(|(r, edit)| (r.stacked.clone(), r.first.orientation(), r.defects.clone(), edit));
-    let edited = d.edits.is_edited().then(|| (d.edits.current.clone(), d.edits.edited_rects()));
-    let shown = match (&d.raw, &edited) {
-        (Some(_), Some(_)) => None,
-        (Some(_), None) => Some(d.result.image.to_unit()),
-        (None, _) => Some(d.edits.current.to_unit()),
-    };
-    let depth = d.shown_depth().map(|(dm, _)| dm);
-    let icc = app.session.as_ref().and_then(|s| s.icc.clone()).filter(|_| raw.is_none());
-    let stem = default_name(o, "tif", "").trim_end_matches(".tif").to_string();
+    let icc = app.session.as_ref().and_then(|s| s.icc.clone());
+    let job = stackrr_app::export::FramesExport::new(&o.files, &o.settings, &d.result, &d.edits, d.raw.as_ref(), app.prefs.layer_alpha, icc);
     let target = layers.clone().or_else(|| animation.clone()).unwrap_or_default();
-    app.save(None, &target, move |progress| {
-        let view = match &raw {
-            Some((stacked, orientation, defects, edit)) => {
-                stackrr_raw::FrameView::Raw { codec: &edit.codec, defects, stacked, look: edit.look, orientation: *orientation }
-            }
-            None => stackrr_raw::FrameView::Images { crop },
-        };
-        let result = match (shown, &raw, edited) {
-            (Some(img), ..) => img,
-            (None, Some((_, orientation, _, edit)), Some((planes, rects))) => {
-                stackrr_raw::develop(&edit.raw(&planes, &rects)?, &edit.look, None)?.oriented(*orientation)
-            }
-            _ => anyhow::bail!("no image to export"),
-        };
-        let n = files.len();
-        let done = AtomicUsize::new(0);
-        let frame = |k: usize| {
-            let f = view.frame(&files[k], &transforms.get(k).copied().unwrap_or_else(stackrr_core::Transform::zero));
-            progress.set((done.fetch_add(1, Ordering::Relaxed) + 1) as f32 / (n + 1) as f32);
-            f
-        };
-        if let Some(dir) = layers {
-            let depth = depth.map(|dm| {
-                if (dm.w, dm.h) == (result.w, result.h) {
-                    dm
-                } else {
-                    stackrr_core::resample::resize_to_u16(&dm, result.w, result.h, stackrr_core::resample::Kernel::Triangle)
-                }
-            });
-            let alpha = |k: usize| depth.as_ref().and_then(|dm| stackrr_core::depth::layer_alpha(dm, method, k, n, mode));
-            let opts = stackrr_io::SaveOptions { bits: 16, icc: icc.as_deref(), ..Default::default() };
-            stackrr_io::export::write_layers(&dir, &stem, "tif", n, frame, alpha, &opts)?;
-            return Ok(dir);
-        }
-        let path = animation.ok_or_else(|| anyhow::anyhow!("nothing to save"))?;
-        stackrr_io::export::write_animation(&path, n, frame, &result, 1080)?;
-        Ok(path)
+    app.save(None, &target, move |progress| match (layers, animation) {
+        (Some(dir), _) => job.write_layers(&dir, |f| progress.set(f)),
+        (None, Some(path)) => job.write_animation(&path, |f| progress.set(f)),
+        (None, None) => anyhow::bail!("nothing to save"),
     });
 }
 
 fn default_name(o: &Output, ext: &str, suffix: &str) -> String {
-    let stem = o.files.first().and_then(|f| f.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "stack".into());
-    format!("{stem}_{}{suffix}.{ext}", o.settings.label().replace(' ', "-"))
+    stackrr_app::export::default_name(&o.files, &o.settings, ext, suffix)
 }
 
 pub fn save_dialog(app: &mut App, id: usize) {
@@ -677,71 +668,10 @@ pub fn save_dialog(app: &mut App, id: usize) {
 pub fn save_output(app: &mut App, id: usize, path: PathBuf) {
     let Some(o) = app.outputs.iter().find(|o| o.id == id) else { return };
     let Some(d) = o.done() else { return };
-    let raw = d.result.raw.is_some();
-    let format = if raw { app.prefs.raw_format } else { app.prefs.format };
-    let icc = app.session.as_ref().and_then(|s| s.icc.clone()).filter(|_| !raw);
-    let metadata = match &d.result.raw {
-        Some(r) => stackrr_raw::metadata(&r.first),
-        None => o.files.first().and_then(|f| stackrr_io::read_metadata(f)),
-    };
-    let edited = d.edits.is_edited().then(|| (d.edits.current.clone(), d.edits.edited_rects()));
-    let image = match (&d.raw, &edited) {
-        (Some(_), Some(_)) => None,
-        (Some(_), None) => Some(d.result.image.to_unit()),
-        (None, _) => Some(d.edits.current.to_unit()),
-    };
-    let raw_data = d
-        .result
-        .raw
-        .as_ref()
-        .zip(d.raw.clone())
-        .map(|(r, edit)| (r.stacked.clone(), r.first.clone(), r.look, edit, r.linear.clone(), r.planes.clone()));
-    let description = format!("Stacked from {} images, method {}", o.files.len(), o.settings.label());
-    let software = format!("stackrr {}", env!("CARGO_PKG_VERSION"));
-    app.save(Some(id), &path.clone(), move |_| {
-        let opts = stackrr_io::SaveOptions {
-            bits: format.bits(),
-            round8: true,
-            icc: icc.as_deref(),
-            metadata: metadata.as_ref(),
-            software: Some(&software),
-        };
-        if let Some((stacked, first, look, edit, linear, planes)) = raw_data {
-            if format == ExportFormat::DngLinear {
-                let lin = match (linear, &edited) {
-                    (Some(l), None) => (*l).clone(),
-                    (Some(l), Some((edited, rects))) => {
-                        let mut l = (*l).clone();
-                        stackrr_raw::patch_linear(&mut l, edited, &planes, &edit.codec, rects);
-                        l
-                    }
-                    (None, e) => stackrr_raw::linear_from_planes(&stacked, e.as_ref().map_or(&planes, |(p, _)| p), &edit.codec),
-                };
-                let out =
-                    stackrr_raw::DngOut { source: &first, look, software: software.clone(), copy_raw_tags: false, description: Some(description) };
-                stackrr_raw::write_cfa_dng(&path, &lin, &out)?;
-                return Ok(path);
-            }
-            let stacked = match edited {
-                Some((planes, rects)) => edit.raw(&planes, &rects)?,
-                None => stacked,
-            };
-            if format == ExportFormat::Dng {
-                let out =
-                    stackrr_raw::DngOut { source: &first, look, software: software.clone(), copy_raw_tags: true, description: Some(description) };
-                stackrr_raw::write_cfa_dng(&path, &stacked, &out)?;
-                return Ok(path);
-            }
-            let rgb = match image {
-                Some(i) => i,
-                None => stackrr_raw::develop(&stacked, &look, None)?.oriented(first.orientation()),
-            };
-            stackrr_io::save_image(&rgb, &path, &opts)?;
-        } else if let Some(image) = image {
-            stackrr_io::save_image(&image, &path, &opts)?;
-        }
-        Ok(path)
-    });
+    let format = if d.result.raw.is_some() { app.prefs.raw_format } else { app.prefs.format };
+    let icc = app.session.as_ref().and_then(|s| s.icc.clone());
+    let job = stackrr_app::export::Export::new(format, &o.files, &o.settings, &d.result, &d.edits, d.raw.as_ref(), icc);
+    app.save(Some(id), &path.clone(), move |_| job.write(&path));
 }
 
 pub fn save_depth_dialog(app: &mut App, id: usize) {

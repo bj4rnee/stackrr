@@ -1,19 +1,23 @@
 use crate::display::DisplayTransform;
 use crate::icons::{self, Icon};
-use crate::jobs::{Cancel, Rendered};
+use crate::jobs::Cancel;
 use crate::raw_edit::RawEdit;
 use crate::retouch::Edits;
 use crate::settings::StackSettings;
 use crate::theme;
 use crate::viewer::{FULL_UV, Layer};
 use eframe::egui::{self, Align2, Color32, FontId, Rect, Response, Sense, Stroke, StrokeKind, TextureHandle, Ui, pos2, vec2};
+use stackrr_app::render::Rendered;
 use stackrr_core::{Plane16, Stage, Warning};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 pub struct Done {
     pub result: Rendered,
+    /// Display levels of the rendered image, before any edits.
+    pub levels: Vec<egui::ColorImage>,
     pub layer: Layer,
     pub depth_layer: Option<Layer>,
     pub thumb: TextureHandle,
@@ -22,6 +26,16 @@ pub struct Done {
     pub edits: Edits,
     pub raw: Option<Arc<RawEdit>>,
     pub stroke_last: Option<egui::Pos2>,
+    /// Aligned sources as shown, by frame index.
+    pub source_layers: HashMap<usize, Layer>,
+    /// Frames whose aligned source was asked for.
+    pub requested: HashSet<usize>,
+    /// Clone source picked with Option-click, in image pixels.
+    pub clone_source: Option<(i32, i32)>,
+    /// Offset fixed by the first clone stroke after picking the source.
+    pub clone_offset: Option<(i32, i32)>,
+    /// Source map overlay with the depth code and edit version it shows.
+    pub source_map: Option<(u16, u64, Layer)>,
 }
 
 pub enum OutputState {
@@ -53,11 +67,11 @@ impl Done {
     /// Re-display a rectangle of the edited image and depth map.
     pub fn refresh(&mut self, display: &DisplayTransform, r: (usize, usize, usize, usize)) {
         if let Some(raw) = &self.raw {
-            if let Some(((x, y), patch)) = raw.develop(&self.edits.current, r) {
+            if let Some(((x, y), patch)) = crate::raw_edit::develop(raw, &self.edits.current, r) {
                 self.layer.update_region(x, y, &patch);
             }
             if let (Some(layer), Some(depth)) = (self.depth_layer.as_mut(), self.edits.depth.as_ref())
-                && let Some(((x, y), patch)) = raw.depth(depth, r)
+                && let Some(((x, y), patch)) = crate::raw_edit::depth(raw, depth, r)
             {
                 layer.update_region(x, y, &patch);
             }
@@ -74,7 +88,7 @@ impl Done {
     /// Image pixel (CFA plane pixel for raws) under a canvas position.
     pub fn pixel_at(&self, p: egui::Pos2) -> Option<(i32, i32)> {
         let (x, y) = match &self.raw {
-            Some(raw) => raw.to_plane(p),
+            Some(raw) => raw.to_plane((p.x, p.y)),
             None => {
                 let q = (p - self.layer.offset.to_pos2()) / self.layer.scale;
                 (q.x, q.y)
@@ -86,7 +100,10 @@ impl Done {
     /// Canvas position of an image pixel.
     pub fn canvas_at(&self, x: f32, y: f32) -> egui::Pos2 {
         match &self.raw {
-            Some(raw) => raw.to_canvas(x, y),
+            Some(raw) => {
+                let (cx, cy) = raw.to_canvas(x, y);
+                egui::pos2(cx, cy)
+            }
             None => self.layer.offset.to_pos2() + egui::vec2(x, y) * self.layer.scale,
         }
     }
@@ -152,6 +169,11 @@ impl Output {
 
     pub fn title(&self) -> String {
         format!("{}{}", self.id, if self.saved || self.done().is_none() { "" } else { "*" })
+    }
+
+    /// Retouching without project file: not exported or saved since the last stroke.
+    pub fn unsaved_retouch(&self) -> bool {
+        !self.saved && self.done().is_some_and(|d| d.edits.is_edited())
     }
 }
 

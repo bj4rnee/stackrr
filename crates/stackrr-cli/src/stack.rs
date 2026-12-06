@@ -121,6 +121,9 @@ pub struct Args {
     /// Keep the area not covered by all frames
     #[arg(long)]
     no_autocrop: bool,
+    /// Methods C and D, experimental: broad tones near edges from the frame where the edge is sharp. Can reduce halos, results vary
+    #[arg(long)]
+    halo_reduction: bool,
     /// Raw stacks: keep hot and dead pixels (samples that stand out from their neighbors in every frame)
     #[arg(long)]
     no_hot_pixels: bool,
@@ -194,6 +197,7 @@ fn params(a: &Args) -> Params {
             _ => Kernel::Cubic,
         },
         transforms: None,
+        halo_reduction: a.halo_reduction && matches!(a.method, MethodArg::C | MethodArg::D),
     }
 }
 

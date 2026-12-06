@@ -100,6 +100,10 @@ pub struct Params {
     pub warp_kernel: Kernel,
     /// Known full-resolution transforms per frame, used instead of detecting them.
     pub transforms: Option<Vec<Transform>>,
+    /// Methods C and D: take the coarse levels and the base from the frame with the most fine
+    /// detail nearby (the frame where a nearby edge is sharp) instead of the strongest one, which
+    /// keeps blurred outlines of other frames out of soft backgrounds.
+    pub halo_reduction: bool,
 }
 
 impl Default for Params {
@@ -115,6 +119,7 @@ impl Default for Params {
             auto_crop: true,
             warp_kernel: Kernel::Cubic,
             transforms: None,
+            halo_reduction: false,
         }
     }
 }

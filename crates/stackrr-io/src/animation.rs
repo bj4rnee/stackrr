@@ -20,7 +20,7 @@ pub fn save_animation(frames: &[(Image, u32)], path: &Path) -> Result<()> {
     match path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).as_deref() {
         Some("webp") => {
             let bytes = encode_webp(frames, WEBP_QUALITY)?;
-            write_atomic(path, |mut f| Ok(f.write_all(&bytes)?))
+            write_atomic(path, |f| Ok(f.write_all(&bytes)?))
         }
         Some("gif") => save_gif(frames, path),
         _ => bail!("unsupported animation format: {} (webp or gif)", path.display()),

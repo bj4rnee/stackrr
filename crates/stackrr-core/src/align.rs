@@ -40,6 +40,13 @@ impl Transform {
         self.rotation == 0.0 && self.mag == [1.0, 1.0] && self.src == self.dst
     }
 
+    /// Whether warping by it can work: finite numbers and a positive scale. Alignment only makes such
+    /// transforms, a project or transforms file from elsewhere may hold any.
+    pub fn is_usable(&self) -> bool {
+        let numbers = [self.src[0], self.src[1], self.dst[0], self.dst[1], self.rotation, self.mag[0], self.mag[1], self.brightness];
+        numbers.iter().all(|v| v.is_finite()) && self.mag[0] > 0.0 && self.mag[1] > 0.0
+    }
+
     fn angle(&self) -> f32 {
         self.rotation * NEG_PI / 180.0
     }
@@ -869,15 +876,21 @@ pub fn total_brightness(img: &Plane16, rect: Option<Rect>) -> f32 {
 /// Warp a frame onto the canvas and apply the brightness factor. Rotation-free transforms use the
 /// separable resampler with origin `dst - mag * src` and scale `1/mag`.
 pub fn warp(img: &Image, p: &Transform, kernel: Kernel) -> Image {
-    if p.is_identity() && p.brightness == 1.0 {
+    warp_to(img, p, kernel, img.w, img.h)
+}
+
+/// [`warp`] onto a canvas of `w` by `h` pixels instead of the frame's size: a part of the canvas
+/// when `p` is moved to it.
+pub fn warp_to(img: &Image, p: &Transform, kernel: Kernel, w: usize, h: usize) -> Image {
+    if p.is_identity() && p.brightness == 1.0 && (w, h) == (img.w, img.h) {
         return img.clone();
     }
     let mut out = if p.rotation == 0.0 {
         let ox = (-p.mag[0]).mul_add(p.src[0], p.dst[0]);
         let oy = (-p.mag[1]).mul_add(p.src[1], p.dst[1]);
-        crate::resample::draw(img, img.w, img.h, ox, oy, 1.0 / p.mag[0], 1.0 / p.mag[1], kernel)
+        crate::resample::draw(img, w, h, ox, oy, 1.0 / p.mag[0], 1.0 / p.mag[1], kernel)
     } else {
-        warp_rotated(img, p, kernel)
+        warp_rotated(img, p, kernel, w, h)
     };
     if p.brightness != 1.0 {
         out.data.par_iter_mut().for_each(|v| *v *= p.brightness);
@@ -888,17 +901,23 @@ pub fn warp(img: &Image, p: &Transform, kernel: Kernel) -> Image {
 /// [`warp`] for images whose channels sit on shifted sample lattices (CFA planes): channel `c`
 /// is warped with `src` and `dst` moved by `-phases[c]`.
 pub fn warp_phased(img: &Image, p: &Transform, kernel: Kernel, phases: &[[f32; 2]]) -> Image {
+    warp_phased_to(img, p, kernel, phases, img.w, img.h)
+}
+
+/// [`warp_phased`] onto a canvas of `w` by `h` pixels, like [`warp_to`].
+pub fn warp_phased_to(img: &Image, p: &Transform, kernel: Kernel, phases: &[[f32; 2]], w: usize, h: usize) -> Image {
     assert_eq!(phases.len(), img.c, "one phase per channel");
-    if p.is_identity() && p.brightness == 1.0 {
+    if p.is_identity() && p.brightness == 1.0 && (w, h) == (img.w, img.h) {
         return img.clone();
     }
     let c = img.c;
-    let mut out = Image::new(img.w, img.h, c);
+    let (cw, chh) = (w, h);
+    let mut out = Image::new(cw, chh, c);
     for (ch, ph) in phases.iter().enumerate() {
         let mut q = *p;
         q.src = [p.src[0] - ph[0], p.src[1] - ph[1]];
         q.dst = [p.dst[0] - ph[0], p.dst[1] - ph[1]];
-        let w = warp(&img.channel(ch), &q, kernel);
+        let w = warp_to(&img.channel(ch), &q, kernel, cw, chh);
         out.data.par_chunks_mut(c).zip(w.data.par_iter()).for_each(|(o, &v)| o[ch] = v);
     }
     out
@@ -907,7 +926,7 @@ pub fn warp_phased(img: &Image, p: &Transform, kernel: Kernel, phases: &[[f32; 2
 /// Rotated warp in two 1-D passes (Catmull-Smith), exact for affine maps: every source row is
 /// resampled at the columns where the canvas columns cross it, then every canvas column is
 /// resampled down those rows. Edges are clamped.
-fn warp_rotated(img: &Image, p: &Transform, kernel: Kernel) -> Image {
+fn warp_rotated(img: &Image, p: &Transform, kernel: Kernel, ow: usize, oh: usize) -> Image {
     // Canvas (x, y) to frame: (a x + b y + c, d x + e y + f).
     let th = (p.rotation as f64).to_radians();
     let (sn, cs) = th.sin_cos();
@@ -922,11 +941,12 @@ fn warp_rotated(img: &Image, p: &Transform, kernel: Kernel) -> Image {
     let (w, h) = (img.w, img.h);
     let ph = Phases::new(kernel);
     let nt = ph.taps;
-    let mut mid = Image::new(w, h, ch);
-    mid.data.par_chunks_mut(w * ch).enumerate().for_each(|(j, row)| {
+    // canvas columns by frame rows
+    let mut mid = Image::new(ow, h, ch);
+    mid.data.par_chunks_mut(ow * ch).enumerate().for_each(|(j, row)| {
         let srow = img.row(j);
         let base = aj * j as f64 + a0;
-        for x in 0..w {
+        for x in 0..ow {
             let (first, wts) = ph.at(ax * x as f64 + base);
             let o = &mut row[x * ch..(x + 1) * ch];
             if first >= 0 && first as usize + nt <= w {
@@ -946,24 +966,24 @@ fn warp_rotated(img: &Image, p: &Transform, kernel: Kernel) -> Image {
             }
         }
     });
-    let mut out = Image::new(w, h, ch);
-    out.data.par_chunks_mut(w * ch).enumerate().for_each(|(y, row)| {
+    let mut out = Image::new(ow, oh, ch);
+    out.data.par_chunks_mut(ow * ch).enumerate().for_each(|(y, row)| {
         let base = e * y as f64 + f;
-        for x in 0..w {
+        for x in 0..ow {
             let (first, wts) = ph.at(d * x as f64 + base);
             let o = &mut row[x * ch..(x + 1) * ch];
             if first >= 0 && first as usize + nt <= h {
-                let mut i = (first as usize * w + x) * ch;
+                let mut i = (first as usize * ow + x) * ch;
                 for &wt in wts {
                     for (v, &s) in o.iter_mut().zip(&mid.data[i..i + ch]) {
                         *v += wt * s;
                     }
-                    i += w * ch;
+                    i += ow * ch;
                 }
             } else {
                 for (t, &wt) in wts.iter().enumerate() {
                     let sy = (first + t as i64).clamp(0, h as i64 - 1) as usize;
-                    let m = &mid.data[(sy * w + x) * ch..(sy * w + x + 1) * ch];
+                    let m = &mid.data[(sy * ow + x) * ch..(sy * ow + x + 1) * ch];
                     for (v, &s) in o.iter_mut().zip(m) {
                         *v += wt * s;
                     }
@@ -1149,7 +1169,7 @@ mod tests {
         }
         let p = Transform { src: [150.0, 100.0], dst: [152.3, 98.6], rotation: 0.7, mag: [0.97, 0.97], brightness: 1.0 };
         for k in [Kernel::Triangle, Kernel::Cubic, Kernel::Lanczos3] {
-            let (a, b) = (warp_rotated(&img, &p, k), warp_rotated_2d(&img, &p, k));
+            let (a, b) = (warp_rotated(&img, &p, k, img.w, img.h), warp_rotated_2d(&img, &p, k));
             let mut worst = 0f32;
             for y in 10..h - 10 {
                 for x in 10..w - 10 {
@@ -1251,5 +1271,32 @@ mod tests {
         let (tx, ty) = d.forward(100.0, 100.0);
         assert!((fx - tx).abs() < 0.3 && (fy - ty).abs() < 0.3, "{p:?}: ({fx},{fy}) vs ({tx},{ty})");
         assert!((p.mag[0] - 1.01).abs() < 0.001, "{p:?}");
+    }
+
+    #[test]
+    fn warping_a_region_matches_the_full_warp() {
+        let (w, h) = (64, 48);
+        let mut img = Image::new(w, h, 3);
+        let mut s: u32 = 99;
+        for v in img.data.iter_mut() {
+            s = s.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            *v = ((s >> 16) & 0xff) as f32 / 255.0;
+        }
+        let base = Transform { src: [32.0, 24.0], dst: [33.5, 22.25], rotation: 0.0, mag: [1.02, 1.02], brightness: 1.0 };
+        for p in [base, Transform { rotation: 0.7, ..base }] {
+            let full = warp(&img, &p, Kernel::Lanczos3);
+            let (x0, y0, rw, rh) = (10usize, 7usize, 30usize, 20usize);
+            let q = Transform { src: [p.src[0] - x0 as f32, p.src[1] - y0 as f32], ..p };
+            let part = warp_to(&img, &q, Kernel::Lanczos3, rw, rh);
+            let mut worst = 0f32;
+            for y in 0..rh {
+                for x in 0..rw {
+                    for c in 0..3 {
+                        worst = worst.max((part.px(x, y)[c] - full.px(x0 + x, y0 + y)[c]).abs());
+                    }
+                }
+            }
+            assert!(worst < 1e-4, "rotation {}: differs by {worst}", p.rotation);
+        }
     }
 }

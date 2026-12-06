@@ -110,7 +110,7 @@ impl NativeMenu {
         ];
         for (title, entries) in MENUS {
             let sub = Submenu::new(*title, true);
-            // About, Settings and Quit live in the app menu here, so drop them and the separator before them.
+            // The macOS app menu already has About, Settings and Quit. Drop them and the separator before them.
             let mut entries: Vec<&Entry> =
                 entries.iter().filter(|e| !matches!(e, Entry::Item(Command::About | Command::Settings | Command::Quit))).collect();
             if matches!(entries.last(), Some(Entry::Separator)) {
