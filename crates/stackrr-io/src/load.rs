@@ -61,7 +61,8 @@ pub fn collect_inputs(inputs: &[PathBuf]) -> Result<Vec<PathBuf>> {
     for p in inputs {
         if p.is_dir() {
             let entries = std::fs::read_dir(p)?.filter_map(|e| e.ok().map(|e| e.path()));
-            let mut v: Vec<PathBuf> = entries.filter(|q| is_stackable(q) && !hidden(q)).collect();
+            // regular files only: a folder named like an image is no frame, and reading a pipe waits for a writer
+            let mut v: Vec<PathBuf> = entries.filter(|q| is_stackable(q) && !hidden(q) && q.is_file()).collect();
             let raws: HashSet<_> = v.iter().filter(|q| is_raw_path(q)).filter_map(|q| q.file_stem().map(|s| s.to_owned())).collect();
             v.retain(|q| is_raw_path(q) || q.file_stem().is_none_or(|s| !raws.contains(s)));
             v.sort();
@@ -102,6 +103,19 @@ mod tests {
         let names: Vec<_> = collect_inputs(std::slice::from_ref(&dir)).unwrap().iter().map(|p| p.file_name().unwrap().to_owned()).collect();
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(names, ["a.NEF", "b.NEF", "c.tif"]);
+    }
+
+    /// A folder or a pipe named like an image is no frame. Reading a pipe would wait for a writer.
+    #[cfg(unix)]
+    #[test]
+    fn directories_leave_out_what_is_not_a_file() {
+        let dir = std::env::temp_dir().join(format!("stackrr-special-test-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("b.tif")).unwrap();
+        std::fs::write(dir.join("c.tif"), b"").unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(dir.join("a.ORF")).status().unwrap().success());
+        let names: Vec<_> = collect_inputs(std::slice::from_ref(&dir)).unwrap().iter().map(|p| p.file_name().unwrap().to_owned()).collect();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(names, ["c.tif"]);
     }
 
     #[test]

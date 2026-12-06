@@ -112,6 +112,43 @@ fn densify(line: &[(f32, f32)], r: f32) -> Vec<(f32, f32)> {
     out
 }
 
+/// Most points the shapes of one call may hold, and most brush dabs they may paint.
+const MAX_POINTS: usize = 100_000;
+const MAX_DABS: f64 = 1_000_000.0;
+
+/// Refuse shapes that cannot be painted: numbers that are not finite, points more than the output's
+/// size away from it, a brush wider than the output, a shape that paints nothing, or more points and
+/// dabs than one call may paint. Runs before anything walks the shapes.
+fn check_shapes(shapes: &[Shape], offset: (f32, f32), c: Rect) -> Result<()> {
+    let (w, h) = (c.width() as f32, c.height() as f32);
+    let diagonal = w.hypot(h);
+    ensure!(offset.0.is_finite() && offset.1.is_finite(), "offset needs finite numbers");
+    let mut points = 0;
+    let mut dabs = 0.0;
+    for (i, s) in shapes.iter().enumerate() {
+        let n = i + 1;
+        let (pts, r) = match s {
+            Shape::Circle { x, y, r } => (vec![(*x, *y)], *r),
+            Shape::Line { points, r } | Shape::Polygon { points, r } => (points.clone(), *r),
+        };
+        ensure!(r.is_finite() && pts.iter().all(|p| p.0.is_finite() && p.1.is_finite()), "shape {n} holds a number that is not finite");
+        ensure!(r <= diagonal, "shape {n}: r {r} is wider than the output");
+        let near = |p: &(f32, f32)| (c.x1 as f32 - w..=c.x2 as f32 + w).contains(&p.0) && (c.y1 as f32 - h..=c.y2 as f32 + h).contains(&p.1);
+        ensure!(pts.iter().all(near), "shape {n} has points far outside the output, which covers x {} to {} and y {} to {}", c.x1, c.x2, c.y1, c.y2);
+        points += pts.len();
+        ensure!(points <= MAX_POINTS, "the shapes hold more than {MAX_POINTS} points: paint them in several calls");
+        let (lines, r) = polylines(s);
+        ensure!(lines.iter().any(|l| !l.is_empty()), "shape {n} paints nothing: a line needs points, a polygon an area");
+        let step = f64::from((r / 4.0).max(1.0));
+        for line in lines.iter().filter(|l| !l.is_empty()) {
+            let length: f64 = line.windows(2).map(|s| (f64::from(s[1].0 - s[0].0).hypot(f64::from(s[1].1 - s[0].1)) / step).ceil().max(1.0)).sum();
+            dabs += 1.0 + length;
+        }
+    }
+    ensure!(dabs <= MAX_DABS, "the shapes need {dabs} brush dabs, at most {MAX_DABS}: paint them in several calls or with a larger r");
+    Ok(())
+}
+
 /// Canvas bounds of shapes with their brush.
 fn bounds(shapes: &[Shape]) -> Option<Rect> {
     let mut b: Option<(f32, f32, f32, f32)> = None;
@@ -173,7 +210,7 @@ fn union(rects: &[(usize, usize, usize, usize)]) -> Option<(usize, usize, usize,
 }
 
 /// Paint the shapes with `tool`: one stroke, one step to undo.
-fn paint(out: &mut Output, tool: Tool, k: Option<usize>, req: &Request) {
+fn paint(out: &mut Output, tool: Tool, k: Option<usize>, req: &Request) -> Result<()> {
     let raw = out.raw.clone();
     let (ox, oy) = out.origin();
     let to_edit = |(x, y): (f32, f32)| match &raw {
@@ -184,7 +221,7 @@ fn paint(out: &mut Output, tool: Tool, k: Option<usize>, req: &Request) {
     let scale = if raw.is_some() { 2.0 } else { 1.0 };
     let offset = match tool {
         Tool::Clone => {
-            let first = polylines(&req.shapes[0]).0[0][0];
+            let first = polylines(&req.shapes[0]).0.into_iter().flatten().next().context("the first shape paints nothing")?;
             let (a, b) = (to_edit(first), to_edit((first.0 + req.offset.0, first.1 + req.offset.1)));
             ((b.0 - a.0).round() as i32, (b.1 - a.1).round() as i32)
         }
@@ -214,6 +251,7 @@ fn paint(out: &mut Output, tool: Tool, k: Option<usize>, req: &Request) {
         }
     }
     out.edits.end();
+    Ok(())
 }
 
 /// Paint, undo, redo or clear, and show the region before and after with its scores.
@@ -223,6 +261,7 @@ pub fn retouch(stack: &Stack, out: &mut Output, req: &Request, p: &Reporter) -> 
     let (rect, before) = match req.action {
         Action::Copy | Action::Detail | Action::Clone | Action::Erase => {
             ensure!(!req.shapes.is_empty(), "give shapes to paint");
+            check_shapes(&req.shapes, req.offset, c)?;
             let rect = bounds(&req.shapes)
                 .and_then(|b| clipped(out, b))
                 .with_context(|| format!("the shapes miss the output, which covers x {} to {} and y {} to {}", c.x1, c.x2, c.y1, c.y2))?;
@@ -239,7 +278,7 @@ pub fn retouch(stack: &Stack, out: &mut Output, req: &Request, p: &Reporter) -> 
                 _ => (Tool::Erase, None),
             };
             p.task("Painting", 0.4, 0.5);
-            paint(out, tool, k, req);
+            paint(out, tool, k, req)?;
             (rect, before)
         }
         Action::Undo => {

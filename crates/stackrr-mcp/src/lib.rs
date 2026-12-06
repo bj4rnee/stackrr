@@ -49,12 +49,16 @@ pub fn run(args: Args) -> Result<()> {
     };
     let roots = Roots::new(&args.allow, &args.write, &out)?;
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-    runtime.block_on(async move {
+    let served = runtime.block_on(async move {
         let server = Server::new(roots, out);
         let service = server.serve(rmcp::transport::stdio()).await?;
         service.waiting().await?;
         Ok(())
-    })
+    });
+    // jobs stop at their next frame once the client is gone. One stuck in a read or in a decoder
+    // must not keep the process alive.
+    runtime.shutdown_timeout(std::time::Duration::from_secs(10));
+    served
 }
 
 /// A line on stderr, and in the file named by `STACKRR_MCP_LOG` when it is set. Clients often hide
@@ -107,6 +111,14 @@ fn result(json: Value, pictures: Vec<images::Picture>) -> CallToolResult {
     let mut r = CallToolResult::success(content);
     r.structured_content = Some(json);
     r
+}
+
+/// The lock of a stack or an output for a job. A job that panicked while holding it leaves its state
+/// half changed: refuse the handle instead of panicking again.
+fn locked<T>(m: &Mutex<T>) -> anyhow::Result<std::sync::MutexGuard<'_, T>> {
+    m.lock().map_err(|_| {
+        anyhow::anyhow!("this stack stopped working after an internal error: close it with close_stack and discard true, then open it again")
+    })
 }
 
 macro_rules! tried {
@@ -207,7 +219,7 @@ impl Server {
         let frames_used = frames.len();
         let outs = tried!(
             progress::run_heavy(&self.state.heavy, &ctx, move |p| {
-                let mut s = stack.lock().unwrap();
+                let mut s = locked(&stack)?;
                 ops::previews(&mut s, &variants, &frames, p)
             })
             .await
@@ -274,7 +286,7 @@ impl Server {
         let label = ops::describe(&settings);
         let rendered = tried!(
             progress::run_heavy(&self.state.heavy, &ctx, move |p| {
-                let mut s = stack.lock().unwrap();
+                let mut s = locked(&stack)?;
                 p.task(&format!("Rendering {}", settings.label()), 0.0, 1.0);
                 let t0 = std::time::Instant::now();
                 let out = s.render(&settings, &frames, p)?;
@@ -329,7 +341,7 @@ impl Server {
         let priorities = a.priorities.unwrap_or_default();
         let out = tried!(
             progress::run_heavy(&self.state.heavy, &ctx, move |p| {
-                let mut s = stack.lock().unwrap();
+                let mut s = locked(&stack)?;
                 ops::compare(&mut s, &outputs, previews, regions, count, zoom, best, &priorities, p)
             })
             .await
@@ -362,8 +374,8 @@ impl Server {
                 let frame = a.frame;
                 let (mut json, picture) = tried!(
                     progress::run_heavy(&self.state.heavy, &ctx, move |p| {
-                        let mut s = stack.lock().unwrap();
-                        let out = output.lock().unwrap();
+                        let mut s = locked(&stack)?;
+                        let out = locked(&output)?;
                         ops::view_output(&mut s, &out, frame, rect, zoom, side, p)
                     })
                     .await
@@ -436,7 +448,7 @@ impl Server {
                 let (st, rs, fr) = (stack.clone(), reference_settings.clone(), frames.clone());
                 let rendered = tried!(
                     progress::run_heavy(&self.state.heavy, &ctx, move |p| {
-                        let mut s = st.lock().unwrap();
+                        let mut s = locked(&st)?;
                         p.task("Rendering the reference with halo reduction", 0.0, 1.0);
                         s.render(&rs, &fr, p)
                     })
@@ -455,9 +467,12 @@ impl Server {
         let (count, zoom, priorities) = (a.count.unwrap_or(3).clamp(1, 6), a.zoom.unwrap_or(3), a.priorities.unwrap_or_default());
         let (mut json, picture, strokes) = tried!(
             progress::run_heavy(&self.state.heavy, &ctx, move |p| {
-                let mut s = stack.lock().unwrap();
-                let o = output.lock().unwrap();
-                let r = reference.as_ref().map(|(id, r)| (id.as_str(), r.lock().unwrap()));
+                let mut s = locked(&stack)?;
+                let o = locked(&output)?;
+                let r = match &reference {
+                    Some((id, r)) => Some((id.as_str(), locked(r)?)),
+                    None => None,
+                };
                 let req = suggest::Request { output: &oid, reference: r.as_ref().map(|(id, g)| (*id, &**g)), lost, count, zoom, priorities };
                 suggest::suggest_retouch(&mut s, &o, &req, p)
             })
@@ -525,8 +540,8 @@ impl Server {
         };
         let (mut json, picture) = tried!(
             progress::run_heavy(&self.state.heavy, &ctx, move |p| {
-                let s = stack.lock().unwrap();
-                let mut o = output.lock().unwrap();
+                let s = locked(&stack)?;
+                let mut o = locked(&output)?;
                 retouch::retouch(&s, &mut o, &req, p)
             })
             .await
@@ -551,8 +566,8 @@ impl Server {
         let others_all = others.clone();
         let json = tried!(
             progress::run_heavy(&self.state.heavy, &ctx, move |p| {
-                let s = stack.lock().unwrap();
-                let mut o = output.lock().unwrap();
+                let s = locked(&stack)?;
+                let mut o = locked(&output)?;
                 let format = match a.format {
                     Some(f) => ExportFormat::from(f),
                     None if s.raw => ExportFormat::Dng,
@@ -572,10 +587,9 @@ impl Server {
                 // version of each one's edits it holds
                 let (others, versions): (Vec<_>, Vec<_>) = others
                     .iter()
-                    .map(|x| {
-                        let x = x.lock().unwrap();
-                        (x.project_output(|k| k), x.edits.version)
-                    })
+                    .map(|x| locked(x).map(|x| (x.project_output(|k| k), x.edits.version)))
+                    .collect::<anyhow::Result<Vec<_>>>()?
+                    .into_iter()
                     .unzip();
                 let parts = a.parts.clone().unwrap_or_else(|| vec![PartArg::Image, PartArg::Project]);
                 let job = ops::ExportJob {
@@ -590,7 +604,7 @@ impl Server {
                 if let Some(path) = project {
                     o.mark_saved(&path);
                     for (x, v) in others_all.iter().zip(versions) {
-                        let mut x = x.lock().unwrap();
+                        let mut x = locked(x)?;
                         if x.edits.version == v {
                             x.mark_saved(&path);
                         }
@@ -676,7 +690,7 @@ impl Server {
             _ => return Ok(tool_error("give card (with group, shots or neither) or files")),
         }
         if !paths.is_empty() {
-            let meta = tried!(progress::run_heavy(&self.state.heavy, &ctx, move |_| card::metadata(&paths, full)).await);
+            let meta = tried!(progress::run_heavy(&self.state.heavy, &ctx, move |p| card::metadata(&paths, full, p)).await);
             json["metadata"] = meta;
         }
         Ok(result(json, Vec::new()))

@@ -64,7 +64,7 @@ impl Project {
             s.path = relative_to(&abs, &dir).unwrap_or(abs);
         }
         let text = serde_json::to_string_pretty(&self)?;
-        std::fs::write(path, text).with_context(|| format!("writing {}", path.display()))
+        stackrr_io::write_atomic(path, |w| std::io::Write::write_all(w, text.as_bytes()).with_context(|| format!("writing {}", path.display())))
     }
 
     /// Read a project; source paths come back absolute, or as written when they are absolute on
@@ -76,6 +76,9 @@ impl Project {
         }
         let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
         let mut p: Project = serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+        if p.outputs.iter().flat_map(|o| &o.transforms).any(|t| !t.is_usable()) {
+            bail!("{} holds a frame transform with numbers that are not finite or a scale that is not positive", path.display());
+        }
         let dir = path.parent().unwrap_or(Path::new("."));
         for s in &mut p.sources {
             if s.path.is_relative() && !absolute_elsewhere(&s.path) {
@@ -207,6 +210,20 @@ mod tests {
         assert!(p.sources[3].path.starts_with(&root), "{}", paths[3]);
         assert!(err.starts_with("None of the 4 source images of this project were found, for example /Volumes/SD/DCIM/100OMSYS/P1.ORF."), "{err}");
         assert!(err.contains("moved, renamed or deleted") && err.contains("another computer"), "{err}");
+    }
+
+    /// A transform alignment never makes, such as a negative scale, is refused before anything warps by it.
+    #[test]
+    fn unusable_transforms_are_refused() {
+        let file = std::env::temp_dir().join(format!("stackrr-project-transform-{}.stackrr", std::process::id()));
+        let mut t = Transform::zero();
+        t.mag = [-1.0, -1.0];
+        let output =
+            ProjectOutput { settings: StackSettings::default(), frames: vec![0, 1], transforms: vec![Transform::zero(), t], strokes: Vec::new() };
+        std::fs::write(&file, serde_json::to_string(&Project::of(Vec::new(), StackSettings::default(), vec![output])).unwrap()).unwrap();
+        let err = Project::load(&file).err().map(|e| e.to_string()).unwrap_or_default();
+        std::fs::remove_file(&file).unwrap();
+        assert!(err.contains("scale that is not positive"), "{err}");
     }
 
     #[test]

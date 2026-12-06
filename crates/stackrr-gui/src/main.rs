@@ -37,11 +37,12 @@ fn main() -> eframe::Result {
 
 /// The app was started with a command of the command line tool: say where that tool is and quit.
 fn wrong_program(cmd: &str) -> ! {
+    use std::io::Write;
     let text = format!(
         "This is the stackrr app. `{cmd}` is a command of the stackrr command line tool, which is in the same download: {CLI_TOOL}. Run `{cmd}` with that one instead."
     );
-    // MCP clients keep a server's stderr in their logs
-    eprintln!("stackrr: {text}");
+    // MCP clients keep a server's stderr in their logs. A closed stderr must not turn exit 2 into a panic
+    let _ = writeln!(std::io::stderr(), "stackrr: {text}");
     // release builds on Windows have no console for stderr
     #[cfg(windows)]
     rfd::MessageDialog::new().set_level(rfd::MessageLevel::Warning).set_title("Wrong stackrr program").set_description(text).show();

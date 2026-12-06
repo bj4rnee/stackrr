@@ -95,4 +95,89 @@ mod tests {
         chosen.migrate();
         assert_eq!((chosen.stack.limits.rotation, chosen.stack.limits.scale, chosen.stack.hot_pixels, chosen.preview_side), (0.0, 5.0, false, 800));
     }
+
+    /// eframe's storage, in memory.
+    #[derive(Default)]
+    struct Stored(std::collections::HashMap<String, String>);
+
+    impl eframe::Storage for Stored {
+        fn get_string(&self, key: &str) -> Option<String> {
+            self.0.get(key).cloned()
+        }
+
+        fn set_string(&mut self, key: &str, value: String) {
+            self.0.insert(key.into(), value);
+        }
+
+        fn remove_string(&mut self, key: &str) {
+            self.0.remove(key);
+        }
+
+        fn flush(&mut self) {}
+    }
+
+    /// Preferences as the app reads them at start: RON from eframe's storage, then migrated.
+    /// `None` where the app would fall back to the defaults.
+    fn load(ron: &str) -> Option<Prefs> {
+        let mut s = Stored::default();
+        eframe::Storage::set_string(&mut s, eframe::APP_KEY, ron.into());
+        let mut p: Prefs = eframe::get_value(&s, eframe::APP_KEY)?;
+        p.migrate();
+        Some(p)
+    }
+
+    /// The values of `p` that the tests compare, `StackSettings` aside.
+    fn shown(p: &Prefs) -> String {
+        format!(
+            "{} {} {:?} {} {} {:?} {:?} {:?} {} {:?} {:?}",
+            p.version, p.preview_side, p.layout, p.show_legacy, p.live, p.last_dir, p.format, p.raw_format, p.sources_height, p.sort, p.layer_alpha
+        )
+    }
+
+    #[test]
+    fn stored_preferences_of_older_versions_keep_every_value() {
+        // as 0.5.4 stores them, every value away from its default
+        let v054 = format!(
+            "(version:2,preview_side:2600,layout:Stacked,show_legacy:true,live:false,last_dir:Some(\"{}\"),format:Png16,raw_format:DngLinear,\
+             sources_height:412.5,sort:CaptureTime,layer_alpha:Regions,stack:(method:D,radius:12.0,smoothing:6.0,feathering:5.0,align:false,\
+             limits:(horizontal:8.5,vertical:7.5,rotation:0.0,scale:5.0,brightness:false),auto_crop:false,hot_pixels:false,raw_planes:true))",
+            "/Volumes/Fotos/2026 M\u{e4}rz"
+        );
+        let p = load(&v054).expect("preferences of 0.5.4");
+        assert_eq!(shown(&p), "2 2600 Stacked true false Some(\"/Volumes/Fotos/2026 M\u{e4}rz\") Png16 DngLinear 412.5 CaptureTime Regions");
+        let limits = Limits { horizontal: 8.5, vertical: 7.5, rotation: 0.0, scale: 5.0, brightness: false };
+        let stack = StackSettings {
+            method: stackrr_core::Method::D,
+            radius: 12.0,
+            smoothing: 6.0,
+            feathering: 5.0,
+            align: false,
+            limits,
+            auto_crop: false,
+            hot_pixels: false,
+            raw_planes: true,
+            halo_reduction: false,
+        };
+        assert_eq!(p.stack, stack);
+        // stored again with the new key, then read back unchanged
+        let mut s = Stored::default();
+        eframe::set_value(&mut s, eframe::APP_KEY, &p);
+        let again = load(&s.0[eframe::APP_KEY]).expect("preferences stored by this version");
+        assert_eq!((shown(&again), &again.stack), (shown(&p), &p.stack));
+        // 0.1.0: no version, sort or layer transparency, two stack settings since removed
+        let v010 = concat!(
+            "(preview_side:1200,layout:Single,show_legacy:true,live:false,last_dir:None,format:Jpeg,raw_format:Tiff8,sources_height:250.0,",
+            "stack:(method:BLegacy,radius:5.0,smoothing:2.0,feathering:0.0,align:true,",
+            "limits:(horizontal:3.0,vertical:3.0,rotation:0.0,scale:5.0,brightness:true),auto_crop:true,",
+            "fixes:(a_weighted_average:true,a_contrast_unscaled:false,c_base_average:true,c_weights_clamp:true,luma_grey:false,",
+            "depth_full_range:true,depth_guide_registered:true,round_8bit:true,exact_8bit:true),hot_pixels:false,hot_threshold:0.4))"
+        );
+        let p = load(v010).expect("preferences of 0.1.0");
+        assert_eq!(shown(&p), "2 1800 Single true false None Jpeg Tiff8 250 Name Pyramid");
+        let migrated = Limits { horizontal: 3.0, vertical: 3.0, rotation: 1.0, scale: 10.0, brightness: true };
+        assert_eq!(
+            (p.stack.method, p.stack.radius, p.stack.smoothing, p.stack.feathering, p.stack.limits, p.stack.hot_pixels),
+            (stackrr_core::Method::BLegacy, 5.0, 2.0, 0.0, migrated, true)
+        );
+    }
 }

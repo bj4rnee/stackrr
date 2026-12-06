@@ -114,13 +114,20 @@ fn walk(root: &Path) -> Result<(Vec<PathBuf>, Skipped)> {
             if p.file_name().is_some_and(|n| n.as_encoded_bytes().starts_with(b".")) {
                 continue;
             }
+            let Ok(kind) = e.file_type() else {
+                skipped.push((p, "unreadable entry".into()));
+                continue;
+            };
             // a link may lead outside the folder, or back into it and around forever
-            if e.file_type().is_ok_and(|t| t.is_symlink()) {
+            if kind.is_symlink() {
                 skipped.push((p, "link".into()));
                 continue;
             }
-            if p.is_dir() {
+            if kind.is_dir() {
                 dirs.push(p);
+            } else if !kind.is_file() {
+                // reading a pipe, socket or device waits for a writer or never ends
+                skipped.push((p, "not a regular file".into()));
             } else if stackrr_io::load::is_stackable(&p) {
                 here.push(p);
             } else {

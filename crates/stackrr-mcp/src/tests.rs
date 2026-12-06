@@ -36,6 +36,11 @@ struct Fixture {
 
 impl Fixture {
     async fn new(name: &str) -> Self {
+        Self::reading(name, &[]).await
+    }
+
+    /// A fixture that may also read `more`, such as the volumes folder `Roots::new` adds.
+    async fn reading(name: &str, more: &[&Path]) -> Self {
         let root = std::env::temp_dir().join(format!("stackrr-mcp-{name}-{}", std::process::id()));
         let stack = root.join("Stacks").join("synthetic");
         std::fs::create_dir_all(&stack).unwrap();
@@ -48,7 +53,8 @@ impl Fixture {
         for w in ["out", "Pictures"] {
             std::fs::create_dir_all(root.join(w)).unwrap();
         }
-        let roots = Roots::only(&[&root], &[&root.join("out"), &root.join("Pictures")]);
+        let reads: Vec<&Path> = [root.as_path()].into_iter().chain(more.iter().copied()).collect();
+        let roots = Roots::only(&reads, &[&root.join("out"), &root.join("Pictures")]);
         let server = Server::new(roots, root.join("out"));
         let (a, b) = tokio::io::duplex(1 << 20);
         tokio::spawn(async move {
@@ -159,6 +165,49 @@ async fn a_folder_is_sorted_into_groups() {
     let nine: Vec<String> = (0..9).map(|_| f.path("Stacks/synthetic/f0.tif")).collect();
     let many = f.call("file_info", json!({ "files": nine })).await;
     assert_eq!(many.is_error, Some(true));
+}
+
+/// A pipe named like a frame is left out of scans and folders and refused as a file: reading it
+/// would wait for a writer forever.
+#[cfg(unix)]
+#[tokio::test]
+async fn pipes_named_like_frames_never_block() {
+    let f = Fixture::new("pipes").await;
+    let pipe = f.root.join("Stacks").join("synthetic").join("f9.ORF");
+    assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+    let p = pipe.to_string_lossy().into_owned();
+    for (tool, args) in [("view", json!({ "file": p })), ("file_info", json!({ "files": [p] }))] {
+        assert_eq!(f.call(tool, args).await.is_error, Some(true), "{tool}");
+    }
+    let (scan, _) = f.ok("scan_folder", json!({ "path": f.path("Stacks") })).await;
+    assert_eq!(scan["shots"], N, "{scan}");
+    let (open, _) = f.ok("open_stack", json!({ "folder": f.path("Stacks/synthetic") })).await;
+    assert_eq!(open["info"]["frames"], N);
+}
+
+/// Links someone placed in a write folder are replaced or refused, never written through.
+#[cfg(unix)]
+#[tokio::test]
+async fn writes_never_follow_planted_links() {
+    use std::os::unix::fs::symlink;
+    let f = Fixture::new("links").await;
+    let (pictures, outside) = (f.root.join("Pictures"), f.root.join("outside"));
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("victim.txt"), "victim").unwrap();
+    // a temp file name, a project name that leads nowhere yet and a layers folder, all leading outside
+    symlink(outside.join("victim.txt"), pictures.join(".n.md.partial")).unwrap();
+    symlink(outside.join("new.stackrr"), pictures.join("x.stackrr")).unwrap();
+    symlink(&outside, pictures.join("x_layers")).unwrap();
+    f.ok("write_note", json!({ "dir": f.path("Pictures"), "name": "n.md", "markdown": "note" })).await;
+    f.ok("open_stack", json!({ "folder": f.path("Stacks/synthetic") })).await;
+    f.ok("render", json!({ "stack": "s1", "settings": { "method": "a" } })).await;
+    f.ok("export", json!({ "output": "o1", "dir": f.path("Pictures"), "name": "x", "parts": ["project"], "overwrite": true })).await;
+    let layers = f.call("export", json!({ "output": "o1", "dir": f.path("Pictures"), "name": "x", "parts": ["layers"], "overwrite": true })).await;
+    assert_eq!(layers.is_error, Some(true));
+    let left: Vec<_> = std::fs::read_dir(&outside).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert_eq!(left, ["victim.txt"]);
+    assert_eq!(std::fs::read_to_string(outside.join("victim.txt")).unwrap(), "victim");
+    assert!(pictures.join("n.md").is_file() && pictures.join("x.stackrr").is_file());
 }
 
 #[tokio::test]
@@ -428,6 +477,43 @@ async fn brushes_paint_from_frames_and_come_back_with_projects() {
     assert_eq!((cleared["strokes"].as_u64(), cleared["can_undo"].as_bool()), (Some(0), Some(false)));
 }
 
+/// Shapes that cannot be painted are refused before anything is painted, and the stack keeps working.
+#[tokio::test]
+async fn unpaintable_shapes_are_refused() {
+    let f = Fixture::new("shapes").await;
+    f.ok("open_stack", json!({ "folder": f.path("Stacks/synthetic") })).await;
+    f.ok("render", json!({ "stack": "s1", "settings": { "method": "a" } })).await;
+    let circle = json!({ "shape": "circle", "x": 150, "y": 80, "r": 10 });
+    let refused = [
+        json!([{ "shape": "line", "points": [], "r": 5 }, circle]),
+        json!([{ "shape": "polygon", "points": [[100, 80], [200, 80]] }, circle]),
+        json!([{ "shape": "line", "points": [[150, 80], [1e30, 80]], "r": 5 }]),
+        json!([{ "shape": "line", "points": [[150, 80], [1e300, 80]], "r": 5 }]),
+        json!([{ "shape": "circle", "x": 150, "y": 80, "r": 1e30 }]),
+        json!([{ "shape": "polygon", "points": [[0, 0], [1e9, 0], [1e9, 1e9]], "r": 1 }]),
+    ];
+    for shapes in refused {
+        let r = f.call("retouch", json!({ "output": "o1", "action": "clone", "offset": [5, 5], "shapes": shapes })).await;
+        assert_eq!(r.is_error, Some(true), "{shapes}");
+    }
+    let (painted, _) = f.ok("retouch", json!({ "output": "o1", "action": "clone", "offset": [5, 5], "shapes": [circle] })).await;
+    assert_eq!(painted["strokes"], 1);
+}
+
+/// A stack or output whose job panicked is refused with what to do, never with a second panic.
+#[test]
+fn poisoned_handles_are_refused() {
+    let m = std::sync::Arc::new(std::sync::Mutex::new(0));
+    let held = m.clone();
+    let _ = std::thread::spawn(move || {
+        let _g = held.lock().unwrap();
+        panic!("a job fails while it holds the lock");
+    })
+    .join();
+    let err = crate::locked(&m).unwrap_err().to_string();
+    assert!(err.contains("close_stack"), "{err}");
+}
+
 #[tokio::test]
 async fn suggestions_find_lost_detail_and_paint_it_back() {
     let f = Fixture::new("suggest").await;
@@ -529,6 +615,10 @@ async fn strokes_no_project_holds_keep_their_stack_open() {
 
 #[tokio::test]
 async fn a_project_with_missing_frames_says_why() {
+    // the server reads below /Volumes on macOS, so a card that is not there is looked up and missing
+    #[cfg(target_os = "macos")]
+    let f = Fixture::reading("missing", &[Path::new("/Volumes")]).await;
+    #[cfg(not(target_os = "macos"))]
     let f = Fixture::new("missing").await;
     let copy = f.root.join("Pictures").join("copy");
     std::fs::create_dir_all(&copy).unwrap();
@@ -545,7 +635,7 @@ async fn a_project_with_missing_frames_says_why() {
     assert_eq!(r.is_error, Some(true));
     assert!(text.contains("1 of the 4 source images of this project were not found") && text.contains("f2.tif"), "{text}");
     assert!(text.contains("another computer"), "{text}");
-    // a project saved on a Mac with its frames on a card: the same answer, nothing looked up
+    // a project saved on a Mac with its frames on a card that is not there: the same answer
     #[cfg(any(windows, target_os = "macos"))]
     {
         use stackrr_app::project::{Project, ProjectSource};

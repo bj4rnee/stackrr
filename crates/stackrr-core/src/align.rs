@@ -40,6 +40,13 @@ impl Transform {
         self.rotation == 0.0 && self.mag == [1.0, 1.0] && self.src == self.dst
     }
 
+    /// Whether warping by it can work: finite numbers and a positive scale. Alignment only makes such
+    /// transforms, a project or transforms file from elsewhere may hold any.
+    pub fn is_usable(&self) -> bool {
+        let numbers = [self.src[0], self.src[1], self.dst[0], self.dst[1], self.rotation, self.mag[0], self.mag[1], self.brightness];
+        numbers.iter().all(|v| v.is_finite()) && self.mag[0] > 0.0 && self.mag[1] > 0.0
+    }
+
     fn angle(&self) -> f32 {
         self.rotation * NEG_PI / 180.0
     }

@@ -42,6 +42,18 @@ pub(crate) fn kind_name(kind: PreviewKind) -> &'static str {
 /// Longest side of a sheet. Claude scales larger images down anyway.
 pub(crate) const SHEET_SIDE: usize = 1568;
 
+/// Longest side of an enlarged region. A whole 20 MP frame at zoom 8 would be a gigapixel.
+const ZOOMED_SIDE: usize = 4096;
+
+/// `zoom` (1 to 8) lowered until a crop of `w` x `h` pixels enlarged by it fits `ZOOMED_SIDE`, never below 1.
+fn fitting_zoom(w: usize, h: usize, zoom: usize) -> usize {
+    let mut z = zoom.clamp(1, 8);
+    while z > 1 && w.max(h) * z > ZOOMED_SIDE {
+        z -= 1;
+    }
+    z
+}
+
 /// `x` rounded to `digits` decimals, for compact JSON.
 pub fn r(x: f32, digits: i32) -> f64 {
     let f = 10f64.powi(digits);
@@ -304,6 +316,12 @@ fn end_runs_stop_at_a_kept_frame() {
     assert_eq!(end_runs(&[0, 1], |_| true), [0, 1]);
 }
 
+#[cfg(test)]
+#[test]
+fn enlarged_regions_stay_bounded() {
+    assert_eq!([fitting_zoom(100, 80, 8), fitting_zoom(1000, 600, 8), fitting_zoom(5184, 3888, 8), fitting_zoom(10, 10, 0)], [8, 4, 1, 1]);
+}
+
 /// The frame table and the frames worth leaving out, with reasons. The measures come from the last
 /// analysis of the stack, which may cover only some of its frames: the others show no measures.
 pub(crate) fn frame_report(stack: &mut Stack) -> FrameReport {
@@ -543,7 +561,7 @@ pub fn compare(
     p: &Reporter,
 ) -> Result<CompareOut> {
     let first = outputs.first().context("no outputs to compare")?;
-    let frames = first.1.lock().unwrap().frames.clone();
+    let frames = crate::locked(&first.1)?.frames.clone();
     let canvas: Vec<Rect> = match regions {
         Some(r) => r,
         None => {
@@ -551,7 +569,7 @@ pub fn compare(
             p.task("Finding the hard regions", 0.0, 0.3);
             let mut shown: Vec<Arc<PreviewOut>> = Vec::new();
             for ((_, o), kept) in outputs.iter().zip(previews) {
-                let settings = o.lock().unwrap().settings.clone();
+                let settings = crate::locked(o)?.settings.clone();
                 let pv = match kept.filter(|k| k.frames == frames) {
                     Some(k) => k,
                     None => Arc::new(stack.preview(&settings, &frames, p)?),
@@ -567,14 +585,15 @@ pub fn compare(
     }
     p.task("Measuring the frames at full resolution", 0.3, 0.9);
     let mut m = {
-        let out = first.1.lock().unwrap();
+        let out = crate::locked(&first.1)?;
         measure(stack, &out, &canvas, p)?
     };
     p.step(0.9, "Composing the sheet");
     let mut cells: Vec<Vec<Option<Image>>> = Vec::new();
     let mut regions_json = Vec::new();
     for (j, rect) in canvas.iter().enumerate() {
-        let crops: Vec<Option<(Image, Rect)>> = outputs.iter().map(|(_, o)| o.lock().unwrap().display_crop(*rect)).collect();
+        let crops: Vec<Option<(Image, Rect)>> =
+            outputs.iter().map(|(_, o)| crate::locked(o).map(|o| o.display_crop(*rect))).collect::<Result<_>>()?;
         let mut v = json!({ "n": j + 1, "x": rect.x1, "y": rect.y1, "w": rect.width(), "h": rect.height() });
         let sharpest = m.refs[j].as_ref().and_then(|r| {
             let shares = r.shares((0, 0, r.w, r.h));
@@ -603,7 +622,8 @@ pub fn compare(
         }
         cells.push(row);
     }
-    let mut columns: Vec<String> = outputs.iter().map(|(id, o)| format!("{id} {}", o.lock().unwrap().settings.label())).collect();
+    let mut columns: Vec<String> =
+        outputs.iter().map(|(id, o)| crate::locked(o).map(|o| format!("{id} {}", o.settings.label()))).collect::<Result<_>>()?;
     if best_frame {
         columns.push("sharpest frame".into());
     }
@@ -635,7 +655,7 @@ pub fn compare(
 /// and which frames the output took there.
 pub fn inspect(stack: &mut Stack, out: &Output, rect: Rect, zoom: usize, p: &Reporter) -> Result<(Value, Picture)> {
     let (crop, covered) = out.display_crop(rect).context("the rectangle misses the output")?;
-    let zoom = zoom.clamp(1, 8);
+    let zoom = fitting_zoom(crop.w, crop.h, zoom);
     let img = sheet::ruled(&crop, (covered.x1, covered.y1), zoom, 20);
     let picture = images::png(&img)?;
     p.task("Measuring the frames at full resolution", 0.0, 1.0);
@@ -698,12 +718,14 @@ pub fn default_dir(root: &Path, stack: &Stack, name: &str) -> PathBuf {
 
 /// Copy the stack's frames into `dir/sources` when they sit on a camera card, so the project
 /// still finds them after the card is formatted. Returns the paths the project refers to.
-fn import(stack: &Stack, dir: &Path, p: &Reporter) -> Result<Vec<PathBuf>> {
+fn import(roots: &Roots, stack: &Stack, dir: &Path, p: &Reporter) -> Result<Vec<PathBuf>> {
     if !stack.files.iter().any(|f| paths::card_root(f).is_some()) {
         return Ok(stack.files.clone());
     }
-    let to = dir.join("sources");
-    std::fs::create_dir_all(&to)?;
+    // checked again once it exists: a link of that name may lead elsewhere
+    let to = roots.writable(&dir.join("sources"))?;
+    std::fs::create_dir_all(&to).with_context(|| format!("creating {}", to.display()))?;
+    let to = roots.writable(&to)?;
     let n = stack.files.len() as f32;
     let mut out = Vec::new();
     for (i, f) in stack.files.iter().enumerate() {
@@ -792,7 +814,7 @@ pub fn export(
                 Export::new(job.format, &out.files, &out.settings, &out.result, &out.edits, out.raw.as_ref(), stack.icc.clone()).write(&path)?;
             }
             PartArg::Project => {
-                let sources = import(stack, &dir, p)?;
+                let sources = import(roots, stack, &dir, p)?;
                 imported = sources.first() != stack.files.first();
                 let list = sources.iter().enumerate().map(|(k, s)| ProjectSource { path: s.clone(), enabled: out.frames.contains(&k) }).collect();
                 let mut outputs = vec![out.project_output(|k| k)];
@@ -811,7 +833,8 @@ pub fn export(
                 stackrr_io::save_gray16(&depth, &path)?;
             }
             PartArg::Layers => {
-                frames_export().write_layers(&path, |_| ())?;
+                // the folder may be a link that leads elsewhere
+                frames_export().write_layers(&roots.writable(&path)?, |_| ())?;
             }
             PartArg::Animation => {
                 frames_export().write_animation(&path, |_| ())?;
@@ -836,7 +859,8 @@ fn shown(img: &Image, at: (i32, i32), rect: Option<Rect>, zoom: usize, side: usi
             let (x1, y1, x2, y2) = local.clip(img.w, img.h).context("the rectangle misses the image")?;
             let clip = Rect { x1: x1 as i32, y1: y1 as i32, x2: x2 as i32, y2: y2 as i32 };
             let covered = Rect { x1: clip.x1 + at.0, y1: clip.y1 + at.1, x2: clip.x2 + at.0, y2: clip.y2 + at.1 };
-            let ruled = sheet::ruled(&img.cropped(clip), (covered.x1, covered.y1), zoom.clamp(1, 8), 20);
+            let crop = img.cropped(clip);
+            let ruled = sheet::ruled(&crop, (covered.x1, covered.y1), fitting_zoom(crop.w, crop.h, zoom), 20);
             Ok((images::png(&ruled)?, Some(covered)))
         }
         None => Ok((images::jpeg(img, side)?, None)),

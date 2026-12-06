@@ -107,7 +107,15 @@ pub(crate) fn copy_verified(src: &Path, dst: &Path) -> Result<u64> {
     let partial = dst.with_file_name(format!("{name}.partial"));
     let copied = (|| -> Result<(u64, u64)> {
         let mut r = std::fs::File::open(src).with_context(|| format!("reading {}", src.display()))?;
-        let mut w = std::fs::File::create(&partial).with_context(|| format!("creating {}", partial.display()))?;
+        let mut w = stackrr_io::create_new(&partial)?;
+        // macOS keeps written pages in its cache, and a read with F_NOCACHE still gets them from there:
+        // written uncached, the read back below comes from the drive
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::fd::AsRawFd;
+            // SAFETY: fcntl with an integer argument on a descriptor owned by `w`
+            unsafe { libc::fcntl(w.as_raw_fd(), libc::F_NOCACHE, 1) };
+        }
         let mut h = std::hash::DefaultHasher::new();
         let mut buf = vec![0u8; CHUNK];
         let mut n = 0u64;
@@ -255,7 +263,7 @@ pub fn archive(
         written.push(json!({ "path": md, "note": "exists, left as it is (replace_notes rewrites it)" }));
     } else {
         let note = if md.exists() { "rewritten" } else { "new" };
-        stackrr_io::write_atomic(&md, |mut w| {
+        stackrr_io::write_atomic(&md, |w| {
             use std::io::Write;
             w.write_all(bracket_md(name, card, shots, notes).as_bytes())?;
             Ok(())
@@ -298,7 +306,7 @@ pub fn write_note(roots: &Roots, dir: &Path, name: &str, markdown: &str, overwri
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    stackrr_io::write_atomic(&path, |mut w| {
+    stackrr_io::write_atomic(&path, |w| {
         use std::io::Write;
         w.write_all(markdown.as_bytes())?;
         Ok(())
@@ -354,6 +362,8 @@ fn index_nested(dir: &Path, label: &str, depth: usize, archived: &mut std::colle
 pub fn archive_status(roots: &Roots, dir: &Path, card: Option<&Card>, notes: bool) -> Result<Value> {
     let dir = roots.readable(dir)?;
     let hidden = |p: &Path| p.file_name().is_some_and(|n| n.as_encoded_bytes().starts_with(b"."));
+    // a note or project that is a link may lead outside the folders stackrr may read: none is there
+    let is_file = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file());
     // links are left out: they may lead outside the folders stackrr may read
     let mut subdirs: Vec<PathBuf> = std::fs::read_dir(&dir)
         .with_context(|| format!("reading {}", dir.display()))?
@@ -403,7 +413,7 @@ pub fn archive_status(roots: &Roots, dir: &Path, card: Option<&Card>, notes: boo
             }
         }
         let md = d.join("stack.md");
-        if images == 0 && inner > 0 && !md.is_file() {
+        if images == 0 && inner > 0 && !is_file(&md) {
             groups.push(json!({ "folder": name, "folders": inner }));
             // the brackets of years and months, for the card's groups found here
             if card.is_some() {
@@ -418,8 +428,8 @@ pub fn archive_status(roots: &Roots, dir: &Path, card: Option<&Card>, notes: boo
             "folder": name,
             "images": images,
             "megabytes": r((bytes as f64 / 1e6) as f32, 0),
-            "stack_md": md.is_file(),
-            "project": d.join(format!("{name}.{}", stackrr_app::project::EXTENSION)).is_file(),
+            "stack_md": is_file(&md),
+            "project": is_file(&d.join(format!("{name}.{}", stackrr_app::project::EXTENSION))),
         });
         if !unfinished.is_empty() {
             f["unfinished_copies"] = json!(unfinished);
@@ -428,7 +438,7 @@ pub fn archive_status(roots: &Roots, dir: &Path, card: Option<&Card>, notes: boo
             // made ahead or left over: its number counts as taken
             f["empty"] = json!(true);
         }
-        if notes && md.is_file() {
+        if notes && is_file(&md) {
             f["notes"] = json!(std::fs::read_to_string(&md)?);
         }
         folders.push(f);
@@ -446,7 +456,7 @@ pub fn archive_status(roots: &Roots, dir: &Path, card: Option<&Card>, notes: boo
         }
     }
     let catalog = dir.join("catalog.md");
-    if catalog.is_file() {
+    if is_file(&catalog) {
         out["catalog_md"] = json!(std::fs::read_to_string(&catalog)?);
     }
     if let Some(card) = card {
@@ -491,6 +501,50 @@ mod tests {
         assert_eq!([n("2026-10-11-bees"), n("2026-10"), n("2026-10-11"), n("1999-12-31 party")], [None; 4]);
         assert_eq!([n("2026-bees"), n("2026-13-x"), n("2200-10-x"), n("1500-10-x")], [Some(2026), Some(2026), Some(2200), Some(1500)]);
         assert_eq!([n("bee"), n("-bee"), n("1a-bee"), n("2026")], [None; 4]);
+    }
+
+    /// Notes that are links are left out: they may lead outside the folders stackrr may read.
+    #[cfg(unix)]
+    #[test]
+    fn notes_behind_links_stay_unread() {
+        let root = std::env::temp_dir().join(format!("stackrr-notes-test-{}", std::process::id()));
+        let (arch, outside) = (root.join("arch"), root.join("outside"));
+        std::fs::create_dir_all(arch.join("01-bee")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.md"), "secret").unwrap();
+        std::fs::write(arch.join("01-bee").join("a.tif"), b"").unwrap();
+        std::os::unix::fs::symlink(outside.join("secret.md"), arch.join("catalog.md")).unwrap();
+        std::os::unix::fs::symlink(outside.join("secret.md"), arch.join("01-bee").join("stack.md")).unwrap();
+        let status = archive_status(&Roots::only(&[&arch], &[]), &arch, None, true).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(!status.to_string().contains("secret"), "{status}");
+        assert_eq!(status["folders"][0]["stack_md"], false);
+    }
+
+    /// A copy leaves none of its pages in macOS's cache, so its read back came from the drive.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn copies_are_read_back_from_the_drive() {
+        use std::os::fd::AsRawFd;
+        let dir = std::env::temp_dir().join(format!("stackrr-nocache-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (src, dst) = (dir.join("src.bin"), dir.join("dst.bin"));
+        std::fs::write(&src, vec![7u8; 8 << 20]).unwrap();
+        copy_verified(&src, &dst).unwrap();
+        let f = std::fs::File::open(&dst).unwrap();
+        let len = 8 << 20;
+        // SAFETY: a read-only mapping of an open file, asked which of its pages are in memory, then unmapped
+        let resident = unsafe {
+            let addr = libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_SHARED, f.as_raw_fd(), 0);
+            assert_ne!(addr, libc::MAP_FAILED);
+            let page = libc::sysconf(libc::_SC_PAGESIZE) as usize;
+            let mut pages = vec![0 as libc::c_char; len.div_ceil(page)];
+            libc::mincore(addr, len, pages.as_mut_ptr());
+            libc::munmap(addr, len);
+            pages.iter().filter(|p| **p & 1 != 0).count()
+        };
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(resident, 0);
     }
 
     /// Read backs past the cache see every byte, also of files that do not end on a sector.

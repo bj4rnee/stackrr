@@ -50,6 +50,14 @@ impl Reporter {
     }
 }
 
+#[cfg(test)]
+impl Reporter {
+    /// A reporter that sends nothing and is never canceled.
+    pub fn quiet() -> Self {
+        Self::new(None, Arc::new(AtomicBool::new(false)))
+    }
+}
+
 impl Progress for Reporter {
     fn report(&self, stage: Stage, fraction: f32) {
         let what = match stage {
@@ -103,7 +111,7 @@ pub async fn run_heavy<T: Send + 'static>(
         // the sender is gone with the reporter, so the forwarder ends after the last message
         let _ = f.await;
     }
-    result.unwrap_or_else(|e| Err(anyhow::anyhow!("stackrr stopped: {e}")))
+    result.unwrap_or_else(|e| Err(anyhow::anyhow!("internal error in stackrr: {e}")))
 }
 
 #[cfg(test)]

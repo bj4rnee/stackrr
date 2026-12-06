@@ -81,7 +81,7 @@ pub fn write_cfa_dng(path: &Path, image: &RawImage, out: &DngOut) -> Result<()> 
     stackrr_io::write_atomic(path, |file| write_dng(file, image, out))
 }
 
-fn write_dng(file: std::io::BufWriter<std::fs::File>, image: &RawImage, out: &DngOut) -> Result<()> {
+fn write_dng(file: &mut std::io::BufWriter<std::fs::File>, image: &RawImage, out: &DngOut) -> Result<()> {
     let mut dng = DngWriter::new(file, DNG_VERSION_V1_4)?;
     let preview = develop_binned(image, &out.look, Some(1024)).map(|p| to_rgb8(&p)).ok();
     let thumb = match &preview {

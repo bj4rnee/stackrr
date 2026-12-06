@@ -1,5 +1,6 @@
 use crate::metadata::{Metadata, encode};
 use anyhow::{Context, Result, bail};
+use image::codecs::png::PngEncoder;
 use image::{ExtendedColorType, ImageBuffer, ImageEncoder, Luma};
 use stackrr_core::{Image, Plane16};
 use std::fs::File;
@@ -19,13 +20,29 @@ pub struct SaveOptions<'a> {
     pub software: Option<&'a str>,
 }
 
+/// A new file at `path`, after removing what is there: a leftover temp file, or a link someone placed
+/// there, which is removed itself and never written through.
+pub fn create_new(path: &Path) -> Result<File> {
+    if let Err(e) = std::fs::remove_file(path)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(e).with_context(|| format!("removing {}", path.display()));
+    }
+    File::options().write(true).create_new(true).open(path).with_context(|| format!("creating {}", path.display()))
+}
+
 /// Write `path` through a hidden file in the same folder that replaces it once complete, so other
 /// programs never see a partial file.
-pub fn write_atomic<T>(path: &Path, write: impl FnOnce(BufWriter<File>) -> Result<T>) -> Result<T> {
+pub fn write_atomic<T>(path: &Path, write: impl FnOnce(&mut BufWriter<File>) -> Result<T>) -> Result<T> {
     let name = path.file_name().with_context(|| format!("{} has no file name", path.display()))?.to_string_lossy();
     let tmp = path.with_file_name(format!(".{name}.partial"));
-    let file = BufWriter::new(File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?);
-    match write(file) {
+    let mut file = BufWriter::new(create_new(&tmp)?);
+    let written = write(&mut file).and_then(|v| {
+        // the last buffered bytes go out here: failing to write them is an error, never a short file
+        file.into_inner().map_err(|e| e.into_error()).with_context(|| format!("writing {}", tmp.display()))?;
+        Ok(v)
+    });
+    match written {
         Ok(v) => {
             std::fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))?;
             Ok(v)
@@ -47,16 +64,21 @@ pub fn save_image(img: &Image, path: &Path, opts: &SaveOptions) -> Result<()> {
     if alpha && !matches!(ext.as_str(), "tif" | "tiff" | "png") {
         bail!("{} cannot store transparency", path.display());
     }
-    let png = |file| image::codecs::png::PngEncoder::new(file);
     write_atomic(path, |file| match (ext.as_str(), opts.bits) {
         ("tif" | "tiff", 8) => write_tiff::<colortype::RGB8, _>(file, w, h, &to_rgb8(img, opts.round8), alpha, opts),
         ("tif" | "tiff", 16) => write_tiff::<colortype::RGB16, _>(file, w, h, &to_rgb16(img), alpha, opts),
-        ("png", 8) => {
-            put(png(file), &to_rgb8(img, opts.round8), w, h, if alpha { ExtendedColorType::Rgba8 } else { ExtendedColorType::Rgb8 }, opts, false)
-        }
+        ("png", 8) => put(
+            PngEncoder::new(file),
+            &to_rgb8(img, opts.round8),
+            w,
+            h,
+            if alpha { ExtendedColorType::Rgba8 } else { ExtendedColorType::Rgb8 },
+            opts,
+            false,
+        ),
         ("png", 16) => {
             let bytes: Vec<u8> = to_rgb16(img).iter().flat_map(|v| v.to_ne_bytes()).collect();
-            put(png(file), &bytes, w, h, if alpha { ExtendedColorType::Rgba16 } else { ExtendedColorType::Rgb16 }, opts, false)
+            put(PngEncoder::new(file), &bytes, w, h, if alpha { ExtendedColorType::Rgba16 } else { ExtendedColorType::Rgb16 }, opts, false)
         }
         ("jpg" | "jpeg", _) => {
             put(image::codecs::jpeg::JpegEncoder::new_with_quality(file, 95), &to_rgb8(img, opts.round8), w, h, ExtendedColorType::Rgb8, opts, true)
@@ -149,5 +171,5 @@ where
 pub fn save_gray16(p: &Plane16, path: &Path) -> Result<()> {
     let img = ImageBuffer::<Luma<u16>, _>::from_raw(p.w as u32, p.h as u32, p.data.clone()).context("plane size")?;
     let format = image::ImageFormat::from_path(path)?;
-    write_atomic(path, |mut file| img.write_to(&mut file, format).with_context(|| format!("writing {}", path.display())))
+    write_atomic(path, |file| img.write_to(file, format).with_context(|| format!("writing {}", path.display())))
 }

@@ -159,21 +159,63 @@ pub fn groups_sheet(card: &Card, groups: &[usize], per_group: usize) -> Result<(
 
 /// Everything readable about files: stackrr's reader, and exiftool's full dump when asked and
 /// installed.
-pub fn metadata(paths: &[PathBuf], exiftool: bool) -> Result<Value> {
+pub fn metadata(paths: &[PathBuf], exiftool: bool, p: &Reporter) -> Result<Value> {
     let mut out = Vec::new();
-    for p in paths {
-        let m = stackrr_app::card::meta::read(p, true)?;
+    for path in paths {
+        let m = stackrr_app::card::meta::read(path, true)?;
         let mut v = serde_json::to_value(&m)?;
         if exiftool {
-            let dump = std::process::Command::new("exiftool").args(["-j", "-n", "-G1", "-a"]).arg(p).output();
-            v["exiftool"] = match dump {
-                Ok(o) if o.status.success() => serde_json::from_slice::<Value>(&o.stdout).map(|j| j[0].clone()).unwrap_or(Value::Null),
-                _ => json!("exiftool is not installed"),
-            };
+            v["exiftool"] = exiftool_dump(std::ffi::OsStr::new("exiftool"), path, EXIFTOOL_LIMIT, p);
         }
         out.push(v);
     }
     Ok(json!(out))
+}
+
+/// How long exiftool may read one file.
+const EXIFTOOL_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// `program`'s JSON dump of `path` (exiftool's), or why there is none. A run longer than `limit` or
+/// a canceled request stops it.
+fn exiftool_dump(program: &std::ffi::OsStr, path: &std::path::Path, limit: std::time::Duration, p: &Reporter) -> Value {
+    use stackrr_core::Progress;
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    let spawned =
+        Command::new(program).args(["-j", "-n", "-G1", "-a"]).arg(path).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
+    let mut child = match spawned {
+        Ok(c) => c,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return json!("exiftool is not installed"),
+        Err(e) => return json!(format!("exiftool did not start: {e}")),
+    };
+    // read on a thread so a long dump cannot fill the pipe and stall exiftool
+    let reader = child.stdout.take().map(|mut out| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            out.read_to_end(&mut bytes).map(|_| bytes)
+        })
+    });
+    let t0 = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if t0.elapsed() < limit && !p.is_cancelled() => std::thread::sleep(std::time::Duration::from_millis(20)),
+            Ok(None) => {
+                // the reader thread ends when the pipe closes
+                let _ = child.kill();
+                let _ = child.wait();
+                return json!(format!("exiftool took longer than {} s and was stopped", limit.as_secs()));
+            }
+            Err(e) => return json!(format!("exiftool: {e}")),
+        }
+    };
+    if !status.success() {
+        return json!(format!("exiftool could not read the file ({status})"));
+    }
+    match reader.map(|r| r.join()) {
+        Some(Ok(Ok(bytes))) => serde_json::from_slice::<Value>(&bytes).map_or(Value::Null, |j| j[0].clone()),
+        _ => json!("exiftool's output could not be read"),
+    }
 }
 
 /// Frame numbers folded into ranges: "3, 7-9, 12".
@@ -234,4 +276,37 @@ pub fn check_groups(card: &Card, groups: &[usize], p: &Reporter) -> Result<Value
         "rows": rows,
         "note": "frame numbers count within each group, as open_stack and preview use them. suggested lists frames by kind: exclude (sharpest nowhere at an end, flash), check (disagrees with a neighbor, blurred or duplicate), small_area (sharpest nowhere else but the only sharp source of a small part, often an antenna tip or a leg: keep it unless it hurts, open_stack names the place). On embedded previews faint thin parts are often missed: before leaving out end frames listed as exclude, open_stack checks them on developed previews. previews: embedded are the camera's JPEGs (still below 7.5 %, moved above 16 %), developed are raws developed like the result (5 %, 12 %), open_stack measures on those",
     }))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// exiftool that hangs is stopped, and a failing or missing one is named as such.
+    #[test]
+    fn exiftool_is_stopped_and_its_failures_named() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("stackrr-exiftool-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = |name: &str, body: &str| {
+            let p = dir.join(name);
+            std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        };
+        let (slow, fails, works) = (fake("slow", "exec sleep 30"), fake("fails", "exit 1"), fake("works", "echo '[{\"Make\": \"X\"}]'"));
+        let (file, r) = (dir.join("x.ORF"), Reporter::quiet());
+        let t0 = Instant::now();
+        let stopped = exiftool_dump(slow.as_os_str(), &file, Duration::from_millis(300), &r);
+        let elapsed = t0.elapsed();
+        let failed = exiftool_dump(fails.as_os_str(), &file, Duration::from_secs(10), &r);
+        let dump = exiftool_dump(works.as_os_str(), &file, Duration::from_secs(10), &r);
+        let missing = exiftool_dump(std::ffi::OsStr::new("stackrr-no-such-program"), &file, Duration::from_secs(10), &r);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(elapsed < Duration::from_secs(10) && stopped.as_str().is_some_and(|s| s.contains("took longer")), "{stopped} after {elapsed:?}");
+        assert!(failed.as_str().is_some_and(|s| s.contains("could not read")), "{failed}");
+        assert_eq!(dump["Make"], "X");
+        assert_eq!(missing, "exiftool is not installed");
+    }
 }

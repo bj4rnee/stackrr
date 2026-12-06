@@ -355,7 +355,8 @@ fn cr3_boxes<R: Read + Seek>(f: &mut R, start: u64, end: u64, depth: usize, out:
             0 => (end - off, 8),
             s => (s, 8),
         };
-        if size < header || off + size > end {
+        // `off + size` may wrap around for a broken 64-bit size
+        if size < header || size > end - off {
             break;
         }
         let (body, stop) = (off + header, off + size);
@@ -587,6 +588,20 @@ mod tests {
             let img = image::load_from_memory_with_format(&buf, image::ImageFormat::Jpeg).unwrap();
             assert_eq!((img.width(), img.height()), (big.w, big.h), "{}", p.display());
         }
+    }
+
+    /// A box whose 64-bit size runs past the end of everything ends the walk.
+    #[test]
+    fn cr3_boxes_with_huge_sizes_end() {
+        let mut file = vec![0, 0, 0, 24];
+        file.extend(b"ftypcrx \0\0\0\x01crx isom");
+        file.extend([0, 0, 0, 1]);
+        file.extend(b"free");
+        file.extend((u64::MAX - 23).to_be_bytes());
+        file.extend([0; 64]);
+        let mut boxes = Cr3::default();
+        cr3_boxes(&mut std::io::Cursor::new(&file), 0, file.len() as u64, 0, &mut boxes).unwrap();
+        assert!(boxes.cmt1.is_none() && boxes.previews.is_empty());
     }
 
     #[test]
