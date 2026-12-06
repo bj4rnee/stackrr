@@ -8,7 +8,7 @@ use crate::theme;
 use crate::viewer::{FULL_UV, Layer};
 use eframe::egui::{self, Align2, Color32, FontId, Rect, Response, Sense, Stroke, StrokeKind, TextureHandle, Ui, pos2, vec2};
 use stackrr_app::render::Rendered;
-use stackrr_core::{Plane16, Stage, Warning};
+use stackrr_core::{Plane16, Stage, Transform, Warning};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -61,6 +61,8 @@ pub struct Output {
     pub assembly: Option<crate::assembly::Assembly>,
     /// Strokes from a project, painted once the render and its sources are ready.
     pub restore: Option<Vec<crate::retouch::StrokeRecord>>,
+    /// Transforms from a project, used by the render instead of aligning.
+    pub transforms: Option<Vec<Transform>>,
 }
 
 impl Done {

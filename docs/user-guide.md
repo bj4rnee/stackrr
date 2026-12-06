@@ -14,6 +14,7 @@ are written for macOS. On Windows and Linux, use Ctrl for ⌘ and Alt for ⌥.
 - [Projects](#projects)
 - [3D view](#3d-view)
 - [Command line](#command-line)
+- [AI agents (MCP)](#ai-agents-mcp)
 - [Keyboard shortcuts](#keyboard-shortcuts)
 - [Troubleshooting](#troubleshooting)
 
@@ -76,6 +77,10 @@ A few starting points:
   to around 8
 - For specks in a B result, raise **Smoothing**
 - For grain in smooth backgrounds with D, raise **Smoothing**
+
+**Halo reduction** (C and D, experimental, off by default) takes the broad tones near edges from
+the frame where the edge is sharp. It can reduce glows and dark rims along edges, but results vary
+between stacks, some get worse, and renders take longer. Compare with and without it.
 
 **B legacy** merges the depth map at full resolution. It's fast but can show artifacts on smooth
 backgrounds. Turn it on under **Settings** (⌘,) with **Show Method B legacy**.
@@ -153,6 +158,9 @@ blurry background. Retouching fixes that by hand. Select a render in the strip a
 | **Copy** | Paints from the selected source frame into the result |
 | **Clone** | Copies from another spot of the result. ⌥-click sets the source spot |
 | **Erase** | Brings back the result as rendered |
+| **Detail** | Adds fine detail from the selected source frame where it's sharper. Keeps the result's tones |
+
+`Copy` with a small brush size is the best fix for smears, ghost edges and halos! Start with this brush type first.
 
 - **Size** is the brush diameter, 4 to 600 px
 - **Hardness** goes from a soft edge (0) to a hard one (100)
@@ -244,6 +252,7 @@ Inputs are images or folders, stacked in file name order. The output's extension
 | `--dng` | `mosaic` | `mosaic` or `linear` |
 | `--raw-merge` | `demosaiced` | `planes` is the fast merge of the Bayer channels |
 | `--no-hot-pixels` | | Keep hot and dead pixels in raw stacks |
+| `--halo-reduction` | | Methods C and D, experimental. Can reduce halos, results vary |
 | `--warp-kernel` | `cubic`, `lanczos3` for raws | Interpolation used to move the frames |
 | `--depth-out <file>` | | Write the depth map |
 | `--transforms-out <file>` | | Write the alignment as JSON |
@@ -259,6 +268,54 @@ Inputs are images or folders, stacked in file name order. The output's extension
 won't need it for your photos.
 
 `stackrr compare` prints MAE, RMSE and PSNR between two images and can write a difference image.
+
+## AI agents (MCP)
+
+`stackrr mcp` serves stackrr's tools to AI agents over [MCP](https://modelcontextprotocol.io). An
+agent can sort shots on a memory card into brackets, flag odd frames (e.g. flash didn't fire, focus
+didn't move, a frame unlike its neighbors), try methods on previews, render, retouch, export and
+copy brackets into an archive.
+
+Use the command line tool to invoke the MCP,
+`stackrr.exe` or `stackrr` next to the app on Windows and Linux. On macOS run it once in Terminal
+(`/path/to/stackrr --version`) and allow it under **System Settings > Privacy & Security**, as for
+the app.
+
+Claude Code:
+
+```sh
+claude mcp add stackrr -- /path/to/stackrr mcp --allow ~/Pictures/brackets --out ~/Pictures/stacked
+```
+
+Claude Desktop, Codex, LM Studio and other clients take the same command in their config. Use full
+paths there, `~` is not expanded:
+
+```json
+{
+  "mcpServers": {
+    "stackrr": {
+      "command": "/Users/you/bin/stackrr",
+      "args": ["mcp", "--allow", "/Users/you/Pictures/brackets", "--out", "/Users/you/Pictures/stacked"]
+    }
+  }
+}
+```
+
+| Option | Default | What it does |
+| ------ | ------- | ------------ |
+| `--allow <folder>` | | Lets the agent read this folder. Repeat for more |
+| `--out <folder>` | `Pictures/stackrr` in your home | Where results go unless the agent names a folder |
+| `--write <folder>` | | Also lets the agent write here, for example into your archive. Repeat for more |
+| `--threads` | all cores | Worker threads |
+
+The agent reads only camera cards and the `--allow`, `--out` and `--write` folders. It writes only
+to `--out` and `--write`, never to a camera card. Hidden files and, on macOS, your Library folder
+stay unread, also inside an allowed folder.
+
+Three prompts get an agent started: `sort_card` finds the brackets and odd frames without stacking,
+`stack_card` stacks every bracket on a card, `archive_card` copies the brackets into an archive with
+notes and a project per bracket. With [exiftool](https://exiftool.org) installed, the agent can also
+read every tag of a file.
 
 ## Keyboard shortcuts
 
@@ -324,8 +381,8 @@ camera should work but doesn't.
 **Method B looks patchy.** Check that the frames are in focus order. Sort by name or capture time
 in the **Selection** menu.
 
-**Halos around the subject.** Try Method D with higher smoothing, raise the radius with A or B, or
-paint the area from a single frame in **Retouch**.
+**Halos around the subject.** Try Method D with higher smoothing, raise the radius with A or B, try
+**Halo reduction** with C or D, or paint the area from a single frame in **Retouch**.
 
 **Dotted lines in a raw stack.** Make sure **Fix hot pixels** is on.
 

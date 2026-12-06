@@ -34,6 +34,8 @@ pub struct Live {
     due: Option<Instant>,
     running: Option<(u64, Cancel)>,
     pub result: Option<LiveResult>,
+    /// Why preview of current request failed
+    pub error: Option<String>,
 }
 
 impl LiveResult {
@@ -98,6 +100,8 @@ pub struct App {
     quit: Option<bool>,
     /// Outputs of an opened project, rendered once its sources are loaded.
     pending_project: Vec<PendingOutput>,
+    /// Outputs to remove once confirmed, because some of them have unsaved retouching.
+    removing: Option<Vec<usize>>,
     /// A message that stays until it is dismissed: title and text.
     pub alert: Option<(String, String)>,
     title: Option<String>,
@@ -128,7 +132,7 @@ impl App {
             next_output: 1,
             shown: Shown::Live,
             view: View::default(),
-            live: Live { generation: 0, requested: None, due: None, running: None, result: None },
+            live: Live { generation: 0, requested: None, due: None, running: None, result: None, error: None },
             brush: Brush::default(),
             show_depth: false,
             show_source_map: false,
@@ -143,6 +147,7 @@ impl App {
             saves: 0,
             quit: None,
             pending_project: Vec::new(),
+            removing: None,
             alert: None,
             title: None,
             #[cfg(target_os = "macos")]
@@ -200,6 +205,8 @@ impl App {
         self.session = Some(session);
         self.live.result = None;
         self.live.requested = None;
+        self.live.error = None;
+        self.pending_project.clear();
         self.shown = Shown::Live;
         self.view.fit = true;
         self.mode = Mode::Stack;
@@ -250,7 +257,7 @@ impl App {
         let cancel = Cancel::default();
         let assembly = self.live.assembly(&keys);
         let mut params = settings.params();
-        params.transforms = transforms;
+        params.transforms = transforms.clone();
         self.jobs.render(RenderJob {
             id,
             files: files.clone(),
@@ -263,7 +270,7 @@ impl App {
             cancel: cancel.clone(),
         });
         let (session, state) = (s.id, OutputState::Queued);
-        self.outputs.push(Output { id, session, settings, files, frames: keys, state, saved: false, cancel, assembly, restore: None });
+        self.outputs.push(Output { id, session, settings, files, frames: keys, state, saved: false, cancel, assembly, restore: None, transforms });
         self.shown = Shown::Output(id);
         Some(id)
     }
@@ -276,10 +283,23 @@ impl App {
             .iter()
             .filter(|o| o.session == s.id)
             .filter_map(|o| {
-                let d = o.done()?;
                 let frames = o.frames.iter().filter_map(|&k| s.position(k)).collect();
-                Some(ProjectOutput { settings: o.settings.clone(), frames, transforms: d.result.transforms.clone(), strokes: d.edits.records() })
+                // strokes of an opened project that are not painted yet, then the ones painted since
+                let waiting = o.restore.clone().unwrap_or_default();
+                let (transforms, strokes) = match o.done() {
+                    Some(d) => (d.result.transforms.clone(), [waiting, d.edits.records()].concat()),
+                    // an output of an opened project that is not rendered yet, kept as the project has it
+                    None if o.saved => (o.transforms.clone().unwrap_or_default(), waiting),
+                    None => return None,
+                };
+                Some(ProjectOutput { settings: o.settings.clone(), frames, transforms, strokes })
             })
+            .chain(self.pending_project.iter().map(|p| ProjectOutput {
+                settings: p.settings.clone(),
+                frames: p.keys.iter().filter_map(|&k| s.position(k)).collect(),
+                transforms: p.transforms.clone().unwrap_or_default(),
+                strokes: p.strokes.clone(),
+            }))
             .collect();
         let project = Project {
             version: 1,
@@ -416,7 +436,10 @@ impl App {
                 }
                 match result {
                     Ok(r) => self.install_preview(ctx, *r),
-                    Err(e) => self.notify(format!("Preview failed: {e}"), true),
+                    Err(e) => {
+                        self.live.error = Some(e.to_string());
+                        self.notify(format!("Preview failed: {e}"), true);
+                    }
                 }
             }
             Msg::Progress { id, stage, fraction } => {
@@ -547,6 +570,7 @@ impl App {
                 self.shown = Shown::Live;
             }
             self.live.requested = Some(key);
+            self.live.error = None;
             self.live.generation += 1;
             self.live.due = Some(Instant::now() + Duration::from_millis(90));
         }
@@ -960,7 +984,8 @@ impl App {
         if s.is_loading() {
             parts.push(format!("Loading {} of {}", s.loaded(), s.sources.len()));
         } else {
-            parts.push(format!("{} sources, {} checked", s.sources.len(), s.enabled().len()));
+            let n = s.sources.len();
+            parts.push(format!("{n} {}, {} checked", if n == 1 { "source" } else { "sources" }, s.enabled().len()));
         }
         let failed = s.sources.iter().filter(|x| matches!(x.state, SourceState::Failed(_))).count();
         if failed > 0 {
@@ -1007,27 +1032,13 @@ impl App {
                 self.shown = s;
             }
             Some(Action::Save(id)) => crate::panels::save_dialog(self, id),
-            Some(Action::Remove(id)) => {
-                if let Some(o) = self.outputs.iter().find(|o| o.id == id) {
-                    o.cancel.cancel();
-                }
-                self.outputs.retain(|o| o.id != id);
-                if self.shown == Shown::Output(id) {
-                    self.shown = Shown::Live;
-                }
-            }
+            Some(Action::Remove(id)) => self.ask_remove(vec![id]),
             Some(Action::Cancel(id)) => {
                 if let Some(o) = self.outputs.iter().find(|o| o.id == id) {
                     o.cancel.cancel();
                 }
             }
-            Some(Action::RemoveAll) => {
-                for o in &self.outputs {
-                    o.cancel.cancel();
-                }
-                self.outputs.clear();
-                self.shown = Shown::Live;
-            }
+            Some(Action::RemoveAll) => self.ask_remove(self.outputs.iter().map(|o| o.id).collect()),
             None => {}
         }
     }
@@ -1045,6 +1056,41 @@ impl App {
         });
         if modal.inner || modal.should_close() {
             self.alert = None;
+        }
+    }
+
+    /// Remove the outputs `ids`, after asking if any of them has unsaved retouching.
+    fn ask_remove(&mut self, ids: Vec<usize>) {
+        if self.outputs.iter().any(|o| ids.contains(&o.id) && o.unsaved_retouch()) {
+            self.removing = Some(ids);
+        } else {
+            self.remove_outputs(&ids);
+        }
+    }
+
+    fn remove_outputs(&mut self, ids: &[usize]) {
+        for o in self.outputs.iter().filter(|o| ids.contains(&o.id)) {
+            o.cancel.cancel();
+        }
+        self.outputs.retain(|o| !ids.contains(&o.id));
+        if matches!(self.shown, Shown::Output(id) if ids.contains(&id)) {
+            self.shown = Shown::Live;
+        }
+    }
+
+    /// Asks before removing outputs with unsaved retouching.
+    fn confirm_remove(&mut self, ctx: &egui::Context) {
+        let Some(ids) = &self.removing else { return };
+        let retouched: Vec<usize> = self.outputs.iter().filter(|o| ids.contains(&o.id) && o.unsaved_retouch()).map(|o| o.id).collect();
+        let what = if ids.len() == 1 { "the output" } else { "all outputs" };
+        let text = format!("{} retouching that is not saved. Removing {what} loses it.", outputs_have(&retouched));
+        match ask(ctx, "remove", "Unsaved retouching", &text, "Remove Anyway", "Cancel") {
+            Some(true) => {
+                let ids = self.removing.take().unwrap_or_default();
+                self.remove_outputs(&ids);
+            }
+            Some(false) => self.removing = None,
+            None => {}
         }
     }
 
@@ -1070,35 +1116,17 @@ impl App {
             [one] => lines.push(format!("{} is not written yet. Quitting now leaves it incomplete.", one.name)),
             many => lines.push(format!("{} files are not written yet. Quitting now leaves them incomplete.", many.len())),
         }
-        match retouched.as_slice() {
-            [] => {}
-            [one] => lines.push(format!("Output {one} has retouching that is not saved. Quitting now loses it.")),
-            [rest @ .., last] => {
-                let rest: Vec<String> = rest.iter().map(ToString::to_string).collect();
-                lines.push(format!("Outputs {} and {last} have retouching that is not saved. Quitting now loses it.", rest.join(", ")));
-            }
+        if !retouched.is_empty() {
+            lines.push(format!("{} retouching that is not saved. Quitting now loses it.", outputs_have(&retouched)));
         }
         let (title, keep) = if self.saving.is_empty() { ("Unsaved retouching", "Cancel") } else { ("Still saving", "Keep Saving") };
-        let modal = egui::Modal::new(egui::Id::unique("quit")).show(ctx, |ui| {
-            ui.set_width(340.0);
-            ui.label(RichText::new(title).size(15.0).strong().color(theme::TEXT));
-            ui.add_space(6.0);
-            ui.label(RichText::new(lines.join("\n\n")).color(theme::TEXT_DIM));
-            ui.add_space(12.0);
-            // The safe choice on the right, where macOS puts the default button.
-            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                let keep = ui.add(egui::Button::new(RichText::new(keep).strong())).clicked();
-                let quit = ui.button("Quit Anyway").clicked();
-                (quit, keep)
-            })
-            .inner
-        });
-        let (quit, keep) = modal.inner;
-        if quit {
-            self.quit = Some(true);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        } else if keep || modal.should_close() {
-            self.quit = None;
+        match ask(ctx, "quit", title, &lines.join("\n\n"), "Quit Anyway", keep) {
+            Some(true) => {
+                self.quit = Some(true);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Some(false) => self.quit = None,
+            None => {}
         }
     }
 
@@ -1107,6 +1135,45 @@ impl App {
         if !dropped.is_empty() {
             self.open(dropped);
         }
+    }
+}
+
+/// "Output 2 has" or "Outputs 1, 2 and 3 have".
+fn outputs_have(ids: &[usize]) -> String {
+    match ids {
+        [] => String::new(),
+        [one] => format!("Output {one} has"),
+        [rest @ .., last] => {
+            let rest: Vec<String> = rest.iter().map(ToString::to_string).collect();
+            format!("Outputs {} and {last} have", rest.join(", "))
+        }
+    }
+}
+
+/// A dialog that asks before something that loses work: `Some(true)` for `act`, `Some(false)` for
+/// `keep` or a dismissed dialog, `None` while it waits.
+fn ask(ctx: &egui::Context, id: &str, title: &str, text: &str, act: &str, keep: &str) -> Option<bool> {
+    let modal = egui::Modal::new(egui::Id::unique(id)).show(ctx, |ui| {
+        ui.set_width(340.0);
+        ui.label(RichText::new(title).size(15.0).strong().color(theme::TEXT));
+        ui.add_space(6.0);
+        ui.label(RichText::new(text).color(theme::TEXT_DIM));
+        ui.add_space(12.0);
+        // The safe choice on the right, where macOS puts the default button.
+        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+            let keep = ui.add(egui::Button::new(RichText::new(keep).strong())).clicked();
+            let act = ui.button(act).clicked();
+            (act, keep)
+        })
+        .inner
+    });
+    let (act, keep) = modal.inner;
+    if act {
+        Some(true)
+    } else if keep || modal.should_close() {
+        Some(false)
+    } else {
+        None
     }
 }
 
@@ -1233,6 +1300,7 @@ impl eframe::App for App {
         if self.mode != Mode::View3d && !self.view3d.is_idle() {
             self.view3d.leave();
         }
+        self.confirm_remove(&ctx);
         self.confirm_quit(&ctx);
         self.show_alert(&ctx);
 

@@ -7,7 +7,7 @@ use crate::session::SourceState;
 use crate::settings::Layout;
 use crate::theme;
 use crate::viewer::{self, Layer};
-use eframe::egui::{self, Align2, Color32, FontId, Id, Key, Pos2, Rect, RichText, Stroke, Ui, pos2, vec2};
+use eframe::egui::{self, Color32, FontId, Id, Key, Pos2, Rect, RichText, Stroke, Ui, pos2, vec2};
 use stackrr_core::depth::{frame_at, frame_code};
 use stackrr_core::retouch::Point;
 
@@ -73,7 +73,12 @@ pub fn centered_note(ui: &Ui, pane: Rect, text: &str, spinner: bool) {
         }
         ui.ctx().request_repaint();
     }
-    p.text(pane.center() + vec2(0.0, 6.0), Align2::CENTER_CENTER, text, FontId::proportional(13.0), theme::TEXT_DIM);
+    // long errors wrap inside the pane
+    let mut job = egui::text::LayoutJob::simple(text.to_owned(), FontId::proportional(13.0), theme::TEXT_DIM, (pane.width() - 48.0).max(120.0));
+    job.halign = egui::Align::Center;
+    let galley = p.layout_job(job);
+    let at = pane.center() + vec2(0.0, 6.0 - galley.size().y / 2.0);
+    p.galley(at, galley, theme::TEXT_DIM);
 }
 
 pub fn show(app: &mut App, ui: &mut Ui) {
@@ -285,7 +290,10 @@ fn paint_output(app: &mut App, ui: &mut Ui, pane: Rect) {
                 None if app.session.as_ref().is_some_and(|s| !s.is_loading() && s.enabled().len() < 2) => {
                     centered_note(ui, pane, "Select at least two input frames", false)
                 }
-                None => centered_note(ui, pane, "Preparing preview…", true),
+                None => match &app.live.error {
+                    Some(e) => centered_note(ui, pane, &format!("Preview failed: {e}"), false),
+                    None => centered_note(ui, pane, "Preparing preview…", true),
+                },
             }
         }
         Shown::Output(id) => {

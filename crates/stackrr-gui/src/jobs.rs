@@ -256,9 +256,15 @@ impl Jobs {
     ) {
         self.spawn("preview", move |tx| {
             let t0 = Instant::now();
+            // sources failed to load have no frame, then frame numbers do not index `files`
+            let named = frames.len() == files.len();
             let result = stack(&ArcSource(frames), &params, &cancel);
             let result = match result {
                 Err(stackrr_core::Error::Cancelled) => return,
+                Err(stackrr_core::Error::SizeMismatch { frame, expected, found }) if named => {
+                    let name = files[frame].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    Err(format!("{name} is {}\u{d7}{}, the first frame {}\u{d7}{}", found.0, found.1, expected.0, expected.1))
+                }
                 Err(e) => Err(e.to_string()),
                 Ok(out) => {
                     let levels = display::levels(display::color_image(&out.image, &transform), 64);

@@ -31,12 +31,13 @@ edit like any other raw file in your preferred editor.
 - **Four stacking methods**
 - **Raw stacks saved as DNG** in sensor's color mosaic.
 - **Alignment** that handles focus breathing and handheld rotation
-- **Retouching** with 3 brush tools
+- **Retouching** with 4 brush tools
 - **Exports** to TIFF, PNG and JPEG in 8 or 16 bit with color profile and EXIF
 - **Animations** created from stacking process
 - **3D view** of the stack as an interactive relief + red-cyan 3d glasses mode
 - **Project files** that keep sources, settings, alignment and brush strokes
 - **Command line tool** for scripts and batch work
+- **AI agents (MCP)** sort and group a memory card, stack and retouch through stackrr's MCP server
 - **Quick renders**, about 8 seconds for 30 raw frames from a 20 MP camera on an M5 MacBook. Yes, stackrr really is that fast.
 
 https://github.com/user-attachments/assets/83aadd53-d6b0-4e2b-a9d2-0bb09d8997a9
@@ -121,6 +122,19 @@ stackrr compare a.tif b.tif --diff diff.png
 ```
 
 `stackrr stack --help` lists every option.
+
+## AI agents
+
+`stackrr mcp` lets an AI agent work with stackrr: sort the shots on a memory card into brackets,
+flag odd frames, pick a method, render, retouch and export. It works with any
+[MCP](https://modelcontextprotocol.io) client, such as Claude Code, Claude Desktop, Codex or LM Studio.
+
+```sh
+claude mcp add stackrr -- /path/to/stackrr mcp --allow ~/Pictures/brackets --out ~/Pictures/stacked
+```
+
+The agent reads camera cards and the folders you name with `--allow`. It writes only to `--out` and
+`--write`. More in the [user guide](docs/user-guide.md#ai-agents-mcp).
 
 ## Cameras and files
 
