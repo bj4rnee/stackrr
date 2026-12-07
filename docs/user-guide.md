@@ -36,6 +36,9 @@ careful handheld shooting.
 Open a folder with **File > Open Folder** (⌘O), pick single files with **Open Images** (⇧⌘O), or
 drop a folder or files onto the window.
 
+On Linux with Wayland (KDE Plasma, GNOME), drag and drop [doesn't work](https://github.com/rust-windowing/winit/issues/1881). Start it under
+XWayland with `env -u WAYLAND_DISPLAY ./stackrr-gui` to use it, or open the folder from the menu.
+
 stackrr reads JPEG, PNG and TIFF in 8 or 16 bit, and raw files from cameras with a 2x2 Bayer
 sensor. If a folder holds raw files plus JPEGs or TIFFs with the same names, stackrr takes the raw
 files and leaves the others out. Raw and non-raw files you pick by hand can't go into the same
@@ -254,7 +257,7 @@ Inputs are images or folders, stacked in file name order. The output's extension
 | `--no-hot-pixels` | | Keep hot and dead pixels in raw stacks |
 | `--halo-reduction` | | Methods C and D, experimental. Can reduce halos, results vary |
 | `--warp-kernel` | `cubic`, `lanczos3` for raws | Interpolation used to move the frames |
-| `--depth-out <file>` | | Write the depth map |
+| `--depth-out <file>` | | Write the depth map, 16-bit `.tif` or `.png` (half resolution for raw stacks) |
 | `--transforms-out <file>` | | Write the alignment as JSON |
 | `--transforms-in <file>` | | Reuse a saved alignment |
 | `--layers-out <folder>` | | Write the aligned frames as layers |

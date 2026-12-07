@@ -31,8 +31,22 @@ fn split(rect: Rect, layout: Layout) -> (Option<Rect>, Rect, Option<Rect>) {
     }
 }
 
+/// Whether files dropped on the window reach us. winit 0.30 has no drag and drop on Wayland,
+/// the backend it takes whenever a Wayland display is set. Under XWayland drops work.
+pub fn drops_work() -> bool {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        !["WAYLAND_DISPLAY", "WAYLAND_SOCKET"].iter().any(|v| std::env::var_os(v).is_some_and(|x| !x.is_empty()))
+    }
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    {
+        true
+    }
+}
+
 fn empty_state(app: &mut App, ui: &mut Ui, rect: Rect) {
     let hovering = ui.input(|i| !i.raw.hovered_files.is_empty());
+    let drops = drops_work();
     let zone = Rect::from_center_size(rect.center(), vec2(440.0, 260.0).min(rect.size() - vec2(40.0, 40.0)));
     let stroke = Stroke::new(1.5, if hovering { theme::accent() } else { theme::BORDER });
     ui.painter().rect(
@@ -46,7 +60,7 @@ fn empty_state(app: &mut App, ui: &mut Ui, rect: Rect) {
     child.add_space(18.0);
     child.label(icons::rich(Icon::Layers, 40.0).color(theme::TEXT_DIM));
     child.add_space(10.0);
-    child.label(RichText::new("Drop a folder or images here").size(18.0).color(theme::TEXT));
+    child.label(RichText::new(if drops { "Drop a folder or images here" } else { "Open a folder or images" }).size(18.0).color(theme::TEXT));
     child.label(RichText::new("JPEG, PNG, TIFF or camera raws of one focus stack").color(theme::TEXT_DIM));
     child.add_space(14.0);
     child.horizontal(|ui| {
@@ -59,6 +73,10 @@ fn empty_state(app: &mut App, ui: &mut Ui, rect: Rect) {
             app.open_dialog(false);
         }
     });
+    // if !drops {
+    //     child.add_space(10.0);
+    //     child.label(RichText::new("Drag & drop needs X11 on Wayland: start stackrr with env -u WAYLAND_DISPLAY").size(11.0).color(theme::TEXT_DIM));
+    // }
 }
 
 pub fn centered_note(ui: &Ui, pane: Rect, text: &str, spinner: bool) {

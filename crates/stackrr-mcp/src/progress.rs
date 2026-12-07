@@ -50,7 +50,7 @@ impl Reporter {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl Reporter {
     /// A reporter that sends nothing and is never canceled.
     pub fn quiet() -> Self {

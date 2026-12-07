@@ -254,13 +254,14 @@ fn mount_point(path: &Path) -> Option<PathBuf> {
     path.ancestors().last().map(Path::to_path_buf)
 }
 
-/// Where removable media and network shares show up.
+/// Where removable media and network shares show up. Not `/mnt` on Linux: fixed disks, backups
+/// and NAS shares are mounted there (a phone backup with `DCIM` on top is no card), `--allow` adds them.
 #[cfg(unix)]
 fn volume_roots() -> Vec<PathBuf> {
     #[cfg(target_os = "macos")]
     let v: Vec<PathBuf> = vec!["/Volumes".into()];
     #[cfg(not(target_os = "macos"))]
-    let v: Vec<PathBuf> = vec!["/media".into(), "/run/media".into(), "/mnt".into()];
+    let v: Vec<PathBuf> = vec!["/media".into(), "/run/media".into()];
     v.into_iter().filter_map(|p| std::fs::canonicalize(p).ok()).collect()
 }
 

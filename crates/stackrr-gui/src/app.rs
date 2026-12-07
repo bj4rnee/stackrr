@@ -979,7 +979,14 @@ impl App {
     }
 
     fn status_text(&self) -> String {
-        let Some(s) = &self.session else { return "Open a folder or drop a focus bracket on the window".into() };
+        let Some(s) = &self.session else {
+            return if crate::canvas::drops_work() {
+                "Open a folder or drop a focus bracket on the window"
+            } else {
+                "Open a folder with a focus bracket"
+            }
+            .into();
+        };
         let mut parts = Vec::new();
         if s.is_loading() {
             parts.push(format!("Loading {} of {}", s.loaded(), s.sources.len()));

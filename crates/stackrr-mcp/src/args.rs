@@ -433,7 +433,8 @@ pub struct ExportArgs {
     pub dir: Option<String>,
     /// File name, default <first frame>_<settings>
     pub name: Option<String>,
-    /// Replace existing files, default false
+    /// Replace existing files, default false.
+    /// Projects output was exported to or opened from updated anyway.
     pub overwrite: Option<bool>,
 }
 

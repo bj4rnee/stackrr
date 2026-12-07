@@ -747,6 +747,7 @@ pub struct ExportJob<'a> {
     pub dir: &'a Path,
     pub name: Option<&'a str>,
     pub overwrite: bool,
+    pub default_parts: bool,
 }
 
 /// Write the parts of an output: the image, a project with `others` (the stack's other outputs),
@@ -790,11 +791,23 @@ pub fn export(
         }
     }
     ensure!(!parts.is_empty(), "nothing to write, give parts");
+    // project this output was saved to or opened from has ownership. Writing again updates.
+    let ours =
+        |t: &Path| out.saved.as_ref().is_some_and(|(_, s)| matches!((std::fs::canonicalize(s), std::fs::canonicalize(t)), (Ok(a), Ok(b)) if a == b));
+    let mut kept = None;
     for &part in &parts {
         let t = target(part);
-        if t.exists() && !job.overwrite {
-            bail!("{} exists, pass overwrite or another name", t.display());
+        if !t.exists() || job.overwrite || (part == PartArg::Project && ours(&t)) {
+            continue;
         }
+        if part == PartArg::Project && job.default_parts {
+            kept = Some(t);
+            continue;
+        }
+        bail!("{} exists, pass overwrite or another name", t.display());
+    }
+    if kept.is_some() {
+        parts.retain(|&x| x != PartArg::Project);
     }
     if parts.contains(&PartArg::Transforms) && out.result.transforms.is_empty() {
         bail!("this output was not aligned, it has no transforms");
@@ -848,7 +861,14 @@ pub fn export(
         };
         written.push(entry);
     }
-    Ok((json!({ "written": written, "sources_copied": imported, "seconds": r(t0.elapsed().as_secs_f32(), 1) }), project))
+    let mut json = json!({ "written": written, "sources_copied": imported, "seconds": r(t0.elapsed().as_secs_f32(), 1) });
+    if let Some(k) = kept {
+        json["project_kept"] = json!({
+            "path": k,
+            "note": "a project of another output or session is there, left as it was. It does not hold this output: export parts [\"project\"] with another name, or with overwrite to replace it",
+        });
+    }
+    Ok((json, project))
 }
 
 /// An image cropped to canvas or pixel rectangle `r` with a ruler, or fitted within `side`.

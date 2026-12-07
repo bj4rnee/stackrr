@@ -30,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The golden hashes were recorded on Apple Silicon. Elsewhere those checks skip themselves.
+        # golden hashes were recorded on Apple Silicon, but tested on x86_64 Linux and Windows as well
         os: [macos-latest, ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:

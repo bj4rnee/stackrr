@@ -36,7 +36,11 @@ pub fn create_new(path: &Path) -> Result<File> {
 pub fn write_atomic<T>(path: &Path, write: impl FnOnce(&mut BufWriter<File>) -> Result<T>) -> Result<T> {
     let name = path.file_name().with_context(|| format!("{} has no file name", path.display()))?.to_string_lossy();
     let tmp = path.with_file_name(format!(".{name}.partial"));
-    let mut file = BufWriter::new(create_new(&tmp)?);
+    // hidden one means nothing to the user
+    let mut file = BufWriter::new(create_new(&tmp).with_context(|| match path.parent().filter(|d| !d.as_os_str().is_empty() && !d.is_dir()) {
+        Some(d) => format!("writing {}: the folder {} does not exist", path.display(), d.display()),
+        None => format!("writing {}", path.display()),
+    })?);
     let written = write(&mut file).and_then(|v| {
         // the last buffered bytes go out here: failing to write them is an error, never a short file
         file.into_inner().map_err(|e| e.into_error()).with_context(|| format!("writing {}", tmp.display()))?;

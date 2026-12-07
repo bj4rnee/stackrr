@@ -77,8 +77,8 @@ fn fnv1a(data: &[u16]) -> u64 {
     data.iter().flat_map(|v| v.to_le_bytes()).fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3))
 }
 
-/// Compare the hash of 16-bit samples with `tests/golden.txt`, or record it when blessing. The
-/// hashes hold on the platform they were recorded on.
+/// Compare the hash of 16-bit samples with `tests/golden.txt`, or record it when blessing.
+/// Results are the same on every platform, header only names the one they were recorded on.
 fn check(name: &str, data: &[u16]) {
     let hash = format!("{:016x}", fnv1a(data));
     let path = golden_file();
@@ -92,12 +92,14 @@ fn check(name: &str, data: &[u16]) {
         std::fs::write(&path, format!("# {}\n{}\n", target(), lines.join("\n"))).unwrap();
         return;
     }
-    if text.lines().next() != Some(&format!("# {}", target())) {
-        eprintln!("golden hashes were recorded on another platform, skipping {name}");
-        return;
-    }
+    let recorded = text.lines().next().and_then(|l| l.strip_prefix("# ")).unwrap_or("an unknown platform");
     let expected = text.lines().find_map(|l| l.strip_prefix(&format!("{name} ")));
-    assert_eq!(expected, Some(hash.as_str()), "{name} changed; STACKRR_BLESS=1 records the new result");
+    assert_eq!(
+        expected,
+        Some(hash.as_str()),
+        "{name} changed (recorded on {recorded}, this is {}); STACKRR_BLESS=1 records the new result",
+        target()
+    );
 }
 
 static BLESS: std::sync::Mutex<()> = std::sync::Mutex::new(());

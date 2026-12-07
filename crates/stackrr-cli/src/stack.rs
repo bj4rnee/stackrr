@@ -8,8 +8,8 @@ use stackrr_io::export::{write_animation, write_layers};
 use stackrr_io::transforms::{load_transforms, save_transforms};
 use stackrr_io::{PathSource, SaveOptions, collect_inputs, is_raw_path, read_icc, read_metadata, save_gray16, save_image};
 use stackrr_raw::FrameView;
-use stackrr_raw::{DngOut, RawMerge, stack_raw};
-use std::io::Write;
+use stackrr_raw::{DngOut, RawMerge, RawStack, crop_rect, stack_raw};
+use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Instant;
@@ -106,7 +106,7 @@ pub struct Args {
     /// Alignment limits: horizontal,vertical,rotation,scale,brightness (e.g. 3,3,0,5,1)
     #[arg(long, value_delimiter = ',')]
     align_limits: Option<Vec<f64>>,
-    /// Write the depth map (16-bit gray)
+    /// Write the depth map (16-bit gray .tif or .png, half resolution for raw stacks)
     #[arg(long)]
     depth_out: Option<PathBuf>,
     /// Output bit depth, 8 or 16
@@ -152,18 +152,39 @@ pub struct Args {
     animation_side: usize,
 }
 
+/// Progress on stderr: one line redrawn in place on a terminal and
+/// a line per stage in logs and scripts.
 struct Report {
+    tty: bool,
     last: Mutex<(Option<Stage>, i32)>,
+}
+
+impl Report {
+    fn new() -> Self {
+        Self { tty: std::io::stderr().is_terminal(), last: Mutex::new((None, -1)) }
+    }
+
+    /// End line a terminal shows progress on
+    fn end(&self) {
+        let mut last = self.last.lock().unwrap();
+        if self.tty && last.0.is_some() {
+            eprintln!();
+        }
+        *last = (None, -1);
+    }
 }
 
 impl Progress for Report {
     fn report(&self, stage: Stage, fraction: f32) {
         let pct = (fraction * 100.0) as i32;
         let mut last = self.last.lock().unwrap();
-        if *last != (Some(stage), pct) {
+        if self.tty && *last != (Some(stage), pct) {
             *last = (Some(stage), pct);
-            eprint!("\r  {stage:?} {pct:3}%");
+            eprint!("\r  {:<8} {pct:3}%", format!("{stage:?}"));
             let _ = std::io::stderr().flush();
+        } else if !self.tty && last.0 != Some(stage) {
+            *last = (Some(stage), pct);
+            eprintln!("  {stage:?}");
         }
     }
 }
@@ -201,10 +222,11 @@ fn params(a: &Args) -> Params {
     }
 }
 
-fn report(crop: Option<Rect>, warnings: &[Warning], files: &[PathBuf]) {
-    eprintln!();
-    if let Some(r) = crop {
-        eprintln!("  area covered by all frames: ({}, {}) to ({}, {})", r.x1, r.y1, r.x2, r.y2);
+/// What the stack found: `area` in pixels of the result + warnings.
+fn report(progress: &Report, area: Option<Rect>, warnings: &[Warning], files: &[PathBuf]) {
+    progress.end();
+    if let Some(r) = area {
+        eprintln!("  area covered by all frames: {} × {} at ({}, {})", r.width(), r.height(), r.x1, r.y1);
     }
     for w in warnings {
         match w {
@@ -223,8 +245,10 @@ fn software() -> String {
 }
 
 pub fn run(a: Args) -> Result<()> {
-    if !(1.0..=50.0).contains(&a.radius) || !(1.0..=10.0).contains(&a.smoothing) || !(0.0..=10.0).contains(&a.feathering) {
-        eprintln!("warning: parameters outside the usual ranges (radius 1 to 50, smoothing 1 to 10, feathering 0 to 10)");
+    for (name, v, lo, hi) in [("radius", a.radius, 1.0, 50.0), ("smoothing", a.smoothing, 1.0, 10.0), ("feathering", a.feathering, 0.0, 10.0)] {
+        if !(lo..=hi).contains(&v) {
+            bail!("--{name} {v} is outside {lo} to {hi}");
+        }
     }
     if a.bits != 8 && a.bits != 16 {
         bail!("--bits must be 8 or 16");
@@ -233,7 +257,7 @@ pub fn run(a: Args) -> Result<()> {
         bail!("--align-limits takes five values: horizontal,vertical,rotation,scale,brightness");
     }
     let mut p = params(&a);
-    let files = collect_inputs(&a.inputs)?;
+    let files = unique(collect_inputs(&a.inputs)?);
     if let Some(t) = &a.transforms_in {
         let tf = load_transforms(t)?;
         if tf.frames.len() != files.len() {
@@ -248,16 +272,18 @@ pub fn run(a: Args) -> Result<()> {
     if n_raw > 0 && n_raw != files.len() {
         bail!("mixed raw and non-raw inputs");
     }
-    eprintln!("{} frames, method {} R{} S{} F{}", files.len(), p.method.short(), p.radius, p.smoothing, p.feathering);
+    check_outputs(&a, &files, n_raw > 0)?;
+    let n = files.len();
+    eprintln!("{n} frame{}, method {} R{} S{} F{}", if n == 1 { "" } else { "s" }, p.method.short(), p.radius, p.smoothing, p.feathering);
     let t0 = Instant::now();
-    let progress = Report { last: Mutex::new((None, -1)) };
+    let progress = Report::new();
     if n_raw > 0 {
         run_raw(&a, files, p, &progress)?;
     } else {
         let icc = read_icc(&files[0]);
         let metadata = read_metadata(&files[0]);
         let out = stack(&Prefetch::new(PathSource(files.clone()), 3), &p, &progress)?;
-        report(out.crop, &out.warnings, &files);
+        report(&progress, out.crop, &out.warnings, &files);
         write_transforms(&a, &files, &out.transforms)?;
         let software = software();
         let opts =
@@ -284,7 +310,7 @@ fn run_raw(a: &Args, files: Vec<PathBuf>, mut p: Params, progress: &Report) -> R
         RawMergeArg::Planes => RawMerge::Planes,
     };
     let s = stack_raw(files.clone(), &p, hot, merge, progress)?;
-    report(s.crop, &s.warnings, &files);
+    report(progress, raw_area(&s), &s.warnings, &files);
     if !s.defects.is_empty() {
         eprintln!("  hot and dead pixels fixed: {}", s.defects.len());
     }
@@ -352,6 +378,75 @@ fn export_frames(
 
 fn is_dng(p: &Path) -> bool {
     p.extension().is_some_and(|e| e.eq_ignore_ascii_case("dng"))
+}
+
+/// `files` without repeats: a file given twice, or given and in a folder given, is stacked once (Issue #5)
+fn unique(files: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut seen = std::collections::HashSet::new();
+    files
+        .into_iter()
+        .filter(|f| {
+            let first = seen.insert(f.canonicalize().unwrap_or_else(|_| f.clone()));
+            if !first {
+                eprintln!("  note: {} is given more than once, stacked once", f.display());
+            }
+            first
+        })
+        .collect()
+}
+
+/// Refuse what fails only after the stack (output format, missing folder) or replace a
+/// source frame, before anything loads.
+fn check_outputs(a: &Args, files: &[PathBuf], raw: bool) -> Result<()> {
+    let ext = |p: &Path| p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    match ext(&a.output).as_str() {
+        "tif" | "tiff" | "png" | "jpg" | "jpeg" => {}
+        "dng" if raw => {}
+        "dng" => bail!("{}: DNG needs raw inputs, write .tif, .png or .jpg", a.output.display()),
+        _ => bail!("{}: unsupported output format, write .tif, .png, .jpg{}", a.output.display(), if raw { " or .dng" } else { "" }),
+    }
+    if let Some(d) = &a.depth_out
+        && !matches!(ext(d).as_str(), "tif" | "tiff" | "png")
+    {
+        bail!("--depth-out {}: write .tif or .png", d.display());
+    }
+    if let Some(an) = &a.animation_out
+        && !matches!(ext(an).as_str(), "webp" | "gif")
+    {
+        bail!("--animation-out {}: write .webp or .gif", an.display());
+    }
+    if a.layers_out.is_some() && !matches!(a.layer_format.as_str(), "tif" | "png") {
+        bail!("--layer-format {}: tif or png", a.layer_format);
+    }
+    let sources: Vec<PathBuf> = files.iter().filter_map(|f| f.canonicalize().ok()).collect();
+    for p in [Some(&a.output), a.depth_out.as_ref(), a.transforms_out.as_ref(), a.animation_out.as_ref()].into_iter().flatten() {
+        let dir = p.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        if !dir.is_dir() {
+            bail!("{}: the folder {} does not exist", p.display(), dir.display());
+        }
+        if p.canonicalize().is_ok_and(|c| sources.contains(&c)) {
+            bail!("{} is one of the input frames, write to another file", p.display());
+        }
+    }
+    Ok(())
+}
+
+/// The area covered by all frames of a raw stack in pixels of the developed result: full
+/// resolution, from the camera's crop on, turned like the photo (Issue #5).
+fn raw_area(s: &RawStack) -> Option<Rect> {
+    let c = s.crop?;
+    let cam = crop_rect(&s.first.image);
+    let r = Rect {
+        x1: (2 * c.x1).max(cam.x1) - cam.x1,
+        y1: (2 * c.y1).max(cam.y1) - cam.y1,
+        x2: (2 * c.x2).min(cam.x2) - cam.x1,
+        y2: (2 * c.y2).min(cam.y2) - cam.y1,
+    };
+    let (w, h) = (cam.width() as f32, cam.height() as f32);
+    let o = s.first.orientation();
+    let (ax, ay) = o.display_point(r.x1 as f32, r.y1 as f32, w, h);
+    let (bx, by) = o.display_point(r.x2 as f32, r.y2 as f32, w, h);
+    Some(Rect { x1: ax.min(bx) as i32, y1: ay.min(by) as i32, x2: ax.max(bx) as i32, y2: ay.max(by) as i32 })
 }
 
 fn write_transforms(a: &Args, files: &[PathBuf], transforms: &[Transform]) -> Result<()> {

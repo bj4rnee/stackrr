@@ -599,6 +599,7 @@ impl Server {
                     dir: &dir,
                     name: a.name.as_deref(),
                     overwrite: a.overwrite.unwrap_or(false),
+                    default_parts: a.parts.is_none(),
                 };
                 let (json, project) = ops::export(&st.roots, &s, &o, others, &job, p)?;
                 if let Some(path) = project {
