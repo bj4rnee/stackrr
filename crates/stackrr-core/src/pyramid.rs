@@ -1,5 +1,5 @@
 use crate::image::{Image, Image16, Plane16};
-use crate::resample::{Kernel, resize};
+use crate::resample::{Kernel, Samples, draw_into, resize, resize_samples_u16, resize_u16, round16};
 use rayon::prelude::*;
 
 pub const SCALE: f32 = 2.0;
@@ -66,20 +66,29 @@ pub fn gaussian_u16(base: Plane16, n: usize, kernel: Kernel) -> Vec<Plane16> {
     v.push(base);
     for i in 1..n {
         let p = &v[i - 1];
-        let next = Plane16::from_f32_round(&resize(&p.to_f32(), next_dim(p.w), next_dim(p.h), 0.5, 0.5, kernel));
+        let next = resize_u16(p, next_dim(p.w), next_dim(p.h), 0.5, 0.5, kernel);
         v.push(next);
     }
     v
 }
 
-/// `L_i = G_i - up(G_{i+1})`; the last level stays Gaussian.
+/// `fine` combined row by row with `coarse` upsampled to its size: `op(fine, up)` per sample, with
+/// no full-size copy of the upsampled level.
+fn with_up<T, O>(fine: &mut [O], fine_w: usize, coarse: Samples<T>, kernel: Kernel, op: impl Fn(&mut O, f32) + Sync)
+where
+    T: Copy + Into<f32> + Sync,
+    O: Send,
+{
+    draw_into(coarse, fine, fine_w, 0.0, 0.0, SCALE, SCALE, kernel, |f, u| f.iter_mut().zip(u).for_each(|(f, &u)| op(f, u)));
+}
+
+/// `L_i = G_i - up(G_{i+1})`. The last level stays Gaussian.
 pub fn laplacian(base: Image, n: usize, down: Kernel, up: Kernel) -> Vec<Image> {
     let mut g = gaussian(base, n, down);
     for i in 0..n.saturating_sub(1) {
         let (fine, coarse) = g.split_at_mut(i + 1);
         let fine = &mut fine[i];
-        let upc = resize(&coarse[0], fine.w, fine.h, SCALE, SCALE, up);
-        fine.data.par_iter_mut().zip(upc.data.par_iter()).for_each(|(f, u)| *f -= u);
+        with_up(&mut fine.data, fine.w, (&coarse[0]).into(), up, |f, u| *f -= u);
     }
     g
 }
@@ -88,8 +97,7 @@ pub fn collapse(mut l: Vec<Image>, kernel: Kernel) -> Image {
     for i in (0..l.len().saturating_sub(1)).rev() {
         let (fine, coarse) = l.split_at_mut(i + 1);
         let fine = &mut fine[i];
-        let upc = resize(&coarse[0], fine.w, fine.h, SCALE, SCALE, kernel);
-        fine.data.par_iter_mut().zip(upc.data.par_iter()).for_each(|(f, u)| *f += u);
+        with_up(&mut fine.data, fine.w, (&coarse[0]).into(), kernel, |f, u| *f += u);
     }
     l.swap_remove(0)
 }
@@ -100,8 +108,7 @@ pub fn laplacian_nd(base: Image, n: usize, down: Kernel, up: Kernel) -> Vec<Imag
     for i in 0..n.saturating_sub(1) {
         let (fine, coarse) = g.split_at_mut(i + 1);
         let fine = &mut fine[i];
-        let upc = resize(&coarse[0], fine.w, fine.h, SCALE, SCALE, up);
-        fine.data.par_iter_mut().zip(upc.data.par_iter()).for_each(|(f, u)| *f = (*f - u) / (u + NORM_DIFF_MIN));
+        with_up(&mut fine.data, fine.w, (&coarse[0]).into(), up, |f, u| *f = (*f - u) / (u + NORM_DIFF_MIN));
     }
     g
 }
@@ -111,16 +118,13 @@ pub fn collapse_nd(mut l: Vec<Image>, kernel: Kernel) -> Image {
     for i in (0..l.len().saturating_sub(1)).rev() {
         let (fine, coarse) = l.split_at_mut(i + 1);
         let fine = &mut fine[i];
-        let upc = resize(&coarse[0], fine.w, fine.h, SCALE, SCALE, kernel);
-        fine.data.par_iter_mut().zip(upc.data.par_iter()).for_each(|(f, u)| {
-            *f = f.mul_add(u + NORM_DIFF_MIN, *u).clamp(0.0, 1.0);
-        });
+        with_up(&mut fine.data, fine.w, (&coarse[0]).into(), kernel, |f, u| *f = f.mul_add(u + NORM_DIFF_MIN, u).clamp(0.0, 1.0));
     }
     l.swap_remove(0)
 }
 
 fn resize16(src: &Image16, w: usize, h: usize, s: f32, kernel: Kernel) -> Image16 {
-    Image16::from_f32_round(&resize(&src.to_f32(), w, h, s, s, kernel))
+    Image16 { w, h, c: src.c, data: resize_samples_u16(src.into(), w, h, s, s, kernel) }
 }
 
 /// 16-bit Laplacian: rounded Gaussian levels, `L_i = trunc((G_i - U_i)/2) + 0x8000`.
@@ -134,9 +138,8 @@ pub fn laplacian_u16(base: Image16, n: usize, kernel: Kernel) -> Vec<Image16> {
     for i in 0..n.saturating_sub(1) {
         let (fine, coarse) = g.split_at_mut(i + 1);
         let fine = &mut fine[i];
-        let up = resize16(&coarse[0], fine.w, fine.h, SCALE, kernel);
-        fine.data.par_iter_mut().zip(up.data.par_iter()).for_each(|(f, &u)| {
-            let d = *f as i32 - u as i32;
+        with_up(&mut fine.data, fine.w, (&coarse[0]).into(), kernel, |f, u| {
+            let d = *f as i32 - round16(u) as i32;
             *f = ((d / 2) + 0x8000) as u16;
         });
     }
@@ -148,9 +151,8 @@ pub fn collapse_u16(mut l: Vec<Image16>, kernel: Kernel) -> Image16 {
     for i in (0..l.len().saturating_sub(1)).rev() {
         let (fine, coarse) = l.split_at_mut(i + 1);
         let fine = &mut fine[i];
-        let up = resize16(&coarse[0], fine.w, fine.h, SCALE, kernel);
-        fine.data.par_iter_mut().zip(up.data.par_iter()).for_each(|(f, &u)| {
-            let v = u as i32 + 2 * (*f as i32) - 0x10000;
+        with_up(&mut fine.data, fine.w, (&coarse[0]).into(), kernel, |f, u| {
+            let v = round16(u) as i32 + 2 * (*f as i32) - 0x10000;
             *f = v.clamp(0, 65535) as u16;
         });
     }

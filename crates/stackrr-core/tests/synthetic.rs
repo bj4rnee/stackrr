@@ -192,3 +192,76 @@ fn alignment_alone_gives_the_stacks_transforms() {
     let (fx, fy) = aligned.transforms[4].mapping().forward(cx, cy);
     assert!((fx - cx - 4.0).abs() < 0.5 && (fy - cy - 2.0).abs() < 0.5, "{:?}", (fx - cx, fy - cy));
 }
+
+/// Frames from a sensor with a masked border: the picture area starts at `AREA`, the source fills
+/// the border from the area's edge, as raw sources do.
+struct Bordered(Vec<Frame>);
+
+const AREA: stackrr_core::Rect = stackrr_core::Rect { x1: 12, y1: 6, x2: W as i32, y2: H as i32 };
+
+impl stackrr_core::FrameSource for Bordered {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn load(&self, index: usize) -> stackrr_core::Result<Frame> {
+        Ok(self.0[index].clone())
+    }
+
+    fn area(&self) -> Option<stackrr_core::Rect> {
+        Some(AREA)
+    }
+}
+
+/// `f` with everything outside `AREA` copied from the area's nearest edge pixel.
+fn filled_border(f: &Image) -> Image {
+    let mut out = f.clone();
+    for y in 0..H {
+        for x in 0..W {
+            let (sx, sy) = (x.max(AREA.x1 as usize), y.max(AREA.y1 as usize));
+            out.data[(y * W + x) * 3..][..3].copy_from_slice(&f.data[(sy * W + sx) * 3..][..3]);
+        }
+    }
+    out
+}
+
+/// Frame `k` with its content moved by `(-k, -k / 2)` pixels, so its masked border lands on
+/// picture of frame 0.
+fn shifted_back(f: &Image, k: usize) -> Image {
+    let (dx, dy) = (k, k / 2);
+    let mut out = f.clone();
+    for y in 0..H {
+        for x in 0..W {
+            let (sx, sy) = ((x + dx).min(W - 1), (y + dy).min(H - 1));
+            out.data[(y * W + x) * 3..][..3].copy_from_slice(&f.data[(sy * W + sx) * 3..][..3]);
+        }
+    }
+    out
+}
+
+#[test]
+fn masked_border_stays_out_of_the_result() {
+    let base = blobs();
+    let frames: Vec<Frame> = (0..N).map(|k| Frame::new(filled_border(&shifted_back(&base, k)), 32)).collect();
+    let p = Params { align: Some(stackrr_core::Limits::default()), ..Params::default() };
+    let runs = [(Method::A, false), (Method::B, false), (Method::BLegacy, false), (Method::C, false), (Method::C, true), (Method::D, false)];
+    for (m, halo) in runs {
+        let out = stack(&Bordered(frames.clone()), &Params { method: m, halo_reduction: halo, ..p.clone() }, &()).unwrap();
+        let r = out.crop.unwrap();
+        // frame 4's area starts at canvas (16, 8): the crop starts there, one detection pixel of slack
+        assert!(r.x1 >= AREA.x1 + 4 && r.y1 >= AREA.y1 + 2, "{m:?} halo {halo}: crop {r:?}");
+        assert!(r.x1 <= AREA.x1 + 6 && r.y1 <= AREA.y1 + 4, "{m:?} halo {halo}: crop {r:?} lost picture");
+        // up to the crop's edge the result is the scene, not the border's stretched edge
+        let img = &out.image;
+        let mut worst = 0f32;
+        for x in 0..6 {
+            let mut d = 0f32;
+            for y in 0..img.h {
+                let (bx, by) = (r.x1 as usize + x, r.y1 as usize + y);
+                d += (img.data[(y * img.w + x) * 3] - base.data[(by * W + bx) * 3]).abs();
+            }
+            worst = worst.max(d / img.h as f32);
+        }
+        assert!(worst < 0.01, "{m:?} halo {halo}: edge column off the scene by {worst}");
+    }
+}

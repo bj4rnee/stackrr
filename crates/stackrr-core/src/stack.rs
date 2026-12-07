@@ -4,7 +4,7 @@
 //! the full-resolution frame warped with the accumulated transform. Focus measures are computed
 //! on the unaligned reduced grey frame and transformed afterwards.
 
-use crate::align::{self, AlignConfig, Aligner, Limits, Rect, Transform};
+use crate::align::{self, AlignConfig, Aligner, Bounds, Limits, Rect, Transform};
 use crate::blur::blur;
 use crate::depth::{self, DepthAccum};
 use crate::energy;
@@ -78,7 +78,7 @@ pub fn align_frames(src: &dyn FrameSource, p: &Params, progress: &dyn Progress) 
         return Err(Error::EmptyStack);
     }
     let n = src.len();
-    let mut reg = Registration::new(p);
+    let mut reg = Registration::new(p, src.area());
     src.plan(&(0..n).map(Request::Analysis).collect::<Vec<_>>());
     for k in 0..n {
         check(progress)?;
@@ -99,12 +99,15 @@ struct Registration {
     aligner: Option<Aligner>,
     dims: (usize, usize),
     scale: f32,
+    /// The source's picture area, see [`FrameSource::area`].
+    area: Option<Rect>,
 }
 
 impl Registration {
-    fn new(p: &Params) -> Self {
+    fn new(p: &Params, area: Option<Rect>) -> Self {
         let limits = p.align.or_else(|| p.transforms.as_ref().map(|_| Limits::gui_default()));
-        Self { aligner: limits.map(|l| Aligner::new(AlignConfig { refine: p.fixes.align_refine, ..AlignConfig::new(l) })), dims: (0, 0), scale: 0.5 }
+        let aligner = limits.map(|l| Aligner::new(AlignConfig { refine: p.fixes.align_refine, ..AlignConfig::new(l) }));
+        Self { aligner, dims: (0, 0), scale: 0.5, area }
     }
 
     fn prepare(&mut self, mut frame: Frame, p: &Params, k: usize) -> Result<Prepared> {
@@ -118,6 +121,9 @@ impl Registration {
         if k == 0 {
             self.dims = (w, h);
             self.scale = scale;
+            if let Some(a) = &mut self.aligner {
+                a.area = self.area.map(|r| Bounds::of(Some(r), scale, grey.w, grey.h));
+            }
         } else if (w, h) != self.dims {
             return Err(Error::SizeMismatch { frame: k, expected: self.dims, found: (w, h) });
         }
@@ -164,12 +170,16 @@ impl Registration {
 /// The aligned frame in the 16-bit working copy. With `exact_8bit` off, 8-bit sources are
 /// expanded as `v << 8`, which makes A/C results 0.39 % darker than B's.
 fn aligned_frame(pr: &Prepared, exact_8bit: bool, kernel: Kernel) -> Image {
-    if pr.frame.bits == 8 && !exact_8bit {
+    let mut out = if pr.frame.bits == 8 && !exact_8bit {
         let mut img = pr.frame.image.clone();
         img.data.iter_mut().for_each(|v| *v = ((*v * 255.0 + 0.5).floor() * 256.0) / 65535.0);
-        return Image16::from_unit(&warp_frame(&img, &pr.full, &pr.frame, kernel)).to_unit();
-    }
-    Image16::from_unit(&warp_frame(&pr.frame.image, &pr.full, &pr.frame, kernel)).to_unit()
+        warp_frame(&img, &pr.full, &pr.frame, kernel)
+    } else {
+        warp_frame(&pr.frame.image, &pr.full, &pr.frame, kernel)
+    };
+    // in place, the values of `Image16::from_unit(..).to_unit()`
+    out.data.par_iter_mut().for_each(|v| *v = ((*v * 65535.0 + 0.5).clamp(0.0, 65535.0) as u16) as f32 / 65535.0);
+    out
 }
 
 /// A frame as the merge sees it: warped onto the canvas by `p`, brightness included.
@@ -203,8 +213,8 @@ fn warp_frame_to(img: &Image, p: &Transform, f: &Frame, kernel: Kernel, w: usize
 }
 
 /// Method C weights: blurred `|L|` per level (wrapping at 65536 unless clamped), zero outside the
-/// frame. The coarsest level weighs every frame equally.
-fn weights_c(lap: &[Image], smoothing: f64, full: &Transform, clamp: bool) -> (Vec<Plane16>, usize) {
+/// frame's picture area. The coarsest level weighs every frame equally.
+fn weights_c(lap: &[Image], smoothing: f64, full: &Transform, area: Option<Rect>, clamp: bool) -> (Vec<Plane16>, usize) {
     let n = lap.len();
     let nblur = smoothing as i32 - 1;
     let wrapped = AtomicUsize::new(0);
@@ -240,7 +250,7 @@ fn weights_c(lap: &[Image], smoothing: f64, full: &Transform, clamp: bool) -> (V
                 blur(&mut wp, r, r);
             }
             let f = 0.5f32.powi(i as i32);
-            align::fill_margins_black(&mut wp, &full.scaled(f), l.w, l.h, 1.0);
+            align::fill_margins_black(&mut wp, &full.scaled(f), Bounds::of(area, f, l.w, l.h), 1.0);
             wp
         })
         .collect();
@@ -253,7 +263,7 @@ fn pyramid_select(src: &dyn FrameSource, p: &Params, progress: &dyn Progress) ->
     let n = src.len();
     src.plan(&(0..n).map(Request::Full).collect::<Vec<_>>());
     let is_a = p.method == Method::A;
-    let mut reg = Registration::new(p);
+    let mut reg = Registration::new(p, src.area());
     let mut levels = 0;
     let mut acc: Vec<Image> = Vec::new();
     let mut accw: Vec<Vec<f32>> = Vec::new();
@@ -280,10 +290,10 @@ fn pyramid_select(src: &dyn FrameSource, p: &Params, progress: &dyn Progress) ->
         let wpyr = if is_a {
             let o = contrast_map(&pr.grey, p.radius, p.radius);
             let o = resize_to_u16(&o, w, h, Kernel::Triangle);
-            let o = align::warp_plane(&o, &pr.full, true);
+            let o = align::warp_plane(&o, &pr.full, true, Bounds::of(reg.area, 1.0, w, h));
             pyramid::gaussian_u16(o, levels, Kernel::Gauss666)
         } else {
-            let (wp, nw) = weights_c(&lap, p.smoothing, &pr.full, p.fixes.c_weights_clamp);
+            let (wp, nw) = weights_c(&lap, p.smoothing, &pr.full, reg.area, p.fixes.c_weights_clamp);
             wrapped_total += nw;
             wp
         };
@@ -294,7 +304,7 @@ fn pyramid_select(src: &dyn FrameSource, p: &Params, progress: &dyn Progress) ->
             let dims: Vec<(usize, usize)> = lap.iter().map(|l| (l.w, l.h)).collect();
             let mut s = energy::focus_support(&energy::energy(&lap[0]), &dims);
             for (i, sv) in s.iter_mut().enumerate().skip(1) {
-                let c = coverage(&pr.full, i, dims[i].0, dims[i].1);
+                let c = coverage(&pr.full, i, dims[i].0, dims[i].1, reg.area);
                 sv.iter_mut().zip(&c).for_each(|(v, m)| *v *= m);
             }
             s
@@ -371,15 +381,17 @@ fn pyramid_select(src: &dyn FrameSource, p: &Params, progress: &dyn Progress) ->
 }
 
 /// `1` where the frame transformed by `t` covers the `w × h` level (pixel centres within half a
-/// pixel of the frame), `0` elsewhere.
-fn coverage(t: &Transform, level: usize, w: usize, h: usize) -> Vec<f32> {
-    let d = t.scaled(0.5f32.powi(level as i32)).mapping();
-    let (xm, ym) = (w as f32 - 0.5, h as f32 - 0.5);
+/// pixel of the frame's picture area), `0` elsewhere.
+fn coverage(t: &Transform, level: usize, w: usize, h: usize, area: Option<Rect>) -> Vec<f32> {
+    let f = 0.5f32.powi(level as i32);
+    let d = t.scaled(f).mapping();
+    let b = Bounds::of(area, f, w, h);
+    let (x0, y0, xm, ym) = (b.x1 - 0.5, b.y1 - 0.5, b.x2 - 0.5, b.y2 - 0.5);
     let mut m = vec![0f32; w * h];
     m.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
         for (x, v) in row.iter_mut().enumerate() {
             let (sx, sy) = d.forward(x as f32, y as f32);
-            *v = if (-0.5..=xm).contains(&sx) && (-0.5..=ym).contains(&sy) { 1.0 } else { 0.0 };
+            *v = if (x0..=xm).contains(&sx) && (y0..=ym).contains(&sy) { 1.0 } else { 0.0 };
         }
     });
     m
@@ -415,7 +427,7 @@ fn energy_select(src: &dyn FrameSource, p: &Params, progress: &dyn Progress) -> 
     let n = src.len();
     src.plan(&(0..n).map(Request::Full).collect::<Vec<_>>());
     let blend = blend_floor(p.smoothing);
-    let mut reg = Registration::new(p);
+    let mut reg = Registration::new(p, src.area());
     let mut acc: Vec<Image> = Vec::new();
     let mut best: Vec<Vec<f32>> = Vec::new();
     let mut den: Vec<Vec<f32>> = Vec::new();
@@ -440,11 +452,11 @@ fn energy_select(src: &dyn FrameSource, p: &Params, progress: &dyn Progress) -> 
         let mut lap = energy::laplacian(img, energy::levels(w, h));
         let top = lap.pop().expect("Gaussian top level");
         let code = depth::frame_code(Method::D, k, n);
-        let covers: Vec<Vec<f32>> = lap.par_iter().enumerate().map(|(i, l)| coverage(&pr.full, i, l.w, l.h)).collect();
+        let covers: Vec<Vec<f32>> = lap.par_iter().enumerate().map(|(i, l)| coverage(&pr.full, i, l.w, l.h, reg.area)).collect();
         let energies: Vec<Vec<f32>> =
             lap.par_iter().zip(covers.par_iter()).map(|(l, c)| energy::energy(l).into_iter().zip(c).map(|(e, m)| e * m).collect()).collect();
         let (mut ent, mut dev) = energy::entropy_deviation(&top, max);
-        let cover = coverage(&pr.full, lap.len(), top.w, top.h);
+        let cover = coverage(&pr.full, lap.len(), top.w, top.h, reg.area);
         ent.iter_mut().zip(dev.iter_mut()).zip(&cover).for_each(|((e, d), m)| {
             *e *= m;
             *d *= m;
@@ -621,7 +633,7 @@ fn merge_energy_row(
 fn depth_stack(src: &dyn FrameSource, p: &Params, pyramid_merge: bool, progress: &dyn Progress) -> Result<StackOutput> {
     let n = src.len();
     let step = depth::depth_step(n);
-    let mut reg = Registration::new(p);
+    let mut reg = Registration::new(p, src.area());
     let pass1 = if pyramid_merge { 0.35 } else { 0.4 };
     // Analysis forward, merge backward.
     src.plan(&(0..n).map(Request::Analysis).chain((0..n).rev().map(Request::Full)).collect::<Vec<_>>());
@@ -635,7 +647,7 @@ fn depth_stack(src: &dyn FrameSource, p: &Params, pyramid_merge: bool, progress:
         let (reduced, full) = reg.register(&an.grey, an.scale, (an.w, an.h), p, k)?;
         nc = an.c;
         let o = contrast_map(&an.grey, p.radius, p.radius);
-        let o = align::resample_contrast(&o, &reduced);
+        let o = align::resample_contrast(&o, &reduced, Bounds::of(reg.area, an.scale, o.w, o.h));
         let a = accum.get_or_insert_with(|| DepthAccum::new(o.w, o.h, n));
         a.add(&o, k as u32 * step);
         fulls.push(full);

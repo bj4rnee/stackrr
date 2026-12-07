@@ -1,3 +1,4 @@
+use crate::align::Rect;
 use crate::error::Result;
 use crate::focus::{detection_scale, grey, grey_reduced};
 use crate::image::{Image, Plane16};
@@ -147,6 +148,13 @@ pub trait FrameSource: Sync {
 
     /// The order in which frames will be requested, for sources that load ahead.
     fn plan(&self, _order: &[Request]) {}
+
+    /// The part of every frame that holds picture, in frame pixels, when it is smaller than the
+    /// frame: raws with a masked sensor border. The merge treats the rest as outside the frame, so
+    /// the source fills it from the area's edge.
+    fn area(&self) -> Option<Rect> {
+        None
+    }
 }
 
 /// Loads the frames that follow a request on background threads: the next ones of the plan, or
@@ -229,6 +237,10 @@ impl<S: FrameSource + Send + 'static> Prefetch<S> {
 impl<S: FrameSource + Send + 'static> FrameSource for Prefetch<S> {
     fn len(&self) -> usize {
         self.src.len()
+    }
+
+    fn area(&self) -> Option<Rect> {
+        self.src.area()
     }
 
     fn plan(&self, order: &[Request]) {

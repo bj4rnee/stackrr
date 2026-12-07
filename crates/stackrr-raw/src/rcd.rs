@@ -17,9 +17,11 @@ pub fn rcd(mosaic: &[f32], w: usize, h: usize, color: [usize; 4]) -> Vec<f32> {
         keep_native(&mut out, mosaic, w, color);
         return out;
     }
-    let mut out = bilinear(mosaic, w, h, color, |x, y| x < BORDER || x >= we - BORDER || y < BORDER || y >= h - BORDER);
     let cfa: Vec<f32> = mosaic.par_chunks(w).flat_map_iter(|r| r[..we].iter().map(|v| v.max(0.0))).collect();
     let [r, g, b] = interior(&cfa, we, h, color);
+    drop(cfa);
+    // after the interior, whose working planes are the peak of the demosaic
+    let mut out = bilinear(mosaic, w, h, color, |x, y| x < BORDER || x >= we - BORDER || y < BORDER || y >= h - BORDER);
     out.par_chunks_mut(w * 3).enumerate().skip(BORDER).take(h - 2 * BORDER).for_each(|(y, row)| {
         for x in BORDER..we - BORDER {
             let i = y * we + x;

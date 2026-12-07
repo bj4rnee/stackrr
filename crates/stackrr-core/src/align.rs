@@ -265,6 +265,32 @@ pub struct SearchWork {
     pub refine: u64,
 }
 
+/// The part of a frame that holds picture, in the pixels of the frame or of one of its scaled
+/// copies (detection grey, pyramid level). Samples outside it count as outside the frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bounds {
+    pub x1: f32,
+    pub y1: f32,
+    pub x2: f32,
+    pub y2: f32,
+}
+
+impl Bounds {
+    /// The whole `w × h` frame.
+    pub fn full(w: usize, h: usize) -> Self {
+        Self { x1: 0.0, y1: 0.0, x2: w as f32, y2: h as f32 }
+    }
+
+    /// `area` of the full-size frame on a copy scaled by `f`, or the whole `w × h` copy without
+    /// one.
+    pub fn of(area: Option<Rect>, f: f32, w: usize, h: usize) -> Self {
+        match area {
+            Some(r) => Self { x1: r.x1 as f32 * f, y1: r.y1 as f32 * f, x2: r.x2 as f32 * f, y2: r.y2 as f32 * f },
+            None => Self::full(w, h),
+        }
+    }
+}
+
 pub struct Aligner {
     cfg: AlignConfig,
     ref_pyr: Vec<Plane16>,
@@ -282,6 +308,8 @@ pub struct Aligner {
     pub abnormal_magnification: Option<usize>,
     /// Area covered by all frames so far, canvas coordinates at detection scale.
     pub valid: Rect,
+    /// Picture area of every frame at detection scale, `None` for the whole frame.
+    pub area: Option<Bounds>,
     pub work: SearchWork,
 }
 
@@ -299,6 +327,7 @@ impl Aligner {
             mag_hist: [0.0, 0.0],
             abnormal_magnification: None,
             valid: Rect { x1: 0, y1: 0, x2: 0, y2: 0 },
+            area: None,
             work: SearchWork::default(),
         }
     }
@@ -366,12 +395,12 @@ impl Aligner {
         acc
     }
 
-    /// Shrink the valid area to the part of the canvas the current frame covers; a rotated frame
-    /// contributes the inner box of its corners.
+    /// Shrink the valid area to the part of the canvas the current frame's picture area covers. A
+    /// rotated frame contributes the inner box of its corners.
     fn update_valid(&mut self, w: usize, h: usize) {
         let d = self.acc.mapping();
-        let (fw, fh) = (w as f32, h as f32);
-        let (tl, tr, bl, br) = (d.inverse(0.0, 0.0), d.inverse(fw, 0.0), d.inverse(0.0, fh), d.inverse(fw, fh));
+        let b = self.area.unwrap_or(Bounds::full(w, h));
+        let (tl, tr, bl, br) = (d.inverse(b.x1, b.y1), d.inverse(b.x2, b.y1), d.inverse(b.x1, b.y2), d.inverse(b.x2, b.y2));
         let (x1, y1) = (tl.0.max(bl.0), tl.1.max(tr.1));
         let (x2, y2) = (tr.0.min(br.0), bl.1.min(br.1));
         let (cx1, cy1, fx2, fy2) = (x1.ceil() as i32, y1.ceil() as i32, x2.floor() as i32, y2.floor() as i32);
@@ -1055,37 +1084,42 @@ pub fn sample_bilinear8(p: &Plane16, sx: f32, sy: f32, background: i32) -> i32 {
     (s >> 16) as i32
 }
 
-/// The unaligned contrast map seen through the frame transform; 0 outside the frame.
-pub fn resample_contrast(o: &Plane16, p: &Transform) -> Plane16 {
-    if p.is_identity() {
+/// The unaligned contrast map seen through the frame transform, 0 outside the frame and outside
+/// its picture area `b`.
+pub fn resample_contrast(o: &Plane16, p: &Transform, b: Bounds) -> Plane16 {
+    let full = b == Bounds::full(o.w, o.h);
+    if p.is_identity() && full {
         return o.clone();
     }
     let d = p.mapping();
+    let (xm, ym) = (b.x2 - 1.0, b.y2 - 1.0);
     let mut out = Plane16::new(o.w, o.h);
     out.data.par_chunks_mut(o.w).enumerate().for_each(|(y, row)| {
         for (x, v) in row.iter_mut().enumerate() {
             let (sx, sy) = d.forward(x as f32, y as f32);
-            *v = sample_bilinear8(o, sx, sy, 0) as u16;
+            let inside = full || (sx >= b.x1 && sy >= b.y1 && sx <= xm && sy <= ym);
+            *v = if inside { sample_bilinear8(o, sx, sy, 0) as u16 } else { 0 };
         }
     });
     out
 }
 
-/// Bilinear warp of a 16-bit map, optionally scaled by the brightness factor, 0 outside the frame.
-pub fn warp_plane(o: &Plane16, p: &Transform, with_brightness: bool) -> Plane16 {
+/// Bilinear warp of a 16-bit map, optionally scaled by the brightness factor, 0 outside the frame
+/// and outside its picture area `area`.
+pub fn warp_plane(o: &Plane16, p: &Transform, with_brightness: bool, area: Bounds) -> Plane16 {
     let b = if with_brightness { p.brightness } else { 1.0 };
-    if p.is_identity() && b == 1.0 {
+    if p.is_identity() && b == 1.0 && area == Bounds::full(o.w, o.h) {
         return o.clone();
     }
     let mut q = *p;
     q.brightness = b;
     let mut f = warp(&o.to_f32(), &q, Kernel::Triangle);
     let d = p.mapping();
-    let (wm, hm) = ((o.w - 1) as f32, (o.h - 1) as f32);
+    let (xm, ym) = (area.x2 - 1.0, area.y2 - 1.0);
     f.data.par_chunks_mut(o.w).enumerate().for_each(|(y, row)| {
         for (x, v) in row.iter_mut().enumerate() {
             let (sx, sy) = d.forward(x as f32, y as f32);
-            if sx < 0.0 || sy < 0.0 || sx > wm || sy > hm {
+            if sx < area.x1 || sy < area.y1 || sx > xm || sy > ym {
                 *v = 0.0;
             }
         }
@@ -1093,15 +1127,15 @@ pub fn warp_plane(o: &Plane16, p: &Transform, with_brightness: bool) -> Plane16 
     Plane16::from_f32_round(&f)
 }
 
-/// Zero where the transform leaves the `src_w × src_h` source, feathered over `smooth` pixels.
-pub fn fill_margins_black(img: &mut Plane16, p: &Transform, src_w: usize, src_h: usize, smooth: f32) {
+/// Zero where the transform leaves the source's picture area `b`, feathered over `smooth` pixels.
+pub fn fill_margins_black(img: &mut Plane16, p: &Transform, b: Bounds, smooth: f32) {
     let d = p.mapping();
-    let (wm, hm) = ((src_w - 1) as f32, (src_h - 1) as f32);
+    let (xm, ym) = (b.x2 - 1.0, b.y2 - 1.0);
     let w = img.w;
     img.data.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
         for (x, v) in row.iter_mut().enumerate() {
             let (sx, sy) = d.forward(x as f32, y as f32);
-            let ed = sx.min(sy).min((wm - sx).min(hm - sy));
+            let ed = (sx - b.x1).min(sy - b.y1).min((xm - sx).min(ym - sy));
             if ed < 0.0 {
                 *v = 0;
             } else if ed < smooth {

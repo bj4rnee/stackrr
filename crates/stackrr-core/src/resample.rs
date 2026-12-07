@@ -5,7 +5,7 @@
 //! and linearly interpolated. Taps outside the source are dropped and the remaining weights
 //! renormalised; with no tap left the nearest source pixel is used.
 
-use crate::image::{Image, Plane16};
+use crate::image::{Image, Image16, Plane16};
 use rayon::prelude::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -154,35 +154,102 @@ pub fn resize(src: &Image, dst_w: usize, dst_h: usize, sx: f32, sy: f32, kernel:
 /// Output pixel `i` samples source position `x0 + (i + 0.5)/sx - 0.5` (same for y).
 #[allow(clippy::too_many_arguments)]
 pub fn draw(src: &Image, dst_w: usize, dst_h: usize, x0: f32, y0: f32, sx: f32, sy: f32, kernel: Kernel) -> Image {
+    let mut dst = Image::new(dst_w, dst_h, src.c);
+    draw_into(src.into(), &mut dst.data, dst_w, x0, y0, sx, sy, kernel, |o, v| o.copy_from_slice(v));
+    dst
+}
+
+/// Interleaved samples of a `w` by `h` image with `c` channels.
+#[derive(Clone, Copy)]
+pub struct Samples<'a, T> {
+    pub data: &'a [T],
+    pub w: usize,
+    pub h: usize,
+    pub c: usize,
+}
+
+impl<'a> From<&'a Image> for Samples<'a, f32> {
+    fn from(i: &'a Image) -> Self {
+        Self { data: &i.data, w: i.w, h: i.h, c: i.c }
+    }
+}
+
+impl<'a> From<&'a Image16> for Samples<'a, u16> {
+    fn from(i: &'a Image16) -> Self {
+        Self { data: &i.data, w: i.w, h: i.h, c: i.c }
+    }
+}
+
+impl<'a> From<&'a Plane16> for Samples<'a, u16> {
+    fn from(p: &'a Plane16) -> Self {
+        Self { data: &p.data, w: p.w, h: p.h, c: 1 }
+    }
+}
+
+/// [`draw`] from samples of any type into `dst` (rows of `dst_w` pixels), handing every output row
+/// to `put(dst_row, row)`. `put` can store, round or combine the row with what `dst` holds, so no
+/// full-size `f32` copy of the source or the result is made. The values are the ones [`draw`]
+/// gives on the source converted to `f32`.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_into<T, O, F>(src: Samples<T>, dst: &mut [O], dst_w: usize, x0: f32, y0: f32, sx: f32, sy: f32, kernel: Kernel, put: F)
+where
+    T: Copy + Into<f32> + Sync,
+    O: Send,
+    F: Fn(&mut [O], &[f32]) + Sync,
+{
     let c = src.c;
+    let dst_h = dst.len() / (dst_w * c).max(1);
     let ax = axis(src.w, dst_w, sx, x0, kernel);
     let ay = axis(src.h, dst_h, sy, y0, kernel);
-    let mut tmp = Image::new(dst_w, src.h, c);
-    tmp.data.par_chunks_mut(dst_w * c).enumerate().for_each(|(y, out)| {
-        let row = src.row(y);
+    let mut tmp = vec![0f32; dst_w * src.h * c];
+    tmp.par_chunks_mut(dst_w * c).enumerate().for_each(|(y, out)| {
+        let row = &src.data[y * src.w * c..(y + 1) * src.w * c];
         for x in 0..dst_w {
             let s = ax.start[x];
             let wts = &ax.w[x * ax.stride..x * ax.stride + ax.len[x]];
             for ch in 0..c {
                 let mut acc = 0f32;
                 for (t, &wt) in wts.iter().enumerate() {
-                    acc += wt * row[(s + t) * c + ch];
+                    acc += wt * row[(s + t) * c + ch].into();
                 }
                 out[x * c + ch] = acc;
             }
         }
     });
-    let mut dst = Image::new(dst_w, dst_h, c);
-    dst.data.par_chunks_mut(dst_w * c).enumerate().for_each(|(y, out)| {
-        let s = ay.start[y];
-        let wts = &ay.w[y * ay.stride..y * ay.stride + ay.len[y]];
-        for (t, &wt) in wts.iter().enumerate() {
-            let row = tmp.row(s + t);
-            for (o, &v) in out.iter_mut().zip(row) {
-                *o += wt * v;
+    let n = dst_w * c;
+    dst.par_chunks_mut(n).enumerate().for_each_init(
+        || vec![0f32; n],
+        |acc, (y, out)| {
+            acc.fill(0.0);
+            let s = ay.start[y];
+            let wts = &ay.w[y * ay.stride..y * ay.stride + ay.len[y]];
+            for (t, &wt) in wts.iter().enumerate() {
+                let row = &tmp[(s + t) * n..(s + t + 1) * n];
+                for (o, &v) in acc.iter_mut().zip(row) {
+                    *o += wt * v;
+                }
             }
-        }
-    });
+            put(out, acc);
+        },
+    );
+}
+
+/// `v` rounded to 16 bits, like `Plane16::from_f32_round`.
+#[inline]
+pub fn round16(v: f32) -> u16 {
+    (v + 0.5).clamp(0.0, 65535.0) as u16
+}
+
+/// Rows rounded to 16 bits.
+fn put_round16(o: &mut [u16], v: &[f32]) {
+    o.iter_mut().zip(v).for_each(|(o, &v)| *o = round16(v));
+}
+
+/// [`resize`] of 16-bit samples, rounded: the same values as converting to `f32`, resizing and
+/// rounding.
+pub fn resize_samples_u16(src: Samples<u16>, dst_w: usize, dst_h: usize, sx: f32, sy: f32, kernel: Kernel) -> Vec<u16> {
+    let mut dst = vec![0u16; dst_w * dst_h * src.c];
+    draw_into(src, &mut dst, dst_w, 0.0, 0.0, sx, sy, kernel, put_round16);
     dst
 }
 
@@ -203,11 +270,11 @@ pub fn resize_to(src: &Image, dst_w: usize, dst_h: usize, kernel: Kernel) -> Ima
 }
 
 pub fn resize_u16(src: &Plane16, dst_w: usize, dst_h: usize, sx: f32, sy: f32, kernel: Kernel) -> Plane16 {
-    Plane16::from_f32_round(&resize(&src.to_f32(), dst_w, dst_h, sx, sy, kernel))
+    Plane16 { w: dst_w, h: dst_h, data: resize_samples_u16(src.into(), dst_w, dst_h, sx, sy, kernel) }
 }
 
 pub fn resize_to_u16(src: &Plane16, dst_w: usize, dst_h: usize, kernel: Kernel) -> Plane16 {
-    Plane16::from_f32_round(&resize_to(&src.to_f32(), dst_w, dst_h, kernel))
+    resize_u16(src, dst_w, dst_h, dst_w as f32 / src.w as f32, dst_h as f32 / src.h as f32, kernel)
 }
 
 #[cfg(test)]

@@ -11,9 +11,10 @@ use rawler::{RawImage, RawImageData};
 use rayon::prelude::*;
 use stackrr_core::resample::Kernel;
 use stackrr_core::stack::aligned;
-use stackrr_core::{Analysis, Encoding, Error, Frame, FrameSource, Image, Image16, Plane16, Tabulated, Transform};
+use stackrr_core::{Analysis, Encoding, Error, Frame, FrameSource, Image, Image16, Plane16, Rect, Tabulated, Transform};
 use std::ops::Range;
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 /// How raw frames are aligned and merged.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -323,6 +324,7 @@ fn rgb_frame_of(px: &[u16], w: usize, h: usize, codec: &CfaCodec) -> Frame {
         }
     });
     let mut data = rcd(&lin, w, h, codec.color);
+    drop(lin);
     // Tabulated from just above the clip at -pedestal.
     let enc = Tabulated::new(|v| codec.encode_linear(v), 0.02 * (1.0 + codec.pedestal) - codec.pedestal, 4.0, 1 << 17);
     data.par_iter_mut().for_each(|v| *v = enc.get(*v));
@@ -473,6 +475,12 @@ pub struct CfaSource {
     pub codec: CfaCodec,
     pub defects: Defects,
     pub dims: (usize, usize),
+    /// The first raw's active area in mosaic samples, see [`active_mosaic_area`].
+    pub active: Option<Rect>,
+    /// Frames are demosaiced one at a time. The demosaic uses every core on its own, and its
+    /// working planes are the largest allocation of a raw stack (about 1.6 GB for 45 MP), so
+    /// prefetched frames demosaicing at once only add memory.
+    demosaic: Mutex<()>,
 }
 
 impl CfaSource {
@@ -481,7 +489,20 @@ impl CfaSource {
         let codec = CfaCodec { merge, ..CfaCodec::from_raw(&first.image)? };
         let dims = (first.image.width, first.image.height);
         let defects = if hot_pixels { Defects::detect(&files, dims, &codec)? } else { Defects { dims, at: Vec::new() } };
-        Ok(Self { files, codec, defects, dims })
+        let active = active_mosaic_area(&first.image);
+        Ok(Self { files, codec, defects, dims, active, demosaic: Mutex::new(()) })
+    }
+
+    /// Frame `i` as the merge reads it: [`CfaSource::decode_frame`] with the masked border
+    /// outside the active area filled from the area's edge.
+    fn merge_frame(&self, i: usize) -> Result<RawImage> {
+        let mut raw = self.decode_frame(i)?;
+        if let Some(a) = self.active {
+            let (w, h) = (raw.width, raw.height);
+            let RawImageData::Integer(data) = &mut raw.data else { bail!("float raw data is not supported") };
+            fill_outside(data, w, h, a);
+        }
+        Ok(raw)
     }
 
     /// Decode frame `i` with its defects fixed.
@@ -500,12 +521,22 @@ impl FrameSource for CfaSource {
         self.files.len()
     }
 
+    fn area(&self) -> Option<Rect> {
+        self.active.map(|a| match self.codec.merge {
+            RawMerge::Demosaiced => a,
+            RawMerge::Planes => Rect { x1: a.x1 / 2, y1: a.y1 / 2, x2: a.x2 / 2, y2: a.y2 / 2 },
+        })
+    }
+
     fn load(&self, i: usize) -> stackrr_core::Result<Frame> {
         let frame = |r: RawImage| match self.codec.merge {
-            RawMerge::Demosaiced => rgb_frame(&r, &self.codec),
+            RawMerge::Demosaiced => {
+                let _one = self.demosaic.lock().unwrap_or_else(|e| e.into_inner());
+                rgb_frame(&r, &self.codec)
+            }
             RawMerge::Planes => cfa_frame(&r, &self.codec),
         };
-        self.decode_frame(i).and_then(frame).map_err(Error::source)
+        self.merge_frame(i).and_then(frame).map_err(Error::source)
     }
 
     /// The quad grey straight from the mosaic, without demosaicing.
@@ -523,7 +554,42 @@ impl FrameSource for CfaSource {
                 }
             })
         };
-        self.decode_frame(i).and_then(analysis).map_err(Error::source)
+        self.merge_frame(i).and_then(analysis).map_err(Error::source)
+    }
+}
+
+/// The raw's active area (the samples that hold picture) moved inward to even sample positions,
+/// so every corner starts a CFA quad. `None` when it covers the whole mosaic, `Some` for raws with
+/// a masked sensor border.
+pub fn active_mosaic_area(raw: &RawImage) -> Option<Rect> {
+    let a = raw.active_area?;
+    even_area((a.p.x, a.p.y, a.p.x + a.d.w, a.p.y + a.d.h), raw.width, raw.height)
+}
+
+/// [`active_mosaic_area`] of the area `(x1, y1, x2, y2)` of a `w` by `h` mosaic. An area under
+/// half the mosaic's width or height is taken for a broken header and ignored.
+fn even_area((x1, y1, x2, y2): (usize, usize, usize, usize), w: usize, h: usize) -> Option<Rect> {
+    let r = Rect { x1: (x1 as i32 + 1) & !1, y1: (y1 as i32 + 1) & !1, x2: x2 as i32 & !1, y2: y2 as i32 & !1 };
+    let whole = Rect::full(w & !1, h & !1);
+    let smaller = r.x1 > 0 || r.y1 > 0 || r.x2 < whole.x2 || r.y2 < whole.y2;
+    (smaller && 2 * r.width() >= whole.x2 && 2 * r.height() >= whole.y2).then_some(r)
+}
+
+/// Fill the mosaic outside `a` (even corners) with the nearest samples of the same color inside
+/// it, so the masked border continues the picture's edge instead of showing sensor black.
+fn fill_outside(px: &mut [u16], w: usize, h: usize, a: Rect) {
+    let (x1, y1, x2, y2) = (a.x1 as usize, a.y1 as usize, a.x2 as usize, a.y2 as usize);
+    px.par_chunks_mut(w).skip(y1).take(y2 - y1).for_each(|row| {
+        for x in 0..x1 {
+            row[x] = row[x1 + (x & 1)];
+        }
+        for x in x2..w {
+            row[x] = row[x2 - 2 + (x & 1)];
+        }
+    });
+    for y in (0..y1).chain(y2..h) {
+        let src = if y < y1 { y1 + (y & 1) } else { y2 - 2 + (y & 1) };
+        px.copy_within(src * w..(src + 1) * w, y * w);
     }
 }
 
@@ -561,6 +627,40 @@ mod tests {
         m[1..20].fill(240);
         let d = depth_below_black(&m, w, [254.0; 4], 4000.0, [1.0; 4]);
         assert!((d - 14.0 / 3746.0).abs() < 1e-6, "{d}");
+    }
+
+    #[test]
+    fn active_area_moves_to_even_samples() {
+        // Canon R5 CR3: masked columns on the left, masked rows on top
+        assert_eq!(even_area((260, 164, 8474, 5642), 8480, 5650), Some(Rect { x1: 260, y1: 164, x2: 8474, y2: 5642 }));
+        assert_eq!(even_area((0, 5, 7752, 5189), 7872, 5196), Some(Rect { x1: 0, y1: 6, x2: 7752, y2: 5188 }));
+        assert_eq!(even_area((0, 0, 5220, 3912), 5220, 3912), None);
+        assert_eq!(even_area((0, 0, 4291, 2868), 4291, 2868), None);
+        assert_eq!(even_area((0, 0, 4310, 2868), 4352, 2868), Some(Rect { x1: 0, y1: 0, x2: 4310, y2: 2868 }));
+        assert_eq!(even_area((100, 100, 300, 300), 5220, 3912), None);
+    }
+
+    #[test]
+    fn border_continues_the_active_area() {
+        let (w, h) = (13, 10);
+        let orig: Vec<u16> = (0..w * h).map(|i| (i / w * 100 + i % w) as u16).collect();
+        let mut m = orig.clone();
+        let a = Rect { x1: 4, y1: 2, x2: 10, y2: 8 };
+        fill_outside(&mut m, w, h, a);
+        for y in 0..h {
+            for x in 0..w {
+                let (v, src) = (m[y * w + x], orig[y * w + x]);
+                let inside = (4..10).contains(&x) && (2..8).contains(&y);
+                if inside {
+                    assert_eq!(v, src);
+                    continue;
+                }
+                let (sx, sy) = ((v % 100) as usize, (v / 100) as usize);
+                assert!((4..10).contains(&sx) && (2..8).contains(&sy), "({x}, {y}) took ({sx}, {sy})");
+                assert!((x + sx) % 2 == 0 && (y + sy) % 2 == 0, "({x}, {y}) took another color from ({sx}, {sy})");
+                assert!(sx.abs_diff(x.clamp(4, 9)) <= 1 && sy.abs_diff(y.clamp(2, 7)) <= 1, "({x}, {y}) took ({sx}, {sy})");
+            }
+        }
     }
 
     #[test]
