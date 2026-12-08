@@ -1,8 +1,8 @@
 use crate::display::{average4, resample};
 use crate::theme;
 use eframe::egui::{
-    self, Color32, ColorImage, Context, CursorIcon, MouseWheelSource, Painter, PointerButton, Pos2, Rect, Response, Sense, TextureFilter,
-    TextureHandle, TextureOptions, TextureWrapMode, Ui, Vec2, pos2, vec2,
+    self, Color32, ColorImage, Context, CursorIcon, MouseWheelSource, MouseWheelUnit, Painter, PointerButton, Pos2, Rect, Response, Sense,
+    TextureFilter, TextureHandle, TextureOptions, TextureWrapMode, Ui, Vec2, pos2, vec2,
 };
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
@@ -339,12 +339,14 @@ pub fn interact(ui: &mut Ui, pane: Rect, id: egui::Id, view: &mut View, content:
     let response = ui.interact(pane, id, Sense::click_and_drag());
     let hover = response.hover_pos();
     if let Some(pos) = hover {
-        let (scroll, zoom, source) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.scroll_source()));
+        let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta()));
         if zoom != 1.0 {
             view.zoom_at(pane, pos, zoom);
         } else if scroll != Vec2::ZERO {
-            if source == Some(MouseWheelSource::Wheel) {
+            if wheel_scroll(ui) {
                 view.zoom_at(pane, pos, (scroll.y / 200.0).exp());
+                // tilt wheel or shift-wheel
+                view.center.x -= scroll.x / view.zoom;
             } else {
                 view.center -= scroll / view.zoom;
                 view.fit = false;
@@ -374,6 +376,62 @@ pub fn interact(ui: &mut Ui, pane: Rect, id: egui::Id, view: &mut View, content:
     PaneInput { hover: hover.map(|h| view.to_canvas(pane, h)), response }
 }
 
+/// Whether the scrolling in progress is from mouse wheel (zooms), rather than
+/// touchpad (pans). Only macOS reports the source. elsewhere vertical steps
+/// count as wheel, unless trackpad scrolled just before.
+pub fn wheel_scroll(ui: &Ui) -> bool {
+    let (source, time, events) = ui.input(|i| {
+        let events: Vec<(MouseWheelUnit, Vec2)> = i
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                egui::Event::MouseWheel { unit, delta, .. } => Some((*unit, *delta)),
+                _ => None,
+            })
+            .collect();
+        (i.scroll_source(), i.time, events)
+    });
+    match source {
+        Some(MouseWheelSource::Wheel) => true,
+        Some(MouseWheelSource::Unknown) => ui.ctx().data_mut(|d| {
+            let guess = d.get_temp_mut_or_default::<WheelGuess>(egui::Id::unique("wheel-guess"));
+            guess.update(time, &events);
+            guess.wheel
+        }),
+        _ => false,
+    }
+}
+
+#[derive(Clone, Copy)]
+struct WheelGuess {
+    wheel: bool,
+    trackpad_at: f64,
+}
+
+impl Default for WheelGuess {
+    fn default() -> Self {
+        Self { wheel: false, trackpad_at: f64::NEG_INFINITY }
+    }
+}
+
+impl WheelGuess {
+    /// Seconds after a trackpad event in which whole-line steps still belong to its gesture
+    const LATCH: f64 = 0.3;
+
+    fn update(&mut self, time: f64, events: &[(MouseWheelUnit, Vec2)]) {
+        for &(unit, d) in events {
+            if d == Vec2::ZERO {
+                continue;
+            }
+            let whole_lines = unit != MouseWheelUnit::Point && d.x == 0.0 && d.y.fract() == 0.0;
+            if !whole_lines {
+                self.trackpad_at = time;
+            }
+            self.wheel = whole_lines && time - self.trackpad_at > Self::LATCH;
+        }
+    }
+}
+
 /// Small caption in the corner of a pane.
 pub fn caption(painter: &Painter, pane: Rect, text: &str, right: bool) {
     let font = egui::FontId::proportional(12.0);
@@ -384,4 +442,30 @@ pub fn caption(painter: &Painter, pane: Rect, text: &str, right: bool) {
     let r = Rect::from_min_size(min, size);
     painter.rect_filled(r, 5.0, Color32::from_black_alpha(150));
     painter.galley(r.min + pad, galley, theme::TEXT);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wheel_steps_zoom_and_trackpad_gestures_pan() {
+        let line = MouseWheelUnit::Line;
+        let mut g = WheelGuess::default();
+        g.update(1.0, &[(line, vec2(0.0, -1.0))]);
+        assert!(g.wheel, "a notch of a mouse wheel");
+        g.update(1.1, &[(line, vec2(0.0, 0.1))]);
+        assert!(!g.wheel, "a fraction of a line from a Windows or X11 touchpad");
+        g.update(1.2, &[(line, vec2(0.0, 2.0))]);
+        assert!(!g.wheel, "a whole-line step in the middle of a trackpad gesture");
+        g.update(2.0, &[(line, vec2(0.0, 1.0))]);
+        assert!(g.wheel, "the wheel again, once the gesture is over");
+        g.update(2.1, &[(line, vec2(1.0, 0.0))]);
+        assert!(!g.wheel, "sideways steps pan");
+        g.update(3.0, &[(MouseWheelUnit::Point, vec2(0.0, 3.0))]);
+        assert!(!g.wheel, "a Wayland touchpad scrolls in points");
+        g.update(5.0, &[(line, vec2(0.0, 1.0))]);
+        g.update(5.0, &[(line, Vec2::ZERO)]);
+        assert!(g.wheel, "empty events change nothing");
+    }
 }

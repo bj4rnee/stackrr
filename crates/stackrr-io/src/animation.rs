@@ -13,7 +13,7 @@ use std::path::Path;
 /// Lossy WebP quality, 0 to 100.
 pub const WEBP_QUALITY: f32 = 95.0;
 
-/// Write `frames` as an animation; the format follows the extension (`.webp` or `.gif`).
+/// Write `frames` as an animation. Format follows the extension (`.webp` or `.gif`).
 pub fn save_animation(frames: &[(Image, u32)], path: &Path) -> Result<()> {
     ensure!(!frames.is_empty(), "no frames");
     ensure!(frames.iter().all(|(f, _)| f.c == 3 && (f.w, f.h) == (frames[0].0.w, frames[0].0.h)), "frames differ in size");

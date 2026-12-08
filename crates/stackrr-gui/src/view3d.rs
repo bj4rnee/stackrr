@@ -7,7 +7,7 @@ use crate::jobs::Cancel;
 use crate::outputs::{Output, Shown};
 use crate::theme;
 use crate::viewer::{self, Layer};
-use eframe::egui::{self, ColorImage, MouseWheelSource, PointerButton, Rect, RichText, Sense, Ui, Vec2, vec2};
+use eframe::egui::{self, ColorImage, PointerButton, Rect, RichText, Sense, Ui, Vec2, vec2};
 use eframe::egui_wgpu::{self, CallbackResources, CallbackTrait, ScreenDescriptor};
 use eframe::wgpu::{self, util::DeviceExt};
 use stackrr_core::relief::Relief;
@@ -399,11 +399,11 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect) {
     let v = &mut app.view3d;
     let response = ui.interact(rect, egui::Id::unique("view3d"), Sense::click_and_drag());
     if response.hovered() {
-        let (scroll, zoom, source) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.scroll_source()));
+        let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta()));
         if zoom != 1.0 {
             v.zoom_by(zoom);
         } else if scroll != Vec2::ZERO {
-            if source == Some(MouseWheelSource::Wheel) {
+            if viewer::wheel_scroll(ui) {
                 v.zoom_by((scroll.y / 200.0).exp());
             } else {
                 v.yaw -= scroll.x * TURN;
