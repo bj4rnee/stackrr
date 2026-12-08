@@ -186,10 +186,8 @@ impl<'a> From<&'a Plane16> for Samples<'a, u16> {
     }
 }
 
-/// [`draw`] from samples of any type into `dst` (rows of `dst_w` pixels), handing every output row
-/// to `put(dst_row, row)`. `put` can store, round or combine the row with what `dst` holds, so no
-/// full-size `f32` copy of the source or the result is made. The values are the ones [`draw`]
-/// gives on the source converted to `f32`.
+/// [`draw`] from samples of any type, every output row handed to `put(dst_row, row)` to store,
+/// round or combine. Same values as [`draw`] on the source as `f32`, without full-size copies.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_into<T, O, F>(src: Samples<T>, dst: &mut [O], dst_w: usize, x0: f32, y0: f32, sx: f32, sy: f32, kernel: Kernel, put: F)
 where
@@ -245,8 +243,7 @@ fn put_round16(o: &mut [u16], v: &[f32]) {
     o.iter_mut().zip(v).for_each(|(o, &v)| *o = round16(v));
 }
 
-/// [`resize`] of 16-bit samples, rounded: the same values as converting to `f32`, resizing and
-/// rounding.
+/// [`resize`] of 16-bit samples, rounded. Same values as going through `f32`.
 pub fn resize_samples_u16(src: Samples<u16>, dst_w: usize, dst_h: usize, sx: f32, sy: f32, kernel: Kernel) -> Vec<u16> {
     let mut dst = vec![0u16; dst_w * dst_h * src.c];
     draw_into(src, &mut dst, dst_w, 0.0, 0.0, sx, sy, kernel, put_round16);

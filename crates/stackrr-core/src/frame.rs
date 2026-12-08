@@ -149,9 +149,8 @@ pub trait FrameSource: Sync {
     /// The order in which frames will be requested, for sources that load ahead.
     fn plan(&self, _order: &[Request]) {}
 
-    /// The part of every frame that holds picture, in frame pixels, when it is smaller than the
-    /// frame: raws with a masked sensor border. The merge treats the rest as outside the frame, so
-    /// the source fills it from the area's edge.
+    /// Picture part of every frame in frame pixels, if smaller than the frame (raws with masked
+    /// sensor border). Merge treats the rest as outside, source fills it from the area's edge.
     fn area(&self) -> Option<Rect> {
         None
     }

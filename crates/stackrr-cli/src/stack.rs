@@ -395,8 +395,8 @@ fn unique(files: Vec<PathBuf>) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Refuse what fails only after the stack (output format, missing folder) or replace a
-/// source frame, before anything loads.
+/// Refuse before loading what would fail after the stack (output format, missing folder) or
+/// overwrite an input frame.
 fn check_outputs(a: &Args, files: &[PathBuf], raw: bool) -> Result<()> {
     let ext = |p: &Path| p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     match ext(&a.output).as_str() {
@@ -431,8 +431,8 @@ fn check_outputs(a: &Args, files: &[PathBuf], raw: bool) -> Result<()> {
     Ok(())
 }
 
-/// The area covered by all frames of a raw stack in pixels of the developed result: full
-/// resolution, from the camera's crop on, turned like the photo (Issue #5).
+/// Area covered by all frames of a raw stack in result pixels: full resolution, from camera
+/// crop on, turned like the photo (Issue #5).
 fn raw_area(s: &RawStack) -> Option<Rect> {
     let c = s.crop?;
     let cam = crop_rect(&s.first.image);

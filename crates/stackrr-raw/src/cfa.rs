@@ -477,9 +477,8 @@ pub struct CfaSource {
     pub dims: (usize, usize),
     /// The first raw's active area in mosaic samples, see [`active_mosaic_area`].
     pub active: Option<Rect>,
-    /// Frames are demosaiced one at a time. The demosaic uses every core on its own, and its
-    /// working planes are the largest allocation of a raw stack (about 1.6 GB for 45 MP), so
-    /// prefetched frames demosaicing at once only add memory.
+    /// One demosaic at a time: it uses all cores alone and its planes are a raw stack's largest
+    /// allocation (about 1.6 GB at 45 MP). Prefetched frames demosaicing in parallel only add memory.
     demosaic: Mutex<()>,
 }
 
@@ -493,8 +492,8 @@ impl CfaSource {
         Ok(Self { files, codec, defects, dims, active, demosaic: Mutex::new(()) })
     }
 
-    /// Frame `i` as the merge reads it: [`CfaSource::decode_frame`] with the masked border
-    /// outside the active area filled from the area's edge.
+    /// Frame `i` for the merge: [`CfaSource::decode_frame`], masked border filled from the active
+    /// area's edge.
     fn merge_frame(&self, i: usize) -> Result<RawImage> {
         let mut raw = self.decode_frame(i)?;
         if let Some(a) = self.active {
@@ -558,16 +557,15 @@ impl FrameSource for CfaSource {
     }
 }
 
-/// The raw's active area (the samples that hold picture) moved inward to even sample positions,
-/// so every corner starts a CFA quad. `None` when it covers the whole mosaic, `Some` for raws with
-/// a masked sensor border.
+/// Raw's active area (samples holding picture) moved inward to even positions, so every corner
+/// starts a CFA quad. `None` if it covers the whole mosaic.
 pub fn active_mosaic_area(raw: &RawImage) -> Option<Rect> {
     let a = raw.active_area?;
     even_area((a.p.x, a.p.y, a.p.x + a.d.w, a.p.y + a.d.h), raw.width, raw.height)
 }
 
-/// [`active_mosaic_area`] of the area `(x1, y1, x2, y2)` of a `w` by `h` mosaic. An area under
-/// half the mosaic's width or height is taken for a broken header and ignored.
+/// [`active_mosaic_area`] of `(x1, y1, x2, y2)` in a `w` by `h` mosaic. Areas under half the
+/// mosaic's width or height count as broken header and are ignored.
 fn even_area((x1, y1, x2, y2): (usize, usize, usize, usize), w: usize, h: usize) -> Option<Rect> {
     let r = Rect { x1: (x1 as i32 + 1) & !1, y1: (y1 as i32 + 1) & !1, x2: x2 as i32 & !1, y2: y2 as i32 & !1 };
     let whole = Rect::full(w & !1, h & !1);
@@ -575,8 +573,8 @@ fn even_area((x1, y1, x2, y2): (usize, usize, usize, usize), w: usize, h: usize)
     (smaller && 2 * r.width() >= whole.x2 && 2 * r.height() >= whole.y2).then_some(r)
 }
 
-/// Fill the mosaic outside `a` (even corners) with the nearest samples of the same color inside
-/// it, so the masked border continues the picture's edge instead of showing sensor black.
+/// Fill mosaic outside `a` (even corners) with nearest same-color samples inside, so the masked
+/// border continues the picture edge instead of sensor black.
 fn fill_outside(px: &mut [u16], w: usize, h: usize, a: Rect) {
     let (x1, y1, x2, y2) = (a.x1 as usize, a.y1 as usize, a.x2 as usize, a.y2 as usize);
     px.par_chunks_mut(w).skip(y1).take(y2 - y1).for_each(|row| {

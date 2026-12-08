@@ -31,8 +31,8 @@ fn split(rect: Rect, layout: Layout) -> (Option<Rect>, Rect, Option<Rect>) {
     }
 }
 
-/// Whether files dropped on the window reach us. winit 0.30 has no drag and drop on Wayland,
-/// the backend it takes whenever a Wayland display is set. Under XWayland drops work.
+/// Whether dropped files reach the window. winit 0.30 has no drag and drop on Wayland (its
+/// backend whenever a Wayland display is set), XWayland works.
 pub fn drops_work() -> bool {
     #[cfg(all(unix, not(target_os = "macos")))]
     {

@@ -265,8 +265,8 @@ pub struct SearchWork {
     pub refine: u64,
 }
 
-/// The part of a frame that holds picture, in the pixels of the frame or of one of its scaled
-/// copies (detection grey, pyramid level). Samples outside it count as outside the frame.
+/// Picture part of a frame, in pixels of the frame or a scaled copy (detection grey, pyramid
+/// level). Samples outside count as outside the frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Bounds {
     pub x1: f32,
@@ -281,8 +281,7 @@ impl Bounds {
         Self { x1: 0.0, y1: 0.0, x2: w as f32, y2: h as f32 }
     }
 
-    /// `area` of the full-size frame on a copy scaled by `f`, or the whole `w × h` copy without
-    /// one.
+    /// `area` of the full frame on a copy scaled by `f`, whole `w × h` copy without one.
     pub fn of(area: Option<Rect>, f: f32, w: usize, h: usize) -> Self {
         match area {
             Some(r) => Self { x1: r.x1 as f32 * f, y1: r.y1 as f32 * f, x2: r.x2 as f32 * f, y2: r.y2 as f32 * f },
@@ -395,8 +394,8 @@ impl Aligner {
         acc
     }
 
-    /// Shrink the valid area to the part of the canvas the current frame's picture area covers. A
-    /// rotated frame contributes the inner box of its corners.
+    /// Shrink valid area to the canvas part the current frame's picture covers. Rotated frames add
+    /// the inner box of their corners.
     fn update_valid(&mut self, w: usize, h: usize) {
         let d = self.acc.mapping();
         let b = self.area.unwrap_or(Bounds::full(w, h));
@@ -1084,8 +1083,7 @@ pub fn sample_bilinear8(p: &Plane16, sx: f32, sy: f32, background: i32) -> i32 {
     (s >> 16) as i32
 }
 
-/// The unaligned contrast map seen through the frame transform, 0 outside the frame and outside
-/// its picture area `b`.
+/// Unaligned contrast map seen through the frame transform, 0 outside picture area `b`.
 pub fn resample_contrast(o: &Plane16, p: &Transform, b: Bounds) -> Plane16 {
     let full = b == Bounds::full(o.w, o.h);
     if p.is_identity() && full {
@@ -1104,8 +1102,7 @@ pub fn resample_contrast(o: &Plane16, p: &Transform, b: Bounds) -> Plane16 {
     out
 }
 
-/// Bilinear warp of a 16-bit map, optionally scaled by the brightness factor, 0 outside the frame
-/// and outside its picture area `area`.
+/// Bilinear warp of a 16-bit map, optionally scaled by brightness factor, 0 outside picture `area`.
 pub fn warp_plane(o: &Plane16, p: &Transform, with_brightness: bool, area: Bounds) -> Plane16 {
     let b = if with_brightness { p.brightness } else { 1.0 };
     if p.is_identity() && b == 1.0 && area == Bounds::full(o.w, o.h) {
@@ -1127,7 +1124,7 @@ pub fn warp_plane(o: &Plane16, p: &Transform, with_brightness: bool, area: Bound
     Plane16::from_f32_round(&f)
 }
 
-/// Zero where the transform leaves the source's picture area `b`, feathered over `smooth` pixels.
+/// Zero where transform leaves the source's picture `b`, feathered over `smooth` pixels.
 pub fn fill_margins_black(img: &mut Plane16, p: &Transform, b: Bounds, smooth: f32) {
     let d = p.mapping();
     let (xm, ym) = (b.x2 - 1.0, b.y2 - 1.0);

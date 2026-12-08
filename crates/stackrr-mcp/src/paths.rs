@@ -255,7 +255,7 @@ fn mount_point(path: &Path) -> Option<PathBuf> {
 }
 
 /// Where removable media and network shares show up. Not `/mnt` on Linux: fixed disks, backups
-/// and NAS shares are mounted there (a phone backup with `DCIM` on top is no card), `--allow` adds them.
+/// and NAS shares mount there (a phone backup with `DCIM` is no card), `--allow` adds them.
 #[cfg(unix)]
 fn volume_roots() -> Vec<PathBuf> {
     #[cfg(target_os = "macos")]

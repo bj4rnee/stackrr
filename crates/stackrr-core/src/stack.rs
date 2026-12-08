@@ -177,7 +177,7 @@ fn aligned_frame(pr: &Prepared, exact_8bit: bool, kernel: Kernel) -> Image {
     } else {
         warp_frame(&pr.frame.image, &pr.full, &pr.frame, kernel)
     };
-    // in place, the values of `Image16::from_unit(..).to_unit()`
+    // in place, same values as `Image16::from_unit(..).to_unit()`
     out.data.par_iter_mut().for_each(|v| *v = ((*v * 65535.0 + 0.5).clamp(0.0, 65535.0) as u16) as f32 / 65535.0);
     out
 }
@@ -380,8 +380,8 @@ fn pyramid_select(src: &dyn FrameSource, p: &Params, progress: &dyn Progress) ->
     Ok(StackOutput { image, depth: depth_out, transforms: reg.transforms(), crop: reg.crop(), warnings })
 }
 
-/// `1` where the frame transformed by `t` covers the `w × h` level (pixel centres within half a
-/// pixel of the frame's picture area), `0` elsewhere.
+/// `1` where frame transformed by `t` covers the `w × h` level (pixel centers within half a pixel
+/// of its picture area), else `0`.
 fn coverage(t: &Transform, level: usize, w: usize, h: usize, area: Option<Rect>) -> Vec<f32> {
     let f = 0.5f32.powi(level as i32);
     let d = t.scaled(f).mapping();

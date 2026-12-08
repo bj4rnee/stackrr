@@ -193,8 +193,8 @@ fn alignment_alone_gives_the_stacks_transforms() {
     assert!((fx - cx - 4.0).abs() < 0.5 && (fy - cy - 2.0).abs() < 0.5, "{:?}", (fx - cx, fy - cy));
 }
 
-/// Frames from a sensor with a masked border: the picture area starts at `AREA`, the source fills
-/// the border from the area's edge, as raw sources do.
+/// Frames with a masked sensor border: picture starts at `AREA`, border filled from its edge like
+/// raw sources do.
 struct Bordered(Vec<Frame>);
 
 const AREA: stackrr_core::Rect = stackrr_core::Rect { x1: 12, y1: 6, x2: W as i32, y2: H as i32 };
@@ -225,8 +225,7 @@ fn filled_border(f: &Image) -> Image {
     out
 }
 
-/// Frame `k` with its content moved by `(-k, -k / 2)` pixels, so its masked border lands on
-/// picture of frame 0.
+/// Frame `k` moved by `(-k, -k / 2)` pixels, its masked border lands on frame 0's picture.
 fn shifted_back(f: &Image, k: usize) -> Image {
     let (dx, dy) = (k, k / 2);
     let mut out = f.clone();
@@ -248,10 +247,10 @@ fn masked_border_stays_out_of_the_result() {
     for (m, halo) in runs {
         let out = stack(&Bordered(frames.clone()), &Params { method: m, halo_reduction: halo, ..p.clone() }, &()).unwrap();
         let r = out.crop.unwrap();
-        // frame 4's area starts at canvas (16, 8): the crop starts there, one detection pixel of slack
+        // frame 4's area and the crop start at canvas (16, 8), one detection pixel slack
         assert!(r.x1 >= AREA.x1 + 4 && r.y1 >= AREA.y1 + 2, "{m:?} halo {halo}: crop {r:?}");
         assert!(r.x1 <= AREA.x1 + 6 && r.y1 <= AREA.y1 + 4, "{m:?} halo {halo}: crop {r:?} lost picture");
-        // up to the crop's edge the result is the scene, not the border's stretched edge
+        // scene up to the crop edge, not the stretched border
         let img = &out.image;
         let mut worst = 0f32;
         for x in 0..6 {

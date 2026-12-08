@@ -72,8 +72,7 @@ pub fn gaussian_u16(base: Plane16, n: usize, kernel: Kernel) -> Vec<Plane16> {
     v
 }
 
-/// `fine` combined row by row with `coarse` upsampled to its size: `op(fine, up)` per sample, with
-/// no full-size copy of the upsampled level.
+/// `op(fine, up)` per sample, `coarse` upsampled row by row without a full-size copy.
 fn with_up<T, O>(fine: &mut [O], fine_w: usize, coarse: Samples<T>, kernel: Kernel, op: impl Fn(&mut O, f32) + Sync)
 where
     T: Copy + Into<f32> + Sync,
