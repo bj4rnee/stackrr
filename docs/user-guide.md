@@ -39,10 +39,11 @@ drop a folder or files onto the window.
 On Linux with Wayland (KDE Plasma, GNOME), drag and drop [doesn't work](https://github.com/rust-windowing/winit/issues/1881). Start it under
 XWayland with `env -u WAYLAND_DISPLAY ./stackrr-gui` to use it, or open the folder from the menu.
 
-stackrr reads JPEG, PNG and TIFF in 8 or 16 bit, and raw files from cameras with a 2x2 Bayer
-sensor. If a folder holds raw files plus JPEGs or TIFFs with the same names, stackrr takes the raw
-files and leaves the others out. Raw and non-raw files you pick by hand can't go into the same
-stack.
+stackrr reads JPEG, PNG and TIFF in 8 or 16 bit, HEIC from phones, and raw files from cameras with
+a 2x2 Bayer sensor. Linear DNGs, such as Apple ProRAW and Samsung raws, are developed like the
+camera's JPEG and stack as 16-bit images, without DNG output. If a folder holds raw files plus JPEGs
+or TIFFs with the same names, stackrr takes the raw files and leaves the others out. Raw and non-raw
+files you pick by hand can't go into the same stack.
 
 The **Sources** list on the right shows every frame. Uncheck a frame to leave it out of the
 stack. The **Selection** menu has more:
@@ -188,7 +189,8 @@ Switch to **Export** (⌘3), pick a format and click **Save** (⌘S).
 | **JPEG** | Sharing. Quality 95 |
 | **DNG (mosaic)** and **DNG (linear)** | Raw stacks, see [Which DNG?](#which-dng) |
 
-Images from TIFF, PNG and JPEG sources keep the color profile and EXIF data of the first frame.
+Images from TIFF, PNG, JPEG and HEIC sources keep the color profile and EXIF data of the first
+frame. The HDR part of an iPhone photo is left out.
 
 Below the format you can also save:
 
@@ -380,6 +382,14 @@ On Windows and Linux, Ctrl+Y redoes as well.
 sensors aren't supported yet. Please send a
 [camera report](https://github.com/bj4rnee/stackrr/issues/new?template=camera_report.yml) if your
 camera should work but doesn't.
+
+**A Samsung raw can't be read.** The Galaxy S21 to S23 save raws in a lossless JPEG that the raw
+decoder can't read yet. Stack the phone's HEIC or JPEG photos instead. If the phone saved a JPEG next
+to each raw, open the JPEGs by hand: in a folder, stackrr prefers the raws.
+
+**Phone raws show dark corners.** Google Pixels and iPhone camera apps that save Bayer DNGs leave
+the lens's vignetting to the raw editor. TIFF and JPEG exports show it, DNG exports keep the
+correction for your raw editor.
 
 **Method B looks patchy.** Check that the frames are in focus order. Sort by name or capture time
 in the **Selection** menu.

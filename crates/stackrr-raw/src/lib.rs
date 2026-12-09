@@ -8,6 +8,7 @@ pub mod linear;
 pub mod look;
 pub mod metadata;
 mod rcd;
+pub mod source;
 pub mod stack;
 pub mod view;
 
@@ -20,5 +21,6 @@ pub use dng::{DngOut, stacked_raw, write_cfa_dng};
 pub use linear::{linear_from_planes, linear_raw, patch_linear};
 pub use look::Look;
 pub use metadata::metadata;
+pub use source::{FileSource, load_frame};
 pub use stack::{RawStack, align_raw, stack_raw};
 pub use view::FrameView;

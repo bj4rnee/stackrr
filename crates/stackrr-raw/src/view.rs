@@ -10,8 +10,8 @@ use std::path::Path;
 
 /// How source frames appear in a stacked result.
 pub enum FrameView<'a> {
-    /// Colour images, warped and cropped like the result.
-    Images { crop: Option<Rect> },
+    /// Colour images, warped and cropped like the result. Raws among them develop with `look`.
+    Images { crop: Option<Rect>, look: Look },
     /// Raws, merged into the mosaic of the stacked raw and developed like it.
     Raw { codec: &'a CfaCodec, defects: &'a Defects, stacked: &'a RawImage, look: Look, orientation: Orientation },
 }
@@ -20,8 +20,8 @@ impl FrameView<'_> {
     /// Source frame `path` warped by `t` onto the result: sRGB in the result's geometry.
     pub fn frame(&self, path: &Path, t: &Transform) -> Result<Image> {
         match self {
-            FrameView::Images { crop } => {
-                let f = stackrr_io::load_frame(path)?;
+            FrameView::Images { crop, look } => {
+                let f = crate::source::load_frame(path, look)?;
                 let warped = stackrr_core::align::warp(&f.image, t, Kernel::Cubic);
                 Ok(match crop {
                     Some(r) => warped.cropped(*r),

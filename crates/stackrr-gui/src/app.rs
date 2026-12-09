@@ -398,7 +398,7 @@ impl App {
             }
             let (Some(path), Some(t)) = (files.get(k).cloned(), d.result.transforms.get(k).copied()) else { continue };
             let raw = d.raw.clone().map(|r| (r, d.result.raw.as_ref().map(|x| x.defects.clone()).unwrap_or_default()));
-            self.jobs.align_source(id, k, path, t, d.result.crop, display.clone(), raw);
+            self.jobs.align_source(id, k, path, t, d.result.crop, display.clone(), raw, d.result.look);
         }
     }
 

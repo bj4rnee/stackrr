@@ -316,10 +316,11 @@ impl Jobs {
         crop: Option<Rect>,
         display: DisplayTransform,
         raw: Option<(Arc<RawEdit>, Defects)>,
+        look: Look,
     ) {
         self.spawn("align", move |tx| {
             let result = (|| -> anyhow::Result<Box<AlignedSource>> {
-                let a = stackrr_app::sources::aligned_source(&path, &transform, crop, raw.as_ref().map(|(e, d)| (&**e, d)))?;
+                let a = stackrr_app::sources::aligned_source(&path, &transform, crop, raw.as_ref().map(|(e, d)| (&**e, d)), &look)?;
                 let shown = match &a.developed {
                     Some(developed) => display::color_image(developed, &DisplayTransform::default()),
                     None => display::color_image16(&a.image, &display),

@@ -61,7 +61,7 @@ fn empty_state(app: &mut App, ui: &mut Ui, rect: Rect) {
     child.label(icons::rich(Icon::Layers, 40.0).color(theme::TEXT_DIM));
     child.add_space(10.0);
     child.label(RichText::new(if drops { "Drop a folder or images here" } else { "Open a folder or images" }).size(18.0).color(theme::TEXT));
-    child.label(RichText::new("JPEG, PNG, TIFF or camera raws of one focus stack").color(theme::TEXT_DIM));
+    child.label(RichText::new("JPEG, PNG, TIFF, HEIC or camera raws of one focus stack").color(theme::TEXT_DIM));
     child.add_space(14.0);
     child.horizontal(|ui| {
         let w = 2.0 * 140.0 + ui.spacing().item_spacing.x;
@@ -400,7 +400,7 @@ fn request_aligned_source(app: &mut App) {
     }
     let (Some(path), Some(t)) = (path, d.result.transforms.get(k).copied()) else { return };
     let raw = d.raw.clone().map(|r| (r, d.result.raw.as_ref().map(|x| x.defects.clone()).unwrap_or_default()));
-    app.jobs.align_source(id, k, path, t, d.result.crop, display, raw);
+    app.jobs.align_source(id, k, path, t, d.result.crop, display, raw, d.result.look);
 }
 
 fn paint_stroke(app: &mut App, start: bool, stop: bool, at: Option<Pos2>) {

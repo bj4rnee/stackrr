@@ -6,9 +6,8 @@ use stackrr_core::resample::resize_to_u16;
 use stackrr_core::{Fixes, Image, Image16, Limits, Method, Params, Plane16, Prefetch, Progress, Rect, Stage, Transform, Warning, stack};
 use stackrr_io::export::{write_animation, write_layers};
 use stackrr_io::transforms::{load_transforms, save_transforms};
-use stackrr_io::{PathSource, SaveOptions, collect_inputs, is_raw_path, read_icc, read_metadata, save_gray16, save_image};
-use stackrr_raw::FrameView;
-use stackrr_raw::{DngOut, RawMerge, RawStack, crop_rect, stack_raw};
+use stackrr_io::{SaveOptions, collect_inputs, is_raw_path, read_icc, read_metadata, save_gray16, save_image};
+use stackrr_raw::{DngOut, FileSource, FrameView, Look, RawMerge, RawStack, crop_rect, stack_raw};
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -272,17 +271,22 @@ pub fn run(a: Args) -> Result<()> {
     if n_raw > 0 && n_raw != files.len() {
         bail!("mixed raw and non-raw inputs");
     }
-    check_outputs(&a, &files, n_raw > 0)?;
+    let raw = n_raw > 0 && stackrr_app::sources::stacks_as_raw(&files[0]);
+    check_outputs(&a, &files, raw)?;
     let n = files.len();
     eprintln!("{n} frame{}, method {} R{} S{} F{}", if n == 1 { "" } else { "s" }, p.method.short(), p.radius, p.smoothing, p.feathering);
     let t0 = Instant::now();
     let progress = Report::new();
-    if n_raw > 0 {
+    if raw {
         run_raw(&a, files, p, &progress)?;
     } else {
-        let icc = read_icc(&files[0]);
+        // linear DNGs develop to sRGB like other raws
+        let (icc, look) = match n_raw {
+            0 => (read_icc(&files[0]), Look::default()),
+            _ => (None, stackrr_raw::decode(&files[0]).map(|r| stackrr_raw::camera_look(&r)).unwrap_or_default()),
+        };
         let metadata = read_metadata(&files[0]);
-        let out = stack(&Prefetch::new(PathSource(files.clone()), 3), &p, &progress)?;
+        let out = stack(&Prefetch::new(FileSource { files: files.clone(), look }, 3), &p, &progress)?;
         report(&progress, out.crop, &out.warnings, &files);
         write_transforms(&a, &files, &out.transforms)?;
         let software = software();
@@ -292,7 +296,7 @@ pub fn run(a: Args) -> Result<()> {
         if let (Some(path), Some(d)) = (&a.depth_out, &out.depth) {
             save_gray16(d, path)?;
         }
-        let view = FrameView::Images { crop: out.crop.filter(|_| p.auto_crop) };
+        let view = FrameView::Images { crop: out.crop.filter(|_| p.auto_crop), look };
         export_frames(&a, &files, &view, &out.transforms, out.depth.as_ref(), &out.image, &p, &opts)?;
     }
     eprintln!("done in {:.1} s: {}", t0.elapsed().as_secs_f64(), a.output.display());
@@ -402,7 +406,7 @@ fn check_outputs(a: &Args, files: &[PathBuf], raw: bool) -> Result<()> {
     match ext(&a.output).as_str() {
         "tif" | "tiff" | "png" | "jpg" | "jpeg" => {}
         "dng" if raw => {}
-        "dng" => bail!("{}: DNG needs raw inputs, write .tif, .png or .jpg", a.output.display()),
+        "dng" => bail!("{}: DNG needs raws with a color mosaic, write .tif, .png or .jpg", a.output.display()),
         _ => bail!("{}: unsupported output format, write .tif, .png, .jpg{}", a.output.display(), if raw { " or .dng" } else { "" }),
     }
     if let Some(d) = &a.depth_out

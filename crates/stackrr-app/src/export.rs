@@ -167,6 +167,7 @@ pub struct FramesExport {
     files: Vec<PathBuf>,
     transforms: Vec<Transform>,
     crop: Option<Rect>,
+    look: Look,
     method: Method,
     mode: LayerAlpha,
     raw: Option<FramesRaw>,
@@ -206,6 +207,7 @@ impl FramesExport {
             files: files.to_vec(),
             transforms: result.transforms.clone(),
             crop: result.crop,
+            look: result.look,
             method: settings.method,
             mode,
             icc: icc.filter(|_| frames_raw.is_none()),
@@ -236,7 +238,7 @@ impl FramesExport {
                 look: r.edit.look,
                 orientation: r.orientation,
             },
-            None => stackrr_raw::FrameView::Images { crop: self.crop },
+            None => stackrr_raw::FrameView::Images { crop: self.crop, look: self.look },
         };
         let result = match (self.shown, &self.raw, self.edited) {
             (Some(img), ..) => img,

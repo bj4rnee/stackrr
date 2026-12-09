@@ -45,7 +45,7 @@ pub fn side(app: &mut App, ui: &mut Ui) {
 fn no_sources(app: &mut App, ui: &mut Ui) {
     section(ui, "Sources");
     ui.label(
-        RichText::new("Open a folder of focus bracket images. JPEG, PNG, TIFF and raws from 2x2 Bayer sensors supported.").color(theme::TEXT_DIM),
+        RichText::new("Open a folder of focus bracket images. JPEG, PNG, TIFF, HEIC, Bayer raws and linear DNGs supported.").color(theme::TEXT_DIM),
     );
     ui.add_space(8.0);
     let w = vec2(ui.available_width(), 30.0);

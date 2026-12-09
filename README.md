@@ -138,8 +138,12 @@ The agent reads camera cards and the folders you name with `--allow`. It writes 
 
 ## Cameras and files
 
-- **Read** JPEG, PNG, TIFF and raw files from cameras with a 2x2 Bayer sensor. For raw decoding your camera needs to be on [that list](https://github.com/dnglab/dnglab#supported-cameras-and-file-formats)
-- **Not supported (yet)** are Fujifilm X-Trans, Sigma Foveon and monochrome sensors
+- **Read** JPEG, PNG, TIFF, HEIC and raw files from cameras with a 2x2 Bayer sensor. For raw decoding your camera needs to be on [that list](https://github.com/dnglab/dnglab#supported-cameras-and-file-formats)
+- **Phones** work with their HEIC and JPEG photos and their raws. Apple ProRAW and Samsung raws are
+  linear DNGs: they develop into 16-bit images and stack like them, without DNG output. Bayer DNGs
+  of Google Pixels and iPhone camera apps stack like camera raws
+- **Not supported (yet)** are Fujifilm X-Trans, Sigma Foveon and monochrome sensors, and the
+  lossless JPEG raws of the Galaxy S21 to S23
 - **Tested with** the OM System OM-1, Nikon D5000 and Panasonic Lumix G9. Shooting something
   else? A [camera report](https://github.com/bj4rnee/stackrr/issues/new?template=camera_report.yml)
   helps a lot, even when everything works
@@ -170,6 +174,7 @@ stackrr builds on great open source work:
 - Method D, ported from the pyramid stacking in [shinestacker](https://github.com/lucalista/shinestacker)
   by Luca Lista (LGPL-3.0)
 - [rawler](https://github.com/dnglab/dnglab) for raw decoding (LGPL-2.1)
+- [heifer](https://github.com/HarpeLm/Heifer) for HEIC decoding (MIT or Apache-2.0)
 - [egui](https://github.com/emilk/egui) for the interface (MIT or Apache-2.0)
 - [libwebp](https://chromium.googlesource.com/webm/libwebp) (BSD-3-Clause) and
   [libimagequant](https://pngquant.org/lib) (GPL-3.0-or-later) for animations

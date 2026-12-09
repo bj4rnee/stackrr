@@ -74,7 +74,7 @@ pub struct Session {
 
 impl Session {
     pub fn new(id: u64, mut files: Vec<PathBuf>, order: SortOrder) -> Self {
-        let raw = files.first().is_some_and(|f| stackrr_io::is_raw_path(f));
+        let raw = files.first().is_some_and(|f| stackrr_app::sources::stacks_as_raw(f));
         let name = |p: &PathBuf| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         files.sort_by(|a, b| natural_cmp(&name(a), &name(b)));
         let sources = files

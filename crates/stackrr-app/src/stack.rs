@@ -16,8 +16,7 @@ use rayon::prelude::*;
 use stackrr_core::metrics::{Reference, Scores, luma};
 use stackrr_core::resample::Kernel;
 use stackrr_core::{Alignment, Image, Limits, Plane16, Prefetch, Progress, Rect, Stage, Transform, Warning, align_frames, stack};
-use stackrr_io::PathSource;
-use stackrr_raw::Look;
+use stackrr_raw::{FileSource, Look};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -89,7 +88,7 @@ impl Stack {
         if raws > 0 && raws != files.len() {
             bail!("raws and other images can't be mixed in one stack");
         }
-        let raw = raws > 0;
+        let raw = raws > 0 && crate::sources::stacks_as_raw(&files[0]);
         // a few at a time: each decode holds a whole raw, and cards read no faster in parallel
         let pool = rayon::ThreadPoolBuilder::new().num_threads(6).build()?;
         let load_all = |load: &(dyn Fn(&PathBuf) -> Result<Option<Preview>> + Sync)| -> Result<Vec<Option<Preview>>> {
@@ -114,7 +113,7 @@ impl Stack {
             Some(l) => (PreviewKind::Embedded, None, l),
             None => {
                 let look =
-                    if raw { stackrr_raw::decode(&files[0]).map(|r| stackrr_raw::camera_look(&r)).unwrap_or_default() } else { Look::default() };
+                    if raws > 0 { stackrr_raw::decode(&files[0]).map(|r| stackrr_raw::camera_look(&r)).unwrap_or_default() } else { Look::default() };
                 let l = load_all(&|f| load_preview(f, side, &look).map(Some))?;
                 (PreviewKind::Developed, Some(look), l.into_iter().flatten().collect())
             }
@@ -140,9 +139,13 @@ impl Stack {
     }
 
     fn look(&mut self) -> Look {
-        let (raw, first) = (self.raw, &self.files[0]);
+        let first = &self.files[0];
         *self.look.get_or_insert_with(|| {
-            if raw { stackrr_raw::decode(first).map(|r| stackrr_raw::camera_look(&r)).unwrap_or_default() } else { Look::default() }
+            if stackrr_io::is_raw_path(first) {
+                stackrr_raw::decode(first).map(|r| stackrr_raw::camera_look(&r)).unwrap_or_default()
+            } else {
+                Look::default()
+            }
         })
     }
 
@@ -331,7 +334,8 @@ impl Stack {
         let t = if self.raw {
             stackrr_raw::align_raw(self.files.clone(), &params, settings.hot_pixels, settings.raw_merge(), progress)?.0
         } else {
-            align_frames(&Prefetch::new(PathSource(self.files.clone()), 3), &params, progress)?.transforms
+            let source = FileSource { files: self.files.clone(), look: self.look() };
+            align_frames(&Prefetch::new(source, 3), &params, progress)?.transforms
         };
         self.full_align = Some((AlignKey::of(settings), t.clone()));
         Ok(t)

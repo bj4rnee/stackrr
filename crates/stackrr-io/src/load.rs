@@ -1,10 +1,11 @@
+use crate::heif;
 use anyhow::{Context, Result, bail};
 use image::{DynamicImage, ImageDecoder, ImageReader};
-use stackrr_core::{Error, Frame, FrameSource, Image};
+use stackrr_core::{Frame, Image};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-pub const IMAGE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "tif", "tiff"];
+pub const IMAGE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "tif", "tiff", "heic", "heif"];
 
 pub const RAW_EXTENSIONS: &[&str] = &[
     "orf", "ori", "dng", "cr2", "cr3", "crw", "nef", "nrw", "arw", "srf", "sr2", "raf", "rw2", "rwl", "pef", "srw", "3fr", "fff", "iiq", "erf",
@@ -33,6 +34,9 @@ fn decoder(path: &Path) -> Result<impl ImageDecoder> {
 
 /// Decode an image file in display orientation.
 pub fn load_frame(path: &Path) -> Result<Frame> {
+    if has_extension(path, heif::EXTENSIONS) {
+        return heif::load(path);
+    }
     let mut decoder = decoder(path)?;
     let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
     let mut img = DynamicImage::from_decoder(decoder).with_context(|| format!("decoding {}", path.display()))?;
@@ -47,8 +51,11 @@ pub fn load_frame(path: &Path) -> Result<Frame> {
     Ok(Frame::new(Image { w: w as usize, h: h as usize, c: 3, data: rgb.into_raw() }, bits))
 }
 
-/// The embedded ICC profile of a TIFF, JPEG or PNG file.
+/// The embedded ICC profile of a TIFF, JPEG, PNG or HEIF file.
 pub fn read_icc(path: &Path) -> Option<Vec<u8>> {
+    if has_extension(path, heif::EXTENSIONS) {
+        return heif::icc(path);
+    }
     decoder(path).ok()?.icc_profile().ok().flatten()
 }
 
@@ -75,18 +82,6 @@ pub fn collect_inputs(inputs: &[PathBuf]) -> Result<Vec<PathBuf>> {
         bail!("no input images");
     }
     Ok(out)
-}
-
-pub struct PathSource(pub Vec<PathBuf>);
-
-impl FrameSource for PathSource {
-    fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    fn load(&self, index: usize) -> stackrr_core::Result<Frame> {
-        load_frame(&self.0[index]).map_err(Error::source)
-    }
 }
 
 #[cfg(test)]

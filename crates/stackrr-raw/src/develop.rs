@@ -24,10 +24,13 @@ fn fit(img: Image, max_side: Option<usize>) -> Image {
 }
 
 /// Default development (RCD demosaic of the white-balanced mosaic, camera matrix, default crop)
-/// in linear sRGB, sensor orientation, downscaled to `max_side` if given. Layouts other than 2×2
-/// Bayer go through rawler's development.
+/// in linear sRGB, sensor orientation, downscaled to `max_side` if given. Linear raws skip the
+/// demosaic, other layouts go through rawler's development.
 pub fn develop_linear(raw: &RawImage, max_side: Option<usize>) -> Result<Image> {
     if let Some(img) = develop_bayer(raw)? {
+        return Ok(fit(img, max_side));
+    }
+    if let Some(img) = develop_rgb(raw, max_side)? {
         return Ok(fit(img, max_side));
     }
     use ProcessingStep::*;
@@ -85,6 +88,66 @@ fn develop_bayer(raw: &RawImage) -> Result<Option<Image>> {
         let src = &rgb[((cy0 - y0 + y) * w + cx0 - x0) * 3..];
         for (o, p) in row.chunks_mut(3).zip(src.chunks(3)) {
             let cam = [p[0] * wmax, p[1] * wmax, p[2] * wmax];
+            let srgb: [f32; 3] = std::array::from_fn(|i| m[i][0] * cam[0] + m[i][1] * cam[1] + m[i][2] * cam[2]);
+            o.copy_from_slice(&clip_euclidean_norm_avg(&srgb));
+        }
+    });
+    Ok(Some(out))
+}
+
+/// A linear raw (three samples per pixel) developed like [`develop_bayer`] without the demosaic,
+/// averaged over blocks for a `max_side` at most half its size. `None` for other layouts.
+fn develop_rgb(raw: &RawImage, max_side: Option<usize>) -> Result<Option<Image>> {
+    if raw.photometric != RawPhotometricInterpretation::LinearRaw || raw.cpp != 3 {
+        return Ok(None);
+    }
+    let px = pixels_u16(raw)?;
+    if px.len() < raw.width * raw.height * 3 {
+        return Err(anyhow!("the raw has fewer samples than its size needs"));
+    }
+    let full = |r: rawler::imgop::Rect| (r.p.x, r.p.y, r.p.x + r.d.w, r.p.y + r.d.h);
+    let (x0, y0, x1, y1) = raw.crop_area.or(raw.active_area).map(full).unwrap_or((0, 0, raw.width, raw.height));
+    let f = max_side.map_or(1, |m| ((x1 - x0).max(y1 - y0) / m.max(1)).max(1));
+    let (w, h) = ((x1 - x0) / f, (y1 - y0) / f);
+    if w == 0 || h == 0 {
+        return Err(anyhow!("the raw's crop is empty"));
+    }
+    // black levels may repeat in a pattern from the active area's corner (Samsung: 2×2)
+    let bl = &raw.blacklevel;
+    let black = bl.as_vec();
+    let white = raw.whitelevel.as_vec();
+    let repeat = bl.width.checked_mul(bl.height).and_then(|n| n.checked_mul(3));
+    let (bw, bh) = if !black.is_empty() && repeat == Some(black.len()) { (bl.width, bl.height) } else { (1, 1) };
+    let (ax, ay) = raw.active_area.map_or((0, 0), |r| (r.p.x, r.p.y));
+    let first = |v: &[f32], c: usize, default: f32| v.get(c).or(v.first()).copied().unwrap_or(default);
+    let pattern: Vec<[(f32, f32); 3]> = (0..bw * bh)
+        .map(|i| {
+            std::array::from_fn(|c| {
+                let b = if (bw, bh) == (1, 1) { first(&black, c, 0.0) } else { black[i * 3 + c] };
+                (b, 1.0 / (first(&white, c, 65535.0) - b).max(1.0))
+            })
+        })
+        .collect();
+    let wb = if raw.wb_coeffs[0].is_nan() { [1.0; 4] } else { raw.wb_coeffs }.map(|v| if v.is_finite() && v > 0.0 { v } else { 1.0 });
+    let m = camera_to_srgb(raw);
+    if m.iter().flatten().any(|v| !v.is_finite()) {
+        return Err(anyhow!("the raw's color matrix can't be inverted"));
+    }
+    let n = (f * f) as f32;
+    let mut out = Image::new(w, h, 3);
+    out.data.par_chunks_mut(w * 3).enumerate().for_each(|(y, row)| {
+        for (x, o) in row.chunks_mut(3).enumerate() {
+            let mut cam = [0f32; 3];
+            for sy in y0 + y * f..y0 + (y + 1) * f {
+                for sx in x0 + x * f..x0 + (x + 1) * f {
+                    let p = &px[(sy * raw.width + sx) * 3..][..3];
+                    let levels = &pattern[(sy.saturating_sub(ay) % bh) * bw + sx.saturating_sub(ax) % bw];
+                    for c in 0..3 {
+                        cam[c] += (p[c] as f32 - levels[c].0) * levels[c].1;
+                    }
+                }
+            }
+            let cam: [f32; 3] = std::array::from_fn(|c| cam[c] / n * wb[c]);
             let srgb: [f32; 3] = std::array::from_fn(|i| m[i][0] * cam[0] + m[i][1] * cam[1] + m[i][2] * cam[2]);
             o.copy_from_slice(&clip_euclidean_norm_avg(&srgb));
         }

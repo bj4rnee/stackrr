@@ -1,7 +1,7 @@
 //! What a file says about itself: the EXIF fields every camera writes, the bracket hints of
 //! vendors we know (OM System and Olympus so far), the JPEGs embedded in raws, and on request every
 //! readable tag. Reads JPEG, TIFF-based raws (most makers), Fujifilm RAF and Canon CR3, seeking to
-//! what it needs instead of reading the file.
+//! what it needs instead of reading the file, and the EXIF item of HEIF.
 
 use super::tiff::{Entry, Tiff, Value};
 use anyhow::{Context, Result, bail, ensure};
@@ -9,7 +9,7 @@ use serde::Serialize;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 /// Bracket hints from a maker note.
@@ -413,6 +413,19 @@ pub fn read(path: &Path, all: bool) -> Result<FileMeta> {
     let head = &head[..got];
     let mut m = FileMeta { path: path.to_path_buf(), bytes, ..Default::default() };
     let mut candidates = Vec::new();
+    if stackrr_io::load::has_extension(path, stackrr_io::heif::EXTENSIONS) {
+        // EXIF is an item of the container, read out whole. Its thumbnails are HEVC, not JPEG:
+        // previews decode the picture
+        if let Some(exif) = stackrr_io::heif::exif(path)? {
+            let (mut t, ifd0) = Tiff::open(Cursor::new(exif), 0).context("reading the EXIF data")?;
+            let (entries, _) = t.ifd(ifd0)?;
+            if let Some(off) = ifd0_fields(&mut t, &entries, all, &mut m)? {
+                let (entries, _) = t.ifd(off)?;
+                exif_fields(&mut t, &entries, all, &mut m)?;
+            }
+        }
+        return Ok(m);
+    }
     if head.len() >= 12 && &head[4..8] == b"ftyp" && &head[8..12] == b"crx " {
         let mut boxes = Cr3::default();
         cr3_boxes(&mut f, 0, bytes, 0, &mut boxes)?;
@@ -587,6 +600,73 @@ mod tests {
             f.read_exact(&mut buf).unwrap();
             let img = image::load_from_memory_with_format(&buf, image::ImageFormat::Jpeg).unwrap();
             assert_eq!((img.width(), img.height()), (big.w, big.h), "{}", p.display());
+        }
+    }
+
+    /// Little-endian EXIF of a camera: IFD0 with make and model, the EXIF IFD with the time.
+    fn exif(make: &str, model: &str, time: &str) -> Vec<u8> {
+        let ascii = |s: &str| [s.as_bytes(), &[0]].concat();
+        let (make, model, time) = (ascii(make), ascii(model), ascii(time));
+        // header, IFD0 at 8 with 3 entries (2 + 3 * 12 + 4 bytes), the EXIF IFD with 1 entry
+        let exif_ifd = 8 + 2 + 3 * 12 + 4;
+        let data = exif_ifd + 2 + 12 + 4;
+        let mut out = b"II*\0".to_vec();
+        out.extend(8u32.to_le_bytes());
+        let entry = |out: &mut Vec<u8>, tag: u16, kind: u16, count: usize, value: u32| {
+            out.extend(tag.to_le_bytes());
+            out.extend(kind.to_le_bytes());
+            out.extend((count as u32).to_le_bytes());
+            out.extend(value.to_le_bytes());
+        };
+        out.extend(3u16.to_le_bytes());
+        entry(&mut out, 0x010f, 2, make.len(), data as u32);
+        entry(&mut out, 0x0110, 2, model.len(), (data + make.len()) as u32);
+        entry(&mut out, 0x8769, 4, 1, exif_ifd as u32);
+        out.extend(0u32.to_le_bytes());
+        out.extend(1u16.to_le_bytes());
+        entry(&mut out, 0x9003, 2, time.len(), (data + make.len() + model.len()) as u32);
+        out.extend(0u32.to_le_bytes());
+        [out, make, model, time].concat()
+    }
+
+    #[test]
+    fn heif_gives_its_exif() {
+        let img = heifer::Image::new(16, 16, 8, false, vec![128u16; 16 * 16 * 4]);
+        let meta = heifer::Metadata::new().with_exif(exif("Apple", "iPhone 12 Pro", "2026:12:09 18:20:00"));
+        let bytes = heifer::encode_with_metadata(&img, &meta, &heifer::EncodeOptions::new()).unwrap();
+        let p = std::env::temp_dir().join(format!("stackrr-card-heif-{}.heic", std::process::id()));
+        std::fs::write(&p, bytes).unwrap();
+        let m = read(&p, false);
+        std::fs::remove_file(&p).unwrap();
+        let m = m.unwrap();
+        assert_eq!((m.make.as_deref(), m.model.as_deref()), (Some("Apple"), Some("iPhone 12 Pro")));
+        assert_eq!(m.time.as_deref(), Some("2026:12:09 18:20:00"));
+        assert!(m.previews.is_empty());
+    }
+
+    /// Phone photos (HEIC) in the folder `STACKRR_PHONES` names: each gives its camera and time,
+    /// and a thumbnail in display orientation.
+    #[test]
+    fn phone_photos_give_metadata_and_thumbnails() {
+        let Some(dir) = std::env::var_os("STACKRR_PHONES") else { return };
+        let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| stackrr_io::load::has_extension(p, stackrr_io::heif::EXTENSIONS))
+            .collect();
+        files.sort();
+        assert!(!files.is_empty());
+        for p in files {
+            let m = read(&p, false).unwrap_or_else(|e| panic!("{}: {e:#}", p.display()));
+            eprintln!("{:<45} {:?} {:?} {:?} orientation {:?}", p.file_name().unwrap().to_string_lossy(), m.make, m.model, m.time, m.orientation);
+            assert!(m.make.is_some() && m.model.is_some() && m.seconds.is_some(), "{}", p.display());
+            let v = crate::card::thumbs::visual(&m).unwrap_or_else(|e| panic!("{}: {e:#}", p.display()));
+            // EXIF orientations 5 to 8 turn the stored picture: portrait shots stand upright
+            let (w, h) = (m.width.unwrap_or(0), m.height.unwrap_or(0));
+            let turned = m.orientation.is_some_and(|o| o >= 5);
+            let portrait = if turned { w > h } else { h > w };
+            assert_eq!(v.size.1 > v.size.0, portrait, "{}: thumbnail {:?}, stored {w}x{h}, orientation {:?}", p.display(), v.size, m.orientation);
         }
     }
 
