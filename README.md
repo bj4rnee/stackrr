@@ -50,7 +50,7 @@ stackrr runs on macOS 11 Big Sur or newer, on Apple Silicon and Intel Macs.
 
 1. Download `stackrr-macos.zip` from the [latest release](https://github.com/bj4rnee/stackrr/releases/latest)
    and unzip it.
-2. Move `stackrr.app` to your Applications folder.
+2. Move `stackrr.app` to your Applications directory.
 3. Open it. The first time, macOS refuses because stackrr is not notarized by Apple. Click
    **Done**, then open **System Settings > Privacy & Security**, scroll down and click
    **Open Anyway** next to the message about stackrr. Confirm with your password. You only have to do this once.
@@ -133,12 +133,13 @@ flag odd frames, pick a method, render, retouch and export. It works with any
 claude mcp add stackrr -- /path/to/stackrr mcp --allow ~/Pictures/brackets --out ~/Pictures/stacked
 ```
 
-The agent reads camera cards and the folders you name with `--allow`. It writes only to `--out` and
+The agent reads camera cards and the directories you name with `--allow`. It writes only to `--out` and
 `--write`. More in the [user guide](docs/user-guide.md#ai-agents-mcp).
 
 ## Cameras and files
 
-- **Read** JPEG, PNG, TIFF and raw files from cameras with a 2x2 Bayer sensor. For raw decoding your camera needs to be on [that list](https://github.com/dnglab/dnglab#supported-cameras-and-file-formats)
+- **Read** JPEG, PNG, TIFF, HEIC and raw files from cameras with a 2x2 Bayer sensor. For raw decoding your camera needs to be on [this list](https://github.com/dnglab/dnglab#supported-cameras-and-file-formats)
+- **Mobile Phones** work with HEIC and JPEG photos and some raw formats (beta!)
 - **Not supported (yet)** are Fujifilm X-Trans, Sigma Foveon and monochrome sensors
 - **Tested with** the OM System OM-1, Nikon D5000 and Panasonic Lumix G9. Shooting something
   else? A [camera report](https://github.com/bj4rnee/stackrr/issues/new?template=camera_report.yml)
@@ -170,6 +171,7 @@ stackrr builds on great open source work:
 - Method D, ported from the pyramid stacking in [shinestacker](https://github.com/lucalista/shinestacker)
   by Luca Lista (LGPL-3.0)
 - [rawler](https://github.com/dnglab/dnglab) for raw decoding (LGPL-2.1)
+- [heifer](https://github.com/HarpeLm/Heifer) for HEIC decoding (MIT or Apache-2.0)
 - [egui](https://github.com/emilk/egui) for the interface (MIT or Apache-2.0)
 - [libwebp](https://chromium.googlesource.com/webm/libwebp) (BSD-3-Clause) and
   [libimagequant](https://pngquant.org/lib) (GPL-3.0-or-later) for animations

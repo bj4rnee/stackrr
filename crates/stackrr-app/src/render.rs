@@ -2,15 +2,14 @@
 
 use stackrr_core::resample::Kernel;
 use stackrr_core::{Image16, Params, Plane16, Prefetch, Progress, Rect, Transform, Warning, stack};
-use stackrr_io::PathSource;
-use stackrr_raw::{CfaCodec, Defects, Look, RawFile, RawMerge};
+use stackrr_raw::{CfaCodec, Defects, FileSource, Look, RawFile, RawMerge};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 pub struct RenderJob {
     pub files: Vec<PathBuf>,
     pub raw: bool,
-    /// Rendering of raw results, fitted to the first raw's camera JPEG.
+    /// Rendering of raws, fitted to the first raw's camera JPEG.
     pub look: Look,
     pub params: Params,
     pub hot_pixels: bool,
@@ -39,6 +38,8 @@ pub struct Rendered {
     /// Area of the sources the image was cropped to, `None` for raw stacks.
     pub crop: Option<Rect>,
     pub warnings: Vec<Warning>,
+    /// Rendering of raws, also of linear DNGs stacked as images.
+    pub look: Look,
     pub raw: Option<RawRender>,
 }
 
@@ -50,9 +51,17 @@ pub fn render(job: &RenderJob, progress: &dyn Progress) -> anyhow::Result<Render
 fn render_images(job: &RenderJob, progress: &dyn Progress) -> anyhow::Result<Rendered> {
     let mut params = job.params.clone();
     params.depth_map = true;
-    let out = stack(&Prefetch::new(PathSource(job.files.clone()), 3), &params, progress)?;
+    let out = stack(&Prefetch::new(FileSource::new(job.files.clone(), job.look), 3), &params, progress)?;
     let crop = out.crop.filter(|_| params.auto_crop);
-    Ok(Rendered { image: Image16::from_unit(&out.image), depth: out.depth, transforms: out.transforms, crop, warnings: out.warnings, raw: None })
+    Ok(Rendered {
+        image: Image16::from_unit(&out.image),
+        depth: out.depth,
+        transforms: out.transforms,
+        crop,
+        warnings: out.warnings,
+        look: job.look,
+        raw: None,
+    })
 }
 
 fn render_raw(job: &RenderJob, progress: &dyn Progress) -> anyhow::Result<Rendered> {
@@ -69,5 +78,13 @@ fn render_raw(job: &RenderJob, progress: &dyn Progress) -> anyhow::Result<Render
         plane_depth: s.plane_depth,
         defects: s.defects,
     };
-    Ok(Rendered { image: Image16::from_unit(&rgb), depth: s.depth, transforms: s.transforms, crop: None, warnings: s.warnings, raw: Some(raw) })
+    Ok(Rendered {
+        image: Image16::from_unit(&rgb),
+        depth: s.depth,
+        transforms: s.transforms,
+        crop: None,
+        warnings: s.warnings,
+        look: job.look,
+        raw: Some(raw),
+    })
 }

@@ -192,6 +192,9 @@ impl App {
         if raw > 0 && raw != files.len() {
             return self.notify("Raws and other images can't be mixed in one stack", true);
         }
+        if raw > 0 && stackrr_raw::linear_dngs(&files).is_err() {
+            return self.notify("Linear DNGs and other raws can't be mixed in one stack", true);
+        }
         if let Some(old) = &self.session {
             old.cancel.cancel();
         }
@@ -398,7 +401,7 @@ impl App {
             }
             let (Some(path), Some(t)) = (files.get(k).cloned(), d.result.transforms.get(k).copied()) else { continue };
             let raw = d.raw.clone().map(|r| (r, d.result.raw.as_ref().map(|x| x.defects.clone()).unwrap_or_default()));
-            self.jobs.align_source(id, k, path, t, d.result.crop, display.clone(), raw);
+            self.jobs.align_source(id, k, path, t, d.result.crop, display.clone(), raw, d.result.look);
         }
     }
 

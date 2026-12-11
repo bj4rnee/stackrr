@@ -21,3 +21,6 @@ stackrr-mcp.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 rayon.workspace = true
+
+[dev-dependencies]
+stackrr-raw = { workspace = true, features = ["testraw"] }

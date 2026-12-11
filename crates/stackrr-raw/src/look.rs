@@ -44,6 +44,9 @@ impl Look {
     /// `camera` (sRGB-encoded) of the same frame; `None` if the fit is poor or ends at the edge
     /// of the search range.
     pub fn fit(linear: &Image, camera: &Image) -> Option<Look> {
+        if linear.data.len() < 3 || camera.data.len() < 3 {
+            return None;
+        }
         let quantiles = |img: &Image, decode: bool| -> Vec<f32> {
             let mut y: Vec<f32> = img
                 .data
@@ -99,8 +102,8 @@ fn srgb_to_linear(v: f32) -> f32 {
     if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
 }
 
-/// Width and height of a baseline or progressive JPEG stream starting at `d`.
-fn jpeg_size(d: &[u8]) -> Option<(u32, u32)> {
+/// Width, height and number of components of a baseline or progressive JPEG stream starting at `d`.
+fn jpeg_size(d: &[u8]) -> Option<(u32, u32, u8)> {
     let be16 = |i: usize| d.get(i..i + 2).map(|b| u16::from_be_bytes([b[0], b[1]]) as usize);
     let mut p = 2;
     while p < d.len().min(1 << 20) {
@@ -109,7 +112,7 @@ fn jpeg_size(d: &[u8]) -> Option<(u32, u32)> {
         }
         let marker = *d.get(p + 1)?;
         match marker {
-            0xc0..=0xc2 => return Some((be16(p + 7)? as u32, be16(p + 5)? as u32)),
+            0xc0..=0xc2 => return Some((be16(p + 7)? as u32, be16(p + 5)? as u32, *d.get(p + 9)?)),
             0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf | 0xda => return None,
             _ => p += 2 + be16(p + 2)?,
         }
@@ -117,23 +120,27 @@ fn jpeg_size(d: &[u8]) -> Option<(u32, u32)> {
     None
 }
 
-/// The camera's JPEG rendering embedded in a raw file: the smallest one with at least 400 pixels
-/// on the long side, else the largest.
+/// The camera's JPEG rendering embedded in a raw file: the smallest color one with at least 400
+/// pixels on the long side, else the largest. Gray ones count only in files without color ones:
+/// Apple ProRAW embeds gray masks next to its preview.
 pub fn embedded_jpeg(path: &Path) -> Option<image::DynamicImage> {
     let data = std::fs::read(path).ok()?;
-    let mut candidates: Vec<(usize, u32, u32)> = Vec::new();
+    let mut candidates: Vec<(usize, u32, u32, u8)> = Vec::new();
     for i in 0..data.len().saturating_sub(4) {
         if data[i] == 0xff
             && data[i + 1] == 0xd8
             && data[i + 2] == 0xff
-            && let Some((w, h)) = jpeg_size(&data[i..])
+            && let Some((w, h, components)) = jpeg_size(&data[i..])
             && w > 0
             && h > 0
         {
-            candidates.push((i, w, h));
+            candidates.push((i, w, h, components));
         }
     }
-    let area = |c: &(usize, u32, u32)| c.1 as u64 * c.2 as u64;
+    if candidates.iter().any(|c| c.3 == 3) {
+        candidates.retain(|c| c.3 == 3);
+    }
+    let area = |c: &(usize, u32, u32, u8)| c.1 as u64 * c.2 as u64;
     let usable = candidates.iter().filter(|c| c.1.max(c.2) >= 400).min_by_key(|c| area(c));
     let (offset, ..) = *usable.or_else(|| candidates.iter().max_by_key(|c| area(c)))?;
     image::load_from_memory_with_format(&data[offset..], image::ImageFormat::Jpeg).ok()
@@ -164,8 +171,12 @@ mod tests {
 
     #[test]
     fn jpeg_size_reads_the_frame_header() {
-        let mut j = vec![0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0x00, 0x00];
-        j.extend_from_slice(&[0xff, 0xc0, 0x00, 0x11, 0x08, 0x01, 0xe0, 0x02, 0x80]);
-        assert_eq!(jpeg_size(&j), Some((640, 480)));
+        let jpeg = |components| {
+            let mut j = vec![0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0x00, 0x00];
+            j.extend_from_slice(&[0xff, 0xc0, 0x00, 0x11, 0x08, 0x01, 0xe0, 0x02, 0x80, components]);
+            j
+        };
+        assert_eq!(jpeg_size(&jpeg(3)), Some((640, 480, 3)));
+        assert_eq!(jpeg_size(&jpeg(1)), Some((640, 480, 1)));
     }
 }

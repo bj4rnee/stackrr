@@ -124,8 +124,14 @@ pub struct AlignedSource {
 }
 
 /// Warp source frame `path` onto an output: color frames into its pixels (cropped like the output),
-/// raws into its CFA planes with the stack's hot and dead pixels fixed.
-pub fn aligned_source(path: &Path, transform: &Transform, crop: Option<Rect>, raw: Option<(&RawEdit, &Defects)>) -> anyhow::Result<AlignedSource> {
+/// raws into its CFA planes with the stack's hot and dead pixels fixed. `look` develops linear DNGs.
+pub fn aligned_source(
+    path: &Path,
+    transform: &Transform,
+    crop: Option<Rect>,
+    raw: Option<(&RawEdit, &Defects)>,
+    look: &Look,
+) -> anyhow::Result<AlignedSource> {
     if let Some((edit, defects)) = raw {
         let mut file = stackrr_raw::decode(path)?;
         defects.fix(&mut file.image)?;
@@ -133,7 +139,7 @@ pub fn aligned_source(path: &Path, transform: &Transform, crop: Option<Rect>, ra
         let developed = stackrr_raw::develop(&edit.raw(&image, &[(0, 0, image.w, image.h)])?, &edit.look, None)?;
         return Ok(AlignedSource { image, developed: Some(developed.oriented(edit.orientation)) });
     }
-    let f = stackrr_io::load_frame(path)?;
+    let f = stackrr_raw::load_frame(path, look)?;
     let warped = stackrr_core::align::warp(&f.image, transform, Kernel::Cubic);
     let warped = match crop {
         Some(r) => warped.cropped(r),
@@ -150,6 +156,7 @@ pub fn aligned_regions(
     transform: &Transform,
     crop: Option<Rect>,
     raw: Option<(&RawEdit, &Defects)>,
+    look: &Look,
     origin: (i32, i32),
     rects: &[Rect],
 ) -> anyhow::Result<Vec<Option<(Image, Rect)>>> {
@@ -168,7 +175,7 @@ pub fn aligned_regions(
         }
         return Ok(rects.iter().map(|r| edit.develop_canvas(&planes, *r)).collect());
     }
-    let f = stackrr_io::load_frame(path)?;
+    let f = stackrr_raw::load_frame(path, look)?;
     let warped = stackrr_core::align::warp(&f.image, transform, Kernel::Cubic);
     let warped = match crop {
         Some(r) => warped.cropped(r),

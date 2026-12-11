@@ -97,7 +97,7 @@ pub fn measure(stack: &Stack, out: &Output, rects: &[Rect], progress: &dyn Progr
                     bail!("canceled");
                 }
                 let t = out.result.transforms.get(i).copied().unwrap_or_else(Transform::zero);
-                let c = aligned_regions(&stack.files[k], &t, out.result.crop, raw, origin, rects)?;
+                let c = aligned_regions(&stack.files[k], &t, out.result.crop, raw, &out.result.look, origin, rects)?;
                 progress.report(Stage::Analyse, (done.fetch_add(1, Ordering::Relaxed) + 1) as f32 / n as f32);
                 Ok(c)
             })

@@ -954,12 +954,12 @@ pub fn view_output(
     p.task(&format!("Aligning frame {k}"), 0.0, 1.0);
     let (picture, covered) = match rect {
         Some(r) => {
-            let parts = aligned_regions(&out.files[i], &t, out.result.crop, raw, out.origin(), &[r])?;
+            let parts = aligned_regions(&out.files[i], &t, out.result.crop, raw, &out.result.look, out.origin(), &[r])?;
             let (img, at) = parts.into_iter().next().flatten().context("the rectangle misses the output")?;
             shown(&img, (at.x1, at.y1), Some(at), zoom, side)?
         }
         None => {
-            let src = aligned_source(&out.files[i], &t, out.result.crop, raw)?;
+            let src = aligned_source(&out.files[i], &t, out.result.crop, raw, &out.result.look)?;
             let img = src.developed.unwrap_or_else(|| src.image.to_unit());
             (images::jpeg(&img, side)?, None)
         }

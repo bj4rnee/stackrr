@@ -1853,6 +1853,48 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
+name = "heifer"
+version = "1.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a69e3195f2b7f3b052a93ac2d103085a5a43fd4f48aadf84ab51a9d05d6f1c17"
+dependencies = [
+ "brotli-decompressor",
+ "heifer-hevc-dec",
+ "heifer-hevc-enc",
+ "heifer-isobmff",
+ "miniz_oxide 0.8.9",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "heifer-hevc-dec"
+version = "1.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "76fd3309a9ef63364957876c03fda3aecca2f80b55f431c6a92963d2c9e1e26e"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "heifer-hevc-enc"
+version = "1.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "88dafe06a523eb89f5c0ce00348671f0fda0fbc84258e93aa7d7d8a4538300d0"
+dependencies = [
+ "heifer-hevc-dec",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "heifer-isobmff"
+version = "1.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "314cf5b9844f44e19b29f863fccae7ed7a26e3031092f4629d4f2e8629c83c82"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "hermit-abi"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4214,9 +4256,10 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
 name = "stackrr-app"
-version = "0.6.5"
+version = "0.6.6"
 dependencies = [
  "anyhow",
+ "heifer",
  "image",
  "rawler",
  "rayon",
@@ -4229,7 +4272,7 @@ dependencies = [
 
 [[package]]
 name = "stackrr-cli"
-version = "0.6.5"
+version = "0.6.6"
 dependencies = [
  "anyhow",
  "clap",
@@ -4242,7 +4285,7 @@ dependencies = [
 
 [[package]]
 name = "stackrr-core"
-version = "0.6.5"
+version = "0.6.6"
 dependencies = [
  "rayon",
  "serde",
@@ -4251,7 +4294,7 @@ dependencies = [
 
 [[package]]
 name = "stackrr-gui"
-version = "0.6.5"
+version = "0.6.6"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -4279,10 +4322,11 @@ dependencies = [
 
 [[package]]
 name = "stackrr-io"
-version = "0.6.5"
+version = "0.6.6"
 dependencies = [
  "anyhow",
  "gif",
+ "heifer",
  "image",
  "imagequant",
  "kamadak-exif",
@@ -4296,12 +4340,13 @@ dependencies = [
 
 [[package]]
 name = "stackrr-mcp"
-version = "0.6.5"
+version = "0.6.6"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
  "chrono",
  "clap",
+ "heifer",
  "image",
  "libc",
  "rayon",
@@ -4318,7 +4363,7 @@ dependencies = [
 
 [[package]]
 name = "stackrr-raw"
-version = "0.6.5"
+version = "0.6.6"
 dependencies = [
  "anyhow",
  "image",

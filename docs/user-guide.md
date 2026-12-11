@@ -39,8 +39,11 @@ drop a folder or files onto the window.
 On Linux with Wayland (KDE Plasma, GNOME), drag and drop [doesn't work](https://github.com/rust-windowing/winit/issues/1881). Start it under
 XWayland with `env -u WAYLAND_DISPLAY ./stackrr-gui` to use it, or open the folder from the menu.
 
-stackrr reads JPEG, PNG and TIFF in 8 or 16 bit, and raw files from cameras with a 2x2 Bayer
-sensor. If a folder holds raw files plus JPEGs or TIFFs with the same names, stackrr takes the raw
+stackrr reads JPEG, PNG and TIFF in 8 or 16 bit, HEIC from phones, and raw files from cameras with
+a 2x2 Bayer sensor. Linear DNGs, such as Apple ProRAW and Samsung raws, are developed like the
+camera's JPEG and stack as 16-bit images. Unfortunately, Linear DNGs *do not support* raw export. stackrr's raw pipeline is built and optimized for [supported raw formats](https://github.com/dnglab/dnglab#supported-cameras-and-file-formats) only.
+
+If a directory holds raw files plus JPEGs or TIFFs with the same names, stackrr takes the raw
 files and leaves the others out. Raw and non-raw files you pick by hand can't go into the same
 stack.
 
@@ -188,14 +191,15 @@ Switch to **Export** (⌘3), pick a format and click **Save** (⌘S).
 | **JPEG** | Sharing. Quality 95 |
 | **DNG (mosaic)** and **DNG (linear)** | Raw stacks, see [Which DNG?](#which-dng) |
 
-Images from TIFF, PNG and JPEG sources keep the color profile and EXIF data of the first frame.
+Images from TIFF, PNG, JPEG and HEIC sources keep the color profile and EXIF data of the first
+frame. HDR information is stripped from images.
 
 Below the format you can also save:
 
 - **Depth map**, a 16-bit grayscale TIFF or PNG. Black is the first frame, white the last
 - **Transforms**, the alignment of each frame as JSON. The command line tool can reuse it with
   `--transforms-in`
-- **Layers**, one 16-bit TIFF per frame into a folder, aligned and cropped like the output.
+- **Layers**: one 16-bit TIFF per frame into a folder, aligned and cropped like the output.
   **Blend masks** stacks up to the result in frame order, **Used areas** shows each frame only
   where it's used, **No masks** gives the aligned frames as they are
 - **Animation**, which steps through the aligned frames and ends on the result. WebP or GIF,
@@ -306,14 +310,14 @@ paths there, `~` is not expanded:
 
 | Option | Default | What it does |
 | ------ | ------- | ------------ |
-| `--allow <folder>` | | Lets the agent read this folder. Repeat for more |
-| `--out <folder>` | `Pictures/stackrr` in your home | Where results go unless the agent names a folder |
-| `--write <folder>` | | Also lets the agent write here, for example into your archive. Repeat for more |
+| `--allow <dir>` | | Lets the agent read this directory. Repeat for more |
+| `--out <dir>` | `Pictures/stackrr` in your home | Where results go unless the agent names a directory |
+| `--write <dir>` | | Also lets the agent write here, for example into your archive. Repeat for more |
 | `--threads` | all cores | Worker threads |
 
-The agent reads only camera cards and the `--allow`, `--out` and `--write` folders. It writes only
-to `--out` and `--write`, never to a camera card. Hidden files and, on macOS, your Library folder
-stay unread, also inside an allowed folder.
+The agent reads only camera cards and the `--allow`, `--out` and `--write` dirs. It writes only
+to `--out` and `--write`, never to a camera card. Hidden files and, on macOS, your Library directory
+stay unread, also inside an allowed location.
 
 Three prompts get an agent started: `sort_card` finds the brackets and odd frames without stacking,
 `stack_card` stacks every bracket on a card, `archive_card` copies the brackets into an archive with
@@ -380,6 +384,9 @@ On Windows and Linux, Ctrl+Y redoes as well.
 sensors aren't supported yet. Please send a
 [camera report](https://github.com/bj4rnee/stackrr/issues/new?template=camera_report.yml) if your
 camera should work but doesn't.
+
+**A Samsung raw can't be read.** The Galaxy S21 to S23 save raws in a lossless JPEG that the raw
+decoder can't read yet. Stack the phone's HEIC or JPEG photos instead.
 
 **Method B looks patchy.** Check that the frames are in focus order. Sort by name or capture time
 in the **Selection** menu.

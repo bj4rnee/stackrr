@@ -105,7 +105,7 @@ impl Output {
             let (Some(path), Some(t)) = (self.files.get(k), self.result.transforms.get(k)) else {
                 anyhow::bail!("frame {k} is not part of this output");
             };
-            let src = aligned_source(path, t, self.result.crop, self.raw.as_deref().map(|r| (r, &defects)))?;
+            let src = aligned_source(path, t, self.result.crop, self.raw.as_deref().map(|r| (r, &defects)), &self.result.look)?;
             self.edits.sources.insert(k, Arc::new(src.image));
         }
         Ok(())

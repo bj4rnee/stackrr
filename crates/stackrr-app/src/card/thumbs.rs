@@ -34,6 +34,17 @@ fn decode_preview(m: &FileMeta) -> Result<Option<DynamicImage>> {
     Ok(Some(image::load_from_memory_with_format(&buf, image::ImageFormat::Jpeg)?))
 }
 
+/// A file without an embedded JPEG decoded in display orientation, straight to thumbnail size where
+/// the format allows.
+fn picture(path: &std::path::Path) -> Result<Image> {
+    if stackrr_io::load::has_extension(path, stackrr_io::heif::EXTENSIONS)
+        && let Some(f) = stackrr_io::heif::thumbnail(path, THUMB)?
+    {
+        return Ok(f.image);
+    }
+    Ok(stackrr_io::load_frame(path)?.image)
+}
+
 /// The thumbnail and features of a file: from its embedded preview when one is known, else from
 /// a raw's largest embedded JPEG, else from the image itself.
 pub fn visual(m: &FileMeta) -> Result<Visual> {
@@ -50,8 +61,7 @@ pub fn visual(m: &FileMeta) -> Result<Visual> {
             let (w, h) = rgb.dimensions();
             (Image { w: w as usize, h: h as usize, c: 3, data: rgb.into_raw() }, false)
         }
-        // load_frame applies the orientation itself
-        None => (stackrr_io::load_frame(&m.path).with_context(|| format!("decoding {}", m.path.display()))?.image, true),
+        None => (picture(&m.path).with_context(|| format!("decoding {}", m.path.display()))?, true),
     };
     let (w, h) = fit_within(img.w, img.h, THUMB);
     let mut small = if (w, h) == (img.w, img.h) { img } else { resize_to(&img, w, h, Kernel::Triangle) };

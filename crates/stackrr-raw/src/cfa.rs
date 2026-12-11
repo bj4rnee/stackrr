@@ -510,6 +510,10 @@ impl CfaSource {
         if (f.image.width, f.image.height) != self.dims {
             bail!("{}: {}×{}, expected {}×{}", self.files[i].display(), f.image.width, f.image.height, self.dims.0, self.dims.1);
         }
+        // a linear DNG of the same size would pass for a mosaic
+        if f.image.cpp != 1 {
+            bail!("{}: linear DNGs and other raws can't be mixed in one stack", self.files[i].display());
+        }
         self.defects.fix(&mut f.image)?;
         Ok(f.image)
     }

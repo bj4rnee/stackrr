@@ -73,7 +73,7 @@ fn log(line: &str) {
     }
 }
 
-const INSTRUCTIONS: &str = "stackrr focus-stacks brackets of photos (camera raws or TIFF, PNG, JPEG) into one image that is sharp from front to back.
+const INSTRUCTIONS: &str = "stackrr focus-stacks brackets of photos (camera raws or TIFF, PNG, JPEG, HEIC) into one image that is sharp from front to back.
 Sorting a card or a folder of shots: scan_folder reads every file (metadata and embedded previews, about 2 ms a file) and groups them into brackets, each with its evidence, a confidence, odd frames that do not fit (flash did not fire, focus did not move, looks unlike its neighbors) and how it relates to the next group: continues (the focus goes on: one deep stack in two parts or a second attempt, compare before joining and keep them apart when unsure) or repeat (same scene refocused, a second attempt, stack the better one). Single shots between groups are often separators, test shots or the start of an aborted bracket. file_info shows the evidence per shot, or every tag of a few files. show_groups draws contact sheets with odd frames framed in red. check_groups measures all groups for movement in one call: which stacks are broken and which frames disagree. Groups are a proposal: check uncertain ones. open_stack takes a card with a group, or with shot numbers to join, split or leave out shots.
 Archiving: archive_status lists what a folder of bracket folders holds (numbering, notes, which groups of a card are there already), archive_group copies a bracket into its own folder, verified, with notes and a project, write_note writes a Markdown note such as a catalog. Follow the layout your user describes.
 Workflow per stack: open_stack (a folder, files, a card group or a .stackrr project) gives a handle, a frame table and a first scored preview. Settings given there (alignment limits, crop, hot pixels, raw planes) hold for the stack's variants. preview stacks variants from downscaled frames in about a second each and scores them. render makes the best one or two at full resolution. compare shows crops of the regions where they differ, next to the sharpest source frame. view looks at any image file, an output, or a frame aligned onto an output, whole or as an enlarged region. retouch paints from a source frame where the result lost detail or drew something that is in no frame (compare names the sharpest frame of each region), from another spot, or back to the render; judge its before and after by eye, undo what did not help. Before export, view the whole output and look along the subject's outline against the background: ghost lines, rims and glows there escape the hard regions compare picks. export writes the result (DNG for raws by default), a .stackrr project the stackrr app opens with the same settings and outputs, and on request the depth map, layers, an animation and the transforms.
@@ -574,10 +574,12 @@ impl Server {
                     None => ExportFormat::Tiff16,
                 };
                 if !s.raw && matches!(format, ExportFormat::Dng | ExportFormat::DngLinear) {
-                    anyhow::bail!(
-                        "DNG needs a raw stack, this one is made of {} files",
-                        s.files[0].extension().map(|e| e.to_string_lossy()).unwrap_or_default()
-                    );
+                    let made_of = if stackrr_io::is_raw_path(&s.files[0]) {
+                        "linear DNGs".to_string()
+                    } else {
+                        format!("{} files", s.files[0].extension().map(|e| e.to_string_lossy()).unwrap_or_default())
+                    };
+                    anyhow::bail!("DNG needs a raw stack with a color mosaic, this one is made of {made_of}");
                 }
                 let dir = match &a.dir {
                     Some(d) => PathBuf::from(d),

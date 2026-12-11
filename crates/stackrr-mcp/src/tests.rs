@@ -649,3 +649,56 @@ async fn a_project_with_missing_frames_says_why() {
         assert!(text.contains("None of the 1 source images") && text.contains("/Volumes/NO CARD"), "{text}");
     }
 }
+
+/// Standard deviation of each of the `N` focus bands of an image of the synthetic stack: high
+/// where the band's checkers made it into the result.
+fn band_contrast(img: &Image) -> Vec<f32> {
+    (0..N)
+        .map(|k| {
+            let v: Vec<f32> =
+                (H / 4..3 * H / 4).flat_map(|y| (k * W / N + 4..(k + 1) * W / N - 4).map(move |x| (x, y))).map(|(x, y)| img.px(x, y)[1]).collect();
+            let mean = v.iter().sum::<f32>() / v.len() as f32;
+            (v.iter().map(|a| (a - mean) * (a - mean)).sum::<f32>() / v.len() as f32).sqrt()
+        })
+        .collect()
+}
+
+/// Phone files: linear DNGs (Apple ProRAW) and HEIC stack as images, without DNG output, and
+/// linear DNGs don't mix with mosaic raws.
+#[tokio::test]
+async fn phone_files_stack_as_images() {
+    use stackrr_raw::testraw;
+    let f = Fixture::new("phones").await;
+    let dirs = ["linear", "heic", "mixed"].map(|d| f.root.join("Stacks").join(d));
+    for d in &dirs {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    for k in 0..N {
+        let img = frame(k);
+        // sensor values of the frame's linear light
+        let data = img.data.chunks(3).flat_map(|p| (0..3).map(move |c| testraw::sample(p[c].powf(2.2), c))).collect();
+        testraw::write_dng(&dirs[0].join(format!("f{k}.dng")), &testraw::linear(W, H, data));
+        let rgba = img.data.chunks(3).flat_map(|p| [p[0], p[1], p[2], 1.0].map(|v| (v * 255.0).round() as u16)).collect();
+        let picture = heifer::Image::new(W as u32, H as u32, 8, false, rgba);
+        let bytes = heifer::encode_with_metadata(&picture, &heifer::Metadata::new(), &heifer::EncodeOptions::new().with_quality(95)).unwrap();
+        std::fs::write(dirs[1].join(format!("f{k}.heic")), bytes).unwrap();
+    }
+    for (k, (dir, stack, output)) in [(&dirs[0], "s1", "o1"), (&dirs[1], "s2", "o2")].into_iter().enumerate() {
+        let (open, _) = f.ok("open_stack", json!({ "folder": dir })).await;
+        assert_eq!((open["info"]["raw"].clone(), open["info"]["canvas"].clone()), (json!(false), json!([W, H])), "{open}");
+        f.ok("render", json!({ "stack": stack, "settings": { "method": "b" } })).await;
+        let out = f.path("out");
+        let (ex, _) = f.ok("export", json!({ "output": output, "dir": out, "name": format!("r{k}") })).await;
+        let tif = ex["written"][0]["path"].as_str().unwrap().to_string();
+        let result = stackrr_io::load_frame(Path::new(&tif)).unwrap().image;
+        let contrast = band_contrast(&result);
+        assert!(contrast.iter().all(|&c| c > 0.15), "{tif}: {contrast:?}");
+        let dng = f.call("export", json!({ "output": output, "dir": out, "name": format!("d{k}"), "format": "dng" })).await;
+        assert_eq!(dng.is_error, Some(true));
+    }
+    std::fs::copy(dirs[0].join("f0.dng"), dirs[2].join("f0.dng")).unwrap();
+    testraw::write_dng(&dirs[2].join("f1.dng"), &testraw::bayer(W, H, vec![4000; W * H]));
+    let mixed = f.call("open_stack", json!({ "folder": dirs[2] })).await;
+    let text = format!("{:?}", mixed.content);
+    assert!(mixed.is_error == Some(true) && text.contains("can't be mixed"), "{text}");
+}
