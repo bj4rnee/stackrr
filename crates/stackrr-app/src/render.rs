@@ -51,7 +51,7 @@ pub fn render(job: &RenderJob, progress: &dyn Progress) -> anyhow::Result<Render
 fn render_images(job: &RenderJob, progress: &dyn Progress) -> anyhow::Result<Rendered> {
     let mut params = job.params.clone();
     params.depth_map = true;
-    let out = stack(&Prefetch::new(FileSource { files: job.files.clone(), look: job.look }, 3), &params, progress)?;
+    let out = stack(&Prefetch::new(FileSource::new(job.files.clone(), job.look), 3), &params, progress)?;
     let crop = out.crop.filter(|_| params.auto_crop);
     Ok(Rendered {
         image: Image16::from_unit(&out.image),

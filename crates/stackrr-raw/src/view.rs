@@ -10,7 +10,7 @@ use std::path::Path;
 
 /// How source frames appear in a stacked result.
 pub enum FrameView<'a> {
-    /// Colour images, warped and cropped like the result. Raws among them develop with `look`.
+    /// Color images, warped and cropped like the result. Raws among them develop with `look`.
     Images { crop: Option<Rect>, look: Look },
     /// Raws, merged into the mosaic of the stacked raw and developed like it.
     Raw { codec: &'a CfaCodec, defects: &'a Defects, stacked: &'a RawImage, look: Look, orientation: Orientation },

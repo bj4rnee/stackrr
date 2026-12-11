@@ -17,3 +17,7 @@ image.workspace = true
 kamadak-exif.workspace = true
 rawler.workspace = true
 rayon.workspace = true
+
+[features]
+# Synthetic raws and DNG files for the tests of other crates
+testraw = []

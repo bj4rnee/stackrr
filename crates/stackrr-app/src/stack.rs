@@ -88,7 +88,7 @@ impl Stack {
         if raws > 0 && raws != files.len() {
             bail!("raws and other images can't be mixed in one stack");
         }
-        let raw = raws > 0 && crate::sources::stacks_as_raw(&files[0]);
+        let raw = raws > 0 && !stackrr_raw::linear_dngs(&files)?;
         // a few at a time: each decode holds a whole raw, and cards read no faster in parallel
         let pool = rayon::ThreadPoolBuilder::new().num_threads(6).build()?;
         let load_all = |load: &(dyn Fn(&PathBuf) -> Result<Option<Preview>> + Sync)| -> Result<Vec<Option<Preview>>> {
@@ -334,7 +334,7 @@ impl Stack {
         let t = if self.raw {
             stackrr_raw::align_raw(self.files.clone(), &params, settings.hot_pixels, settings.raw_merge(), progress)?.0
         } else {
-            let source = FileSource { files: self.files.clone(), look: self.look() };
+            let source = FileSource::new(self.files.clone(), self.look());
             align_frames(&Prefetch::new(source, 3), &params, progress)?.transforms
         };
         self.full_align = Some((AlignKey::of(settings), t.clone()));

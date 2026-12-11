@@ -271,7 +271,7 @@ pub fn run(a: Args) -> Result<()> {
     if n_raw > 0 && n_raw != files.len() {
         bail!("mixed raw and non-raw inputs");
     }
-    let raw = n_raw > 0 && stackrr_app::sources::stacks_as_raw(&files[0]);
+    let raw = n_raw > 0 && !stackrr_raw::linear_dngs(&files)?;
     check_outputs(&a, &files, raw)?;
     let n = files.len();
     eprintln!("{n} frame{}, method {} R{} S{} F{}", if n == 1 { "" } else { "s" }, p.method.short(), p.radius, p.smoothing, p.feathering);
@@ -286,7 +286,7 @@ pub fn run(a: Args) -> Result<()> {
             _ => (None, stackrr_raw::decode(&files[0]).map(|r| stackrr_raw::camera_look(&r)).unwrap_or_default()),
         };
         let metadata = read_metadata(&files[0]);
-        let out = stack(&Prefetch::new(FileSource { files: files.clone(), look }, 3), &p, &progress)?;
+        let out = stack(&Prefetch::new(FileSource::new(files.clone(), look), 3), &p, &progress)?;
         report(&progress, out.crop, &out.warnings, &files);
         write_transforms(&a, &files, &out.transforms)?;
         let software = software();

@@ -1,62 +1,12 @@
 //! Source frames: downscaled previews for the live stack, and full-resolution frames aligned onto
 //! an output to paint from.
 
-use crate::card::tiff::{Tiff, Value};
 use crate::raw_edit::RawEdit;
 use stackrr_core::resample::{Kernel, fit_within, resize_to};
 use stackrr_core::{Frame, FrameSource, Image, Image16, Rect, Transform};
 use stackrr_raw::{Defects, Look};
-use std::io::{Read, Seek};
 use std::path::Path;
 use std::sync::Arc;
-
-/// Whether `path` stacks as a raw, in the CFA domain. Linear DNGs (Apple ProRAW, Samsung) have no
-/// mosaic left: they develop into images and stack like them.
-pub fn stacks_as_raw(path: &Path) -> bool {
-    stackrr_io::is_raw_path(path) && !is_linear_dng(path)
-}
-
-/// Whether `path` is a DNG of demosaiced (LinearRaw) data. Reads only the IFDs.
-pub fn is_linear_dng(path: &Path) -> bool {
-    const LINEAR_RAW: u32 = 34892;
-    stackrr_io::load::has_extension(path, &["dng"])
-        && std::fs::File::open(path).is_ok_and(|f| raw_photometric(std::io::BufReader::new(f)) == Some(LINEAR_RAW))
-}
-
-/// Photometric interpretation of a DNG's raw data, in the IFD rawler takes: the first full-size one
-/// with raw compression, each IFD before its SubIFDs.
-fn raw_photometric<R: Read + Seek>(r: R) -> Option<u32> {
-    let (mut t, mut next) = Tiff::open(r, 0).ok()?;
-    // bounds the walk through broken or cyclic offsets
-    let mut budget = 32;
-    for _ in 0..4 {
-        if next == 0 {
-            break;
-        }
-        if let Some(p) = find_raw(&mut t, next, 0, &mut budget) {
-            return Some(p);
-        }
-        next = t.ifd(next).ok()?.1;
-    }
-    None
-}
-
-fn find_raw<R: Read + Seek>(t: &mut Tiff<R>, offset: u64, depth: usize, budget: &mut usize) -> Option<u32> {
-    if depth > 2 || *budget == 0 {
-        return None;
-    }
-    *budget -= 1;
-    let (entries, _) = t.ifd(offset).ok()?;
-    let mut value = |tag: u16| entries.iter().find(|e| e.tag == tag).and_then(|e| t.value(e).ok().flatten());
-    let number = |v: Option<Value>| v.and_then(|v| v.first_f64()).map(|x| x as u32);
-    let compression = number(value(259));
-    let reduced = number(value(254)).is_some_and(|s| s & 1 != 0);
-    if compression.is_some_and(|c| [1, 7, 8, 0x884c, 52546].contains(&c)) && !reduced {
-        return number(value(262));
-    }
-    let Some(Value::Unsigned(subs)) = value(330) else { return None };
-    subs.into_iter().take(8).find_map(|s| find_raw(t, s as u64, depth + 1, budget))
-}
 
 /// Frames already in memory, such as previews.
 pub struct ArcSource(pub Vec<Arc<Frame>>);
@@ -240,76 +190,4 @@ pub fn aligned_regions(
             Some((warped.cropped(clip), Rect { x1: clip.x1 + origin.0, y1: clip.y1 + origin.1, x2: clip.x2 + origin.0, y2: clip.y2 + origin.1 }))
         })
         .collect())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::io::Cursor;
-
-    const SUB: u32 = 0xfff0_0000;
-
-    /// A little-endian TIFF of `ifds` as (tag, LONG) entries, where `SUB + i` stands for the offset
-    /// of IFD `i`. Only IFD 0 is in the chain.
-    fn tiff(ifds: &[&[(u16, u32)]]) -> Vec<u8> {
-        let mut offsets = Vec::new();
-        let mut at = 8;
-        for ifd in ifds {
-            offsets.push(at);
-            at += 2 + 12 * ifd.len() as u32 + 4;
-        }
-        let mut v = b"II*\0".to_vec();
-        v.extend(8u32.to_le_bytes());
-        for ifd in ifds {
-            v.extend((ifd.len() as u16).to_le_bytes());
-            for &(tag, value) in *ifd {
-                let value = if value >= SUB { offsets[(value - SUB) as usize] } else { value };
-                v.extend(tag.to_le_bytes());
-                v.extend(4u16.to_le_bytes());
-                v.extend(1u32.to_le_bytes());
-                v.extend(value.to_le_bytes());
-            }
-            v.extend(0u32.to_le_bytes());
-        }
-        v
-    }
-
-    #[test]
-    fn the_raw_ifd_is_found_like_rawler_finds_it() {
-        let photometric = |ifds: &[&[(u16, u32)]]| raw_photometric(Cursor::new(tiff(ifds)));
-        let preview: &[(u16, u32)] = &[(254, 1), (259, 7), (262, 6), (330, SUB + 1)];
-        // Apple: a preview in IFD 0, the raw in a SubIFD
-        assert_eq!(photometric(&[preview, &[(254, 0), (259, 7), (262, 34892)]]), Some(34892));
-        assert_eq!(photometric(&[preview, &[(254, 0), (259, 7), (262, 32803)]]), Some(32803));
-        // Samsung: the raw in IFD 0
-        assert_eq!(photometric(&[&[(254, 0), (259, 7), (262, 34892), (330, SUB + 1)], &[(254, 1), (259, 7), (262, 6)]]), Some(34892));
-        // reduced resolution only, an IFD that is its own SubIFD, not a TIFF
-        assert_eq!(photometric(&[&[(254, 1), (259, 7), (262, 34892)]]), None);
-        assert_eq!(photometric(&[&[(330, SUB)]]), None);
-        assert_eq!(raw_photometric(Cursor::new(b"not a TIFF".to_vec())), None);
-    }
-
-    /// Linear DNGs in the folder `STACKRR_PHONES` names stack as images on a canvas of their
-    /// developed size, or are refused for what rawler misreads.
-    #[test]
-    fn phone_linear_dngs_render_on_their_canvas() {
-        let Some(dir) = std::env::var_os("STACKRR_PHONES") else { return };
-        let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()).filter(|p| is_linear_dng(p)).collect();
-        files.sort();
-        let settings = crate::settings::StackSettings::default();
-        for p in files {
-            assert!(!stacks_as_raw(&p));
-            let mut stack = match crate::stack::Stack::open(vec![p.clone(), p.clone()], 512, PreviewKind::Developed, &settings, &()) {
-                Ok(s) => s,
-                Err(e) => {
-                    assert!(format!("{e:#}").contains("restart markers"), "{}: {e:#}", p.display());
-                    continue;
-                }
-            };
-            let out = stack.render(&settings, &[0, 1], &()).unwrap();
-            eprintln!("{:<32} {:?} on a {:?} canvas", p.file_name().unwrap().to_string_lossy(), out.size(), stack.size);
-            assert!(!stack.raw && out.raw.is_none());
-            assert_eq!(out.size(), stack.size, "{}", p.display());
-        }
-    }
 }

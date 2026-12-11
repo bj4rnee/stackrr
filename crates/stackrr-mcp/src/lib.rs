@@ -574,9 +574,10 @@ impl Server {
                     None => ExportFormat::Tiff16,
                 };
                 if !s.raw && matches!(format, ExportFormat::Dng | ExportFormat::DngLinear) {
-                    let made_of = match s.files[0].extension().map(|e| e.to_string_lossy()) {
-                        _ if stackrr_io::is_raw_path(&s.files[0]) => "linear DNGs".to_string(),
-                        e => format!("{} files", e.unwrap_or_default()),
+                    let made_of = if stackrr_io::is_raw_path(&s.files[0]) {
+                        "linear DNGs".to_string()
+                    } else {
+                        format!("{} files", s.files[0].extension().map(|e| e.to_string_lossy()).unwrap_or_default())
                     };
                     anyhow::bail!("DNG needs a raw stack with a color mosaic, this one is made of {made_of}");
                 }

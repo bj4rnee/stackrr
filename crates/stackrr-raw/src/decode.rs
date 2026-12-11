@@ -1,7 +1,8 @@
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use rawler::decoders::{RawDecodeParams, RawMetadata, WellKnownIFD};
-use rawler::formats::tiff::Value;
+use rawler::formats::tiff::{IFD, Value};
 use rawler::rawsource::RawSource;
+use rawler::tags::TiffCommonTag;
 use rawler::{RawImage, RawImageData};
 use stackrr_core::{Orientation, Rect};
 use std::path::{Path, PathBuf};
@@ -37,10 +38,41 @@ pub(crate) fn guarded<T>(path: &Path, decode: impl FnOnce() -> Result<T>) -> Res
     })
 }
 
-/// An area of the raw only if it lies inside it. A broken header can claim one that does not, and
-/// indexing by it would run past the pixels.
-fn inside(area: Option<rawler::imgop::Rect>, w: usize, h: usize) -> Option<rawler::imgop::Rect> {
-    area.filter(|r| r.p.x.checked_add(r.d.w).is_some_and(|x| x <= w) && r.p.y.checked_add(r.d.h).is_some_and(|y| y <= h))
+/// An area of the raw only if it holds a 2x2 quad at least and lies inside `(x, y, w, h)`. A broken
+/// header can claim one that does not, and indexing by it would run past the pixels.
+fn inside(area: Option<rawler::imgop::Rect>, (x, y, w, h): (usize, usize, usize, usize)) -> Option<rawler::imgop::Rect> {
+    area.filter(|r| {
+        r.d.w >= 2
+            && r.d.h >= 2
+            && r.p.x >= x
+            && r.p.y >= y
+            && r.p.x.checked_add(r.d.w).is_some_and(|e| e <= x + w)
+            && r.p.y.checked_add(r.d.h).is_some_and(|e| e <= y + h)
+    })
+}
+
+/// Refuses a raw that development and the CFA pipeline can't take, as a broken file can claim:
+/// fewer than 2x2 pixels, fewer samples than pixels, no black or white level, white not above black.
+fn check(image: &RawImage) -> Result<()> {
+    let samples = image.width.checked_mul(image.height).and_then(|n| n.checked_mul(image.cpp));
+    let have = match &image.data {
+        RawImageData::Integer(v) => v.len(),
+        RawImageData::Float(v) => v.len(),
+    };
+    ensure!(image.width >= 2 && image.height >= 2, "{}x{} pixels", image.width, image.height);
+    ensure!(samples.is_some_and(|n| n <= have), "{}x{} pixels but {have} samples", image.width, image.height);
+    let (black, white) = (image.blacklevel.as_vec(), image.whitelevel.as_vec());
+    ensure!(!black.is_empty() && !white.is_empty(), "no black or white level");
+    let darkest = white.iter().copied().fold(f32::INFINITY, f32::min);
+    ensure!(black.iter().all(|&b| b < darkest), "black levels {black:?} not below white {white:?}");
+    Ok(())
+}
+
+/// White balance coefficients, or none (NaN, developed as 1) when one of R, G and B is not a
+/// positive number. rawler divides by AsShotNeutral, and a broken one gives infinities that turn
+/// a whole stack black.
+fn white_balance(wb: [f32; 4]) -> [f32; 4] {
+    if wb[..3].iter().all(|v| v.is_finite() && *v > 0.0) { wb } else { [f32::NAN; 4] }
 }
 
 /// Whether a JPEG stream declares a restart interval before its scan.
@@ -59,9 +91,9 @@ fn declares_restarts(jpeg: &[u8]) -> bool {
     false
 }
 
-/// Whether a DNG's lossless JPEG declares restart markers, which rawler 0.8 reads as noise.
-fn lossless_jpeg_restarts(src: &RawSource, raw: &rawler::formats::tiff::IFD) -> bool {
-    use rawler::tags::TiffCommonTag;
+/// Whether the lossless JPEG of a DNG's raw IFD declares restart markers. rawler 0.8 has no
+/// restart support and decodes such data to garbage (Galaxy S21 to S23).
+fn lossless_jpeg_restarts(src: &RawSource, raw: &IFD) -> bool {
     let first = |tag| raw.get_entry(tag).and_then(|e| e.get_u64(0).ok().flatten());
     if first(TiffCommonTag::Compression) != Some(7) {
         return false;
@@ -78,18 +110,24 @@ fn lossless_jpeg_restarts(src: &RawSource, raw: &rawler::formats::tiff::IFD) -> 
 fn decode_file(path: &Path) -> Result<RawFile> {
     let src = RawSource::new(path).with_context(|| format!("opening {}", path.display()))?;
     let context = || path.display().to_string();
+    if let Some(why) = crate::kind::broken(src.buf()) {
+        bail!("{}: a broken file, {why}", path.display());
+    }
     let dec = rawler::get_decoder(&src).with_context(context)?;
-    let is_dng = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("dng"));
+    let is_dng = crate::kind::has_dng_extension(path);
     if is_dng
         && let Ok(Some(raw)) = dec.ifd(WellKnownIFD::Raw)
         && lossless_jpeg_restarts(&src, &raw)
     {
-        bail!("{}: lossless JPEG with restart markers (Samsung) can't be read yet", path.display());
+        bail!("{}: the raw decoder can't read this DNG's compression yet (lossless JPEG with restart markers)", path.display());
     }
     let params = RawDecodeParams::default();
     let mut image = dec.raw_image(&src, &params, false).with_context(context)?;
-    image.crop_area = inside(image.crop_area, image.width, image.height);
-    image.active_area = inside(image.active_area, image.width, image.height);
+    check(&image).with_context(|| format!("{}: a broken raw file", path.display()))?;
+    image.active_area = inside(image.active_area, (0, 0, image.width, image.height));
+    let active = image.active_area.map_or((0, 0, image.width, image.height), |r| (r.p.x, r.p.y, r.d.w, r.d.h));
+    image.crop_area = inside(image.crop_area, active);
+    image.wb_coeffs = white_balance(image.wb_coeffs);
     let metadata = dec.raw_metadata(&src, &params).with_context(context)?;
     let collect = |w: WellKnownIFD| -> Vec<(u16, Value)> {
         match dec.ifd(w) {
@@ -97,7 +135,8 @@ fn decode_file(path: &Path) -> Result<RawFile> {
             _ => Vec::new(),
         }
     };
-    let (dng_root, dng_raw) = if is_dng { (collect(WellKnownIFD::Root), collect(WellKnownIFD::Raw)) } else { (Vec::new(), Vec::new()) };
+    let (dng_root, mut dng_raw) = if is_dng { (collect(WellKnownIFD::Root), collect(WellKnownIFD::Raw)) } else { (Vec::new(), Vec::new()) };
+    crate::opcodes::apply_shading(&mut image, &mut dng_raw);
     let xpacket = dec.xpacket(&src, &params).ok().flatten();
     Ok(RawFile { path: path.to_path_buf(), image, metadata, dng_root, dng_raw, xpacket })
 }
@@ -129,12 +168,55 @@ mod tests {
         assert!(err.contains("x.ORF") && err.contains("bitpump"), "{err}");
     }
 
+    /// A broken AsShotNeutral (here a BYTE where RATIONALs belong) leaves the frame without white
+    /// balance instead of infinite coefficients.
+    #[test]
+    fn broken_white_balance_is_none() {
+        assert_eq!(white_balance([2.0, 1.0, 1.5, f32::NAN])[..3], [2.0, 1.0, 1.5]);
+        for wb in [[2.0, f32::INFINITY, 1.5, 1.0], [0.0, 1.0, 1.5, 1.0], [2.0, 1.0, -1.0, 1.0]] {
+            assert!(white_balance(wb).iter().all(|v| v.is_nan()));
+        }
+        let dir = crate::testraw::temp_dir("neutral");
+        let p = dir.join("neutral.dng");
+        crate::testraw::write_dng(&p, &crate::testraw::bayer(32, 24, vec![4000; 32 * 24]));
+        let mut d = std::fs::read(&p).unwrap();
+        let at = crate::testraw::ifd0_entry(&d, 50728);
+        d[at + 2..at + 4].copy_from_slice(&1u16.to_le_bytes());
+        std::fs::write(&p, &d).unwrap();
+        let f = decode(&p).unwrap();
+        let img = crate::develop_linear(&f.image, None).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(img.data.iter().all(|v| v.is_finite()) && img.data.iter().any(|&v| v > 0.0));
+    }
+
     #[test]
     fn areas_outside_the_raw_are_dropped() {
         let area = |x, y, w, h| Some(Rect { p: Point { x, y }, d: Dim2 { w, h } });
-        assert_eq!(inside(area(8, 8, 100, 50), 108, 58), area(8, 8, 100, 50));
-        assert_eq!(inside(area(8, 8, 101, 50), 108, 58), None);
-        assert_eq!(inside(area(usize::MAX, 0, 2, 1), 108, 58), None);
+        let whole = (0, 0, 108, 58);
+        assert_eq!(inside(area(8, 8, 100, 50), whole), area(8, 8, 100, 50));
+        assert_eq!(inside(area(8, 8, 101, 50), whole), None);
+        assert_eq!(inside(area(usize::MAX, 0, 2, 1), whole), None);
+        assert_eq!(inside(area(8, 8, 1, 50), whole), None);
+        // a crop must lie in the active area
+        assert_eq!(inside(area(8, 8, 50, 40), (10, 0, 98, 58)), None);
+    }
+
+    /// Raws that development would index past or divide by zero with are refused at decoding.
+    #[test]
+    fn broken_raws_are_refused() {
+        use crate::testraw;
+        assert!(check(&testraw::bayer(8, 6, vec![1000; 48])).is_ok());
+        let mut short = testraw::bayer(8, 6, vec![1000; 48]);
+        short.data = RawImageData::Integer(vec![1000; 40]);
+        let mut no_white = testraw::bayer(8, 6, vec![1000; 48]);
+        no_white.whitelevel = rawler::rawimage::WhiteLevel::new(Vec::<u32>::new());
+        let mut dark = testraw::bayer(8, 6, vec![1000; 48]);
+        dark.blacklevel = rawler::rawimage::BlackLevel::new(&[20000u32], 1, 1, 1);
+        let mut empty = testraw::bayer(8, 6, vec![1000; 48]);
+        empty.width = 1;
+        for broken in [short, no_white, dark, empty] {
+            assert!(check(&broken).is_err());
+        }
     }
 
     #[test]
@@ -150,35 +232,5 @@ mod tests {
         assert!(!declares_restarts(&jpeg(&[])));
         assert!(!declares_restarts(&jpeg(&dri(16))[..13]));
         assert!(!declares_restarts(&dri(16)));
-    }
-
-    /// Phone DNGs in the folder `STACKRR_PHONES` names: each decodes to a picture that is neither
-    /// black nor white, or is refused for what rawler misreads.
-    #[test]
-    fn phone_dngs_decode_or_are_refused() {
-        let Some(dir) = std::env::var_os("STACKRR_PHONES") else { return };
-        let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
-            .unwrap()
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("dng")))
-            .collect();
-        files.sort();
-        for p in files {
-            match decode(&p) {
-                Err(e) => {
-                    eprintln!("{:<40} refused: {e:#}", p.file_name().unwrap().to_string_lossy());
-                    assert!(format!("{e:#}").contains("restart markers"), "{}: {e:#}", p.display());
-                }
-                Ok(f) => {
-                    let img = crate::develop_binned_linear(&f.image, Some(256)).unwrap();
-                    let mut y: Vec<f32> = img.data.chunks(3).map(|c| (c[0] + c[1] + c[2]) / 3.0).collect();
-                    y.sort_by(f32::total_cmp);
-                    let median = y[y.len() / 2];
-                    eprintln!("{:<40} {:?} median {median:.4}", p.file_name().unwrap().to_string_lossy(), f.image.photometric);
-                    assert!((0.002..0.9).contains(&median), "{}: median {median}", p.display());
-                }
-            }
-        }
     }
 }

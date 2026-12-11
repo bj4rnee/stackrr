@@ -44,6 +44,9 @@ impl Look {
     /// `camera` (sRGB-encoded) of the same frame; `None` if the fit is poor or ends at the edge
     /// of the search range.
     pub fn fit(linear: &Image, camera: &Image) -> Option<Look> {
+        if linear.data.len() < 3 || camera.data.len() < 3 {
+            return None;
+        }
         let quantiles = |img: &Image, decode: bool| -> Vec<f32> {
             let mut y: Vec<f32> = img
                 .data
@@ -66,8 +69,7 @@ impl Look {
             (e / pairs.len() as f32).sqrt()
         };
         let mut best = (f32::MAX, (0, 0));
-        // contrast up to 3.5: Samsung's linear DNGs need 2.65
-        for ci in 0..=50 {
+        for ci in 0..=28 {
             for ki in 0..=90 {
                 let e = error(&grid(ci, ki));
                 if e < best.0 {
@@ -76,7 +78,7 @@ impl Look {
             }
         }
         let (e, (ci, ki)) = best;
-        (e < 0.4 && (1..50).contains(&ci) && (1..90).contains(&ki)).then(|| grid(ci, ki))
+        (e < 0.4 && (1..28).contains(&ci) && (1..90).contains(&ki)).then(|| grid(ci, ki))
     }
 
     /// Fit to the JPEG embedded in a raw file; `linear` is a development of that file.
@@ -118,9 +120,9 @@ fn jpeg_size(d: &[u8]) -> Option<(u32, u32, u8)> {
     None
 }
 
-/// The camera's JPEG rendering embedded in a raw file: the smallest one with at least 400 pixels
-/// on the long side, else the largest. Grey ones only without color ones: Apple ProRAW embeds grey
-/// masks.
+/// The camera's JPEG rendering embedded in a raw file: the smallest color one with at least 400
+/// pixels on the long side, else the largest. Gray ones count only in files without color ones:
+/// Apple ProRAW embeds gray masks next to its preview.
 pub fn embedded_jpeg(path: &Path) -> Option<image::DynamicImage> {
     let data = std::fs::read(path).ok()?;
     let mut candidates: Vec<(usize, u32, u32, u8)> = Vec::new();

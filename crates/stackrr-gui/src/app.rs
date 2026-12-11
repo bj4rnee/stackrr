@@ -192,6 +192,9 @@ impl App {
         if raw > 0 && raw != files.len() {
             return self.notify("Raws and other images can't be mixed in one stack", true);
         }
+        if raw > 0 && stackrr_raw::linear_dngs(&files).is_err() {
+            return self.notify("Linear DNGs and other raws can't be mixed in one stack", true);
+        }
         if let Some(old) = &self.session {
             old.cancel.cancel();
         }
