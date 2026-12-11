@@ -12,7 +12,7 @@ use crate::settings::{Layout, Prefs, SortOrder, StackSettings};
 use crate::theme;
 use crate::view3d::View3d;
 use crate::viewer::{Layer, View};
-use eframe::egui::{self, Align, Frame, Key, KeyboardShortcut, Margin, RichText, TextureHandle, TextureOptions, Ui, vec2};
+use eframe::egui::{self, Align, AtomExt, Frame, Key, KeyboardShortcut, Margin, RichText, TextureHandle, TextureOptions, Ui, vec2};
 use stackrr_core::Transform;
 use stackrr_core::depth::frame_code;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -818,18 +818,27 @@ impl App {
         for (title, entries) in MENUS {
             ui.menu_button(*title, |ui| {
                 ui.set_min_width(220.0);
+                // popup gets menu_style's 2 px padding
+                ui.spacing_mut().button_padding.x = 8.0;
+                let font = egui::TextStyle::Button.resolve(ui.style());
+                let keys = |c: Command| c.shortcut_text(&ctx).or(c.hint().map(String::from)).unwrap_or_default();
+                // left-aligned column as in Windows menus
+                let column = entries
+                    .iter()
+                    .filter_map(|e| if let Entry::Item(c) = e { Some(keys(*c)) } else { None })
+                    .map(|k| ui.fonts_mut(|f| f.layout_no_wrap(k, font.clone(), theme::TEXT).size()))
+                    .fold(egui::Vec2::ZERO, egui::Vec2::max);
                 for e in entries.iter() {
                     let Entry::Item(c) = e else {
                         ui.separator();
                         continue;
                     };
                     let (enabled, checked) = self.command_state(*c);
-                    let font = egui::TextStyle::Button.resolve(ui.style());
                     let mut label = egui::text::LayoutJob::default();
                     let mark = if checked { theme::TEXT } else { egui::Color32::TRANSPARENT };
                     label.append(&icons::glyph(Icon::Check), 0.0, egui::TextFormat::simple(font.clone(), mark));
-                    label.append(c.label(), 8.0, egui::TextFormat::simple(font, theme::TEXT));
-                    let shortcut = c.shortcut_text(&ctx).or(c.hint().map(String::from)).unwrap_or_default();
+                    label.append(c.label(), 8.0, egui::TextFormat::simple(font.clone(), theme::TEXT));
+                    let shortcut = RichText::new(keys(*c)).atom_size(column).atom_align(egui::Align2::LEFT_CENTER);
                     if ui.add_enabled(enabled, egui::Button::new(label).shortcut_text(shortcut)).clicked() {
                         chosen = Some(*c);
                     }
