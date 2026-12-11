@@ -47,6 +47,12 @@ fn bundled() -> bool {
     matches!((dirs.next(), dirs.next(), dirs.next()), (Some(m), Some(c), Some(app)) if m == "MacOS" && c == "Contents" && app.ends_with(".app"))
 }
 
+/// Narrowest window the top bar fits in. The in-window menu row needs about 180 pt more
+#[cfg(target_os = "macos")]
+const MIN_WIDTH: f32 = 960.0;
+#[cfg(not(target_os = "macos"))]
+const MIN_WIDTH: f32 = 1200.0;
+
 pub fn native_options() -> eframe::NativeOptions {
     let mut viewport = eframe::egui::ViewportBuilder::default();
     #[cfg(target_os = "macos")]
@@ -61,7 +67,7 @@ pub fn native_options() -> eframe::NativeOptions {
     }
     #[allow(unused_mut)]
     let mut options = eframe::NativeOptions {
-        viewport: viewport.with_title("stackrr").with_inner_size([1480.0, 920.0]).with_min_inner_size([960.0, 600.0]).with_drag_and_drop(true),
+        viewport: viewport.with_title("stackrr").with_inner_size([1480.0, 920.0]).with_min_inner_size([MIN_WIDTH, 600.0]).with_drag_and_drop(true),
         ..Default::default()
     };
     #[cfg(windows)]
