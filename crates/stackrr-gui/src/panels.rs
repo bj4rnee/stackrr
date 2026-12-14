@@ -194,7 +194,7 @@ fn sources(app: &mut App, ui: &mut Ui) {
             let painter = ui.painter().with_clip_rect(rect);
             match &src.state {
                 SourceState::Ready(r) => {
-                    let size = r.thumb.size_vec2();
+                    let size = r.thumb.resolution_vec2();
                     let sc = (thumb_rect.width() / size.x).min(thumb_rect.height() / size.y);
                     painter.image(r.thumb.id(), egui::Rect::from_center_size(thumb_rect.center(), size * sc), FULL_UV, Color32::WHITE);
                 }

@@ -2,6 +2,7 @@ use crate::menu::{Command, Entry, MENUS};
 use eframe::egui::{Context, Key, KeyboardShortcut};
 use muda::accelerator::{Key as Logical, KeyAccelerator, Modifiers};
 use muda::{AboutMetadata, CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 
 enum Item {
@@ -155,10 +156,10 @@ impl NativeMenu {
 
         let (tx, events) = channel();
         let ctx = ctx.clone();
-        MenuEvent::set_event_handler(Some(move |e: MenuEvent| {
+        MenuEvent::set_event_handler(Some(Arc::new(move |e: MenuEvent| {
             let _ = tx.send(e.id);
             ctx.request_repaint();
-        }));
+        })));
         Self { _menu: menu, items, events }
     }
 

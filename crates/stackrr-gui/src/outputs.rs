@@ -220,7 +220,7 @@ fn card(ui: &mut Ui, selected: bool) -> (Rect, Response) {
 
 fn paint_thumb(ui: &Ui, rect: Rect, tex: &TextureHandle) {
     let area = Rect::from_min_max(rect.min + vec2(6.0, 6.0), pos2(rect.max.x - 6.0, rect.max.y - 24.0));
-    let size = tex.size_vec2();
+    let size = tex.resolution_vec2();
     let s = (area.width() / size.x).min(area.height() / size.y);
     let r = Rect::from_center_size(area.center(), size * s);
     ui.painter().image(tex.id(), r, FULL_UV, Color32::WHITE);

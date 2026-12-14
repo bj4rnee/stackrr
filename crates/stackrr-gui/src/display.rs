@@ -88,7 +88,7 @@ pub fn levels(base: ColorImage, min_side: usize) -> Vec<ColorImage> {
     let mut v = vec![base];
     loop {
         let last = v.last().unwrap();
-        let [w, h] = last.size;
+        let [w, h] = last.resolution();
         if w.max(h) / 2 < min_side || w < 2 || h < 2 {
             return v;
         }
@@ -99,7 +99,7 @@ pub fn levels(base: ColorImage, min_side: usize) -> Vec<ColorImage> {
 
 /// The largest of `levels` whose longer side is at most `side`, else the smallest.
 pub fn level_at_most(levels: &[ColorImage], side: usize) -> &ColorImage {
-    levels.iter().find(|l| l.size[0].max(l.size[1]) <= side).unwrap_or(&levels[levels.len() - 1])
+    levels.iter().find(|l| l.resolution()[0].max(l.resolution()[1]) <= side).unwrap_or(&levels[levels.len() - 1])
 }
 
 /// Rounded mean of four premultiplied colours.
@@ -109,12 +109,12 @@ pub fn average4(q: [Color32; 4]) -> Color32 {
 }
 
 fn halve(src: &ColorImage) -> ColorImage {
-    let [w, h] = src.size;
+    let [w, h] = src.resolution();
     let (w2, h2) = (w / 2, h / 2);
     let mut pixels = vec![Color32::BLACK; w2 * h2];
     pixels.par_chunks_mut(w2).enumerate().for_each(|(y, row)| {
         for (x, o) in row.iter_mut().enumerate() {
-            let p = |dx: usize, dy: usize| src.pixels[(2 * y + dy) * w + 2 * x + dx];
+            let p = |dx: usize, dy: usize| src.pixels()[(2 * y + dy) * w + 2 * x + dx];
             *o = average4([p(0, 0), p(1, 0), p(0, 1), p(1, 1)]);
         }
     });
@@ -154,7 +154,7 @@ fn taps(n_src: usize, out: std::ops::Range<usize>, scale: f32, origin: f32) -> V
 /// Lanczos-3 resample of the output pixels `xs` × `ys`, output pixel `(i, j)` being centred at
 /// source position `origin + (i + 0.5, j + 0.5) / scale`.
 pub fn resample(src: &ColorImage, scale: f32, origin: [f32; 2], xs: std::ops::Range<usize>, ys: std::ops::Range<usize>) -> ColorImage {
-    let [sw, sh] = src.size;
+    let [sw, sh] = src.resolution();
     let (w, h) = (xs.len(), ys.len());
     let tx = taps(sw, xs, scale, origin[0]);
     let ty = taps(sh, ys, scale, origin[1]);
@@ -162,7 +162,7 @@ pub fn resample(src: &ColorImage, scale: f32, origin: [f32; 2], xs: std::ops::Ra
     let r1 = ty.iter().map(|t| t.0 + t.1.len()).max().unwrap_or(0).min(sh);
     let mut tmp = vec![[0f32; 4]; (r1 - r0) * w];
     tmp.par_chunks_mut(w).enumerate().for_each(|(r, out)| {
-        let row = &src.pixels[(r0 + r) * sw..(r0 + r + 1) * sw];
+        let row = &src.pixels()[(r0 + r) * sw..(r0 + r + 1) * sw];
         for (o, (start, wts)) in out.iter_mut().zip(&tx) {
             let mut acc = [0f32; 4];
             for (k, &wt) in wts.iter().enumerate() {

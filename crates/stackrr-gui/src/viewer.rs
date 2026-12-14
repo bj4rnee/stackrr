@@ -74,7 +74,7 @@ struct Level {
 
 impl Layer {
     pub fn new(name: impl Into<String>, levels: Vec<ColorImage>, scale: f32, offset: Vec2) -> Self {
-        let size = levels[0].size;
+        let size = levels[0].resolution();
         Self {
             name: name.into(),
             scale,
@@ -102,14 +102,14 @@ impl Layer {
             return;
         }
         let opts = tile_options(k);
-        let [w, h] = level.image.size;
+        let [w, h] = level.image.resolution();
         let mut tiles = Vec::new();
         for ty in (0..h).step_by(TILE) {
             for tx in (0..w).step_by(TILE) {
                 let (tw, th) = (TILE.min(w - tx), TILE.min(h - ty));
                 let mut pixels = Vec::with_capacity(tw * th);
                 for y in ty..ty + th {
-                    pixels.extend_from_slice(&level.image.pixels[y * w + tx..y * w + tx + tw]);
+                    pixels.extend_from_slice(&level.image.pixels()[y * w + tx..y * w + tx + tw]);
                 }
                 let tex = ctx.load_texture(format!("{}:{k}:{tx}:{ty}", self.name), ColorImage::new([tw, th], pixels), opts);
                 tiles.push((Rect::from_min_size(pos2(tx as f32, ty as f32), vec2(tw as f32, th as f32)), tex));
@@ -121,7 +121,7 @@ impl Layer {
     /// Replace a region of level 0 (and the matching parts of coarser levels).
     pub fn update_region(&mut self, x0: usize, y0: usize, patch: &ColorImage) {
         self.update_levels(x0, y0, patch);
-        self.update_fitted(x0, y0, patch.size);
+        self.update_fitted(x0, y0, patch.resolution());
     }
 
     /// Redraw the part of the screen-resolution image that shows level-0 pixels `x0, y0` and
@@ -130,7 +130,7 @@ impl Layer {
         let Some(f) = &mut self.fitted else { return };
         let Some(tex) = &mut f.texture else { return };
         let src = &self.levels[f.level].image;
-        let ratio = self.levels[0].image.size[0] as f32 / src.size[0] as f32;
+        let ratio = self.levels[0].image.resolution()[0] as f32 / src.resolution()[0] as f32;
         let support = 3.0 / f.scale.min(1.0);
         let range = |a: usize, len: usize, axis: usize| {
             let lo = ((a as f32 / ratio - support - f.origin[axis]) * f.scale - 1.0).floor().max(0.0) as usize;
@@ -153,9 +153,9 @@ impl Layer {
             if k > 0 {
                 let (nx, ny) = (px.div_ceil(2), py.div_ceil(2));
                 let prev = &self.levels[k - 1].image;
-                let [pw, ph] = prev.size;
-                let (ex, ey) = ((px + patch.size[0]).min(pw) / 2, (py + patch.size[1]).min(ph) / 2);
-                let [lw, lh] = self.levels[k].image.size;
+                let [pw, ph] = prev.resolution();
+                let (ex, ey) = ((px + patch.resolution()[0]).min(pw) / 2, (py + patch.resolution()[1]).min(ph) / 2);
+                let [lw, lh] = self.levels[k].image.resolution();
                 let (ex, ey) = (ex.min(lw), ey.min(lh));
                 if ex <= nx || ey <= ny {
                     break;
@@ -163,7 +163,7 @@ impl Layer {
                 let mut pixels = Vec::with_capacity((ex - nx) * (ey - ny));
                 for y in ny..ey {
                     for x in nx..ex {
-                        let p = |dx: usize, dy: usize| prev.pixels[(2 * y + dy).min(ph - 1) * pw + (2 * x + dx).min(pw - 1)];
+                        let p = |dx: usize, dy: usize| prev.pixels()[(2 * y + dy).min(ph - 1) * pw + (2 * x + dx).min(pw - 1)];
                         pixels.push(average4([p(0, 0), p(1, 0), p(0, 1), p(1, 1)]));
                     }
                 }
@@ -173,13 +173,13 @@ impl Layer {
             }
             let level = &mut self.levels[k];
             let img = Arc::make_mut(&mut level.image);
-            let [w, _] = img.size;
-            for y in 0..patch.size[1] {
-                let row = &patch.pixels[y * patch.size[0]..(y + 1) * patch.size[0]];
-                img.pixels[(py + y) * w + px..(py + y) * w + px + patch.size[0]].copy_from_slice(row);
+            let [w, _] = img.resolution();
+            for y in 0..patch.resolution()[1] {
+                let row = &patch.pixels()[y * patch.resolution()[0]..(y + 1) * patch.resolution()[0]];
+                img.pixels_mut()[(py + y) * w + px..(py + y) * w + px + patch.resolution()[0]].copy_from_slice(row);
             }
             if let Some(tiles) = &mut level.tiles {
-                let region = Rect::from_min_size(pos2(px as f32, py as f32), vec2(patch.size[0] as f32, patch.size[1] as f32));
+                let region = Rect::from_min_size(pos2(px as f32, py as f32), vec2(patch.resolution()[0] as f32, patch.resolution()[1] as f32));
                 for (r, tex) in tiles.iter_mut() {
                     let i = r.intersect(region);
                     if i.width() <= 0.0 || i.height() <= 0.0 {
@@ -188,7 +188,7 @@ impl Layer {
                     let (ix, iy, iw, ih) = (i.min.x as usize, i.min.y as usize, i.width() as usize, i.height() as usize);
                     let mut pixels = Vec::with_capacity(iw * ih);
                     for y in iy..iy + ih {
-                        pixels.extend_from_slice(&img.pixels[y * w + ix..y * w + ix + iw]);
+                        pixels.extend_from_slice(&img.pixels()[y * w + ix..y * w + ix + iw]);
                     }
                     tex.set_partial([ix - r.min.x as usize, iy - r.min.y as usize], ColorImage::new([iw, ih], pixels), tile_options(k));
                 }
@@ -211,7 +211,7 @@ impl Layer {
             self.fitted = None;
         }
         self.upload(ui.ctx(), k);
-        let level_scale = self.levels[0].image.size[0] as f32 / self.levels[k].image.size[0] as f32;
+        let level_scale = self.levels[0].image.resolution()[0] as f32 / self.levels[k].image.resolution()[0] as f32;
         for (r, tex) in self.levels[k].tiles.as_ref().unwrap() {
             let min = self.offset.to_pos2() + r.min.to_vec2() * level_scale * self.scale;
             let max = self.offset.to_pos2() + r.max.to_vec2() * level_scale * self.scale;
@@ -259,7 +259,7 @@ impl Layer {
     fn start_fit(&mut self, ctx: &Context, view: &View, key: FitKey, level: usize) {
         let ppp = key.ppp;
         let src = self.levels[level].image.clone();
-        let ratio = self.levels[0].image.size[0] as f32 / src.size[0] as f32;
+        let ratio = self.levels[0].image.resolution()[0] as f32 / src.resolution()[0] as f32;
         let canvas = self.canvas_rect();
         let shown = Rect::from_min_max(view.to_screen(key.pane, canvas.min), view.to_screen(key.pane, canvas.max)).intersect(key.pane);
         let (x0, y0) = ((shown.min.x * ppp).floor(), (shown.min.y * ppp).floor());

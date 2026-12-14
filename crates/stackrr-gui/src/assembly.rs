@@ -30,7 +30,7 @@ pub struct Assembly {
 
 impl Assembly {
     pub fn new(image: Arc<ColorImage>, depth: &Plane16, frames: usize, scale: f32, offset: Vec2) -> Option<Self> {
-        if (depth.w, depth.h) != (image.size[0], image.size[1]) {
+        if (depth.w, depth.h) != (image.resolution()[0], image.resolution()[1]) {
             return None;
         }
         let order = depth.data.iter().map(|&d| d as f32 / 65535.0).collect();
@@ -58,12 +58,12 @@ impl Assembly {
     /// The render is done: show the detail of the result, given as its display levels with the
     /// full-size layer's width and offset, then fill in.
     pub fn finish(&mut self, levels: &[ColorImage], width: usize, offset: Vec2) {
-        let side = self.image.size[0];
-        if let Some(level) = levels.iter().find(|l| l.size[0] <= side).or(levels.last()) {
+        let side = self.image.resolution()[0];
+        if let Some(level) = levels.iter().find(|l| l.resolution()[0] <= side).or(levels.last()) {
             self.image = Arc::new(level.clone());
             self.sharp = sharpness(&self.image);
             self.order = vec![0.0; self.sharp.len()];
-            self.scale = width as f32 / level.size[0] as f32;
+            self.scale = width as f32 / level.resolution()[0] as f32;
             self.offset = offset;
             self.layer = None;
         }
@@ -76,7 +76,7 @@ impl Assembly {
         let span = self.frames - 1.0;
         let pixels = self
             .image
-            .pixels
+            .pixels()
             .par_iter()
             .zip(&self.order)
             .zip(&self.sharp)
@@ -90,7 +90,7 @@ impl Assembly {
                 Color32::from_rgb(v(c.r()), v(c.g()), v(c.b()))
             })
             .collect();
-        ColorImage::new(self.image.size, pixels)
+        ColorImage::new(self.image.resolution(), pixels)
     }
 
     /// Advance and paint. Returns how far the result has filled in, `0..=1`; the caller paints the
@@ -115,8 +115,8 @@ impl Assembly {
 
 /// Sobel gradient magnitude of the luma, `1` at the 99th percentile, mid tones lifted.
 fn sharpness(img: &ColorImage) -> Vec<f32> {
-    let [w, h] = img.size;
-    let luma: Vec<f32> = img.pixels.iter().map(|c| 0.2126 * c.r() as f32 + 0.7152 * c.g() as f32 + 0.0722 * c.b() as f32).collect();
+    let [w, h] = img.resolution();
+    let luma: Vec<f32> = img.pixels().iter().map(|c| 0.2126 * c.r() as f32 + 0.7152 * c.g() as f32 + 0.0722 * c.b() as f32).collect();
     let at = |x: usize, y: usize| luma[y.min(h - 1) * w + x.min(w - 1)];
     let mut s = vec![0f32; w * h];
     s.par_chunks_mut(w).enumerate().for_each(|(y, row)| {

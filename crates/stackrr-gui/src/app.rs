@@ -117,6 +117,8 @@ fn window_title(s: &Session) -> Option<String> {
 impl App {
     pub fn new(cc: &eframe::CreationContext, open: Vec<PathBuf>) -> Self {
         theme::install(&cc.egui_ctx);
+        #[cfg(windows)]
+        theme::set_window_background(cc); // set background on win to avoid resize flicker
         // ⌘+, ⌘- and ⌘0 zoom the image. egui would also scale the whole interface with them.
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let mut prefs: Prefs = cc.storage.and_then(|s| eframe::get_value(s, eframe::APP_KEY)).unwrap_or_default();
@@ -471,7 +473,7 @@ impl App {
                         }
                         let layer = Layer::new(format!("out:{id}"), levels.clone(), 1.0, offset);
                         let depth_layer = depth_levels.map(|l| {
-                            let scale = r.image.w as f32 / l[0].size[0] as f32;
+                            let scale = r.image.w as f32 / l[0].resolution()[0] as f32;
                             Layer::new(format!("depth:{id}"), l, scale, offset)
                         });
                         let thumb = ctx.load_texture(format!("othumb:{id}"), thumb, TextureOptions::LINEAR);
@@ -547,7 +549,7 @@ impl App {
         let offset = r.crop.filter(|_| self.prefs.stack.auto_crop).map(|c| vec2(c.x1 as f32, c.y1 as f32) * scale).unwrap_or(egui::Vec2::ZERO);
         let layer = Layer::new(format!("live:{}", self.live.generation), r.levels.clone(), scale, offset);
         let depth_layer = r.depth_levels.clone().map(|l| {
-            let ds = scale * r.image.w as f32 / l[0].size[0] as f32;
+            let ds = scale * r.image.w as f32 / l[0].resolution()[0] as f32;
             Layer::new(format!("livedepth:{}", self.live.generation), l, ds, offset)
         });
         let thumb = ctx.load_texture("live-thumb", crate::display::level_at_most(&r.levels, 320).clone(), TextureOptions::LINEAR);

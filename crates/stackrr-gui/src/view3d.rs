@@ -85,10 +85,14 @@ pub struct Texture {
 
 impl Texture {
     fn new(id: u64, levels: &[ColorImage]) -> Option<Self> {
-        let first = levels.iter().position(|l| l.size[0].max(l.size[1]) <= TEXTURE_SIDE)?;
-        let [w, h] = levels[first].size;
-        let levels =
-            levels[first..].iter().enumerate().take_while(|(i, l)| l.size == [(w >> i).max(1), (h >> i).max(1)]).map(|(_, l)| l.clone()).collect();
+        let first = levels.iter().position(|l| l.resolution()[0].max(l.resolution()[1]) <= TEXTURE_SIDE)?;
+        let [w, h] = levels[first].resolution();
+        let levels = levels[first..]
+            .iter()
+            .enumerate()
+            .take_while(|(i, l)| l.resolution() == [(w >> i).max(1), (h >> i).max(1)])
+            .map(|(_, l)| l.clone())
+            .collect();
         Some(Self { id, levels })
     }
 }
@@ -723,7 +727,7 @@ impl Gpu {
             self.mesh = Some((p.mesh.id, v, i, p.mesh.indices.len() as u32));
         }
         if self.texture.as_ref().is_none_or(|t| t.0 != p.texture.id) {
-            let [w, h] = p.texture.levels[0].size;
+            let [w, h] = p.texture.levels[0].resolution();
             let tex = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("view3d texture"),
                 size: wgpu::Extent3d { width: w as u32, height: h as u32, depth_or_array_layers: 1 },
@@ -735,10 +739,10 @@ impl Gpu {
                 view_formats: &[],
             });
             for (k, level) in p.texture.levels.iter().enumerate() {
-                let [lw, lh] = level.size;
+                let [lw, lh] = level.resolution();
                 queue.write_texture(
                     wgpu::TexelCopyTextureInfo { texture: &tex, mip_level: k as u32, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-                    bytemuck::cast_slice(&level.pixels),
+                    bytemuck::cast_slice(level.pixels()),
                     wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * lw as u32), rows_per_image: Some(lh as u32) },
                     wgpu::Extent3d { width: lw as u32, height: lh as u32, depth_or_array_layers: 1 },
                 );

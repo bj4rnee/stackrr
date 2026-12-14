@@ -71,18 +71,24 @@ pub fn native_options() -> eframe::NativeOptions {
         ..Default::default()
     };
     #[cfg(windows)]
-    skip_vulkan(&mut options.wgpu_options);
+    windows_wgpu(&mut options.wgpu_options);
     options
 }
 
 /// use DX12 or fallback to OpenGL on Windows. wgpu otherwise picks Vulkan (-> crash)
 /// `WGPU_BACKEND=vulkan` opts back in.
+/// DX12 presents through DirectComposition: on resize, show last frame unscaled
+/// instead of stretched. `WGPU_DX12_PRESENTATION_SYSTEM=hwnd` falls back to old behavior.
 #[cfg(windows)]
-fn skip_vulkan(wgpu: &mut eframe::egui_wgpu::WgpuConfiguration) {
-    use eframe::egui_wgpu::{WgpuSetup, wgpu::Backends};
-    if let WgpuSetup::CreateNew(setup) = &mut wgpu.wgpu_setup
-        && Backends::from_env().is_none()
-    {
-        setup.instance_descriptor.backends.remove(Backends::VULKAN);
+fn windows_wgpu(wgpu: &mut eframe::egui_wgpu::WgpuConfiguration) {
+    use eframe::egui_wgpu::{SurfaceConfig, WgpuSetup, wgpu::Backends, wgpu::Dx12SwapchainKind};
+    // frame waits for 1 vsync instead of 2
+    wgpu.surface = SurfaceConfig::LOW_LATENCY;
+    if let WgpuSetup::CreateNew(setup) = &mut wgpu.wgpu_setup {
+        if Backends::from_env().is_none() {
+            setup.instance_descriptor.backends.remove(Backends::VULKAN);
+        }
+        setup.instance_descriptor.backend_options.dx12.presentation_system =
+            Dx12SwapchainKind::from_env().unwrap_or(Dx12SwapchainKind::DxgiFromVisual);
     }
 }

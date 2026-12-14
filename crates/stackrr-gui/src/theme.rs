@@ -56,6 +56,23 @@ fn system_accent() -> Option<Color32> {
     (status == 0).then(|| Color32::from_rgb(abgr as u8, (abgr >> 8) as u8, (abgr >> 16) as u8))
 }
 
+/// painted in growing window before next frame. This function helps with black strips on resize.
+#[cfg(windows)]
+pub fn set_window_background(window: &impl raw_window_handle::HasWindowHandle) {
+    use raw_window_handle::RawWindowHandle;
+    use windows_sys::Win32::Graphics::Gdi::CreateSolidBrush;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GCLP_HBRBACKGROUND, SetClassLongPtrW};
+    let Ok(RawWindowHandle::Win32(h)) = window.window_handle().map(|h| h.as_raw()) else { return };
+    let rgb = PANEL.r() as u32 | (PANEL.g() as u32) << 8 | (PANEL.b() as u32) << 16;
+    // SAFETY: live window of this process. The brush is set for process lifetime
+    unsafe {
+        let brush = CreateSolidBrush(rgb);
+        if !brush.is_null() {
+            SetClassLongPtrW(h.hwnd.get() as _, GCLP_HBRBACKGROUND, brush as isize);
+        }
+    }
+}
+
 #[cfg(not(any(target_os = "macos", windows)))]
 fn system_accent() -> Option<Color32> {
     None
