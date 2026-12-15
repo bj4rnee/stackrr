@@ -173,10 +173,6 @@ fn sources(app: &mut App, ui: &mut Ui) {
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         for (i, src) in s.sources.iter_mut().enumerate() {
             let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
-            let response = match &src.state {
-                SourceState::Failed(e) => response.on_hover_text(e),
-                _ => response,
-            };
             let fill = if i == selected {
                 theme::accent_soft()
             } else if response.hovered() {
@@ -213,8 +209,18 @@ fn sources(app: &mut App, ui: &mut Ui) {
             };
             let x = thumb_rect.max.x + 10.0;
             let color = if src.enabled { theme::TEXT } else { theme::TEXT_DIM };
-            painter.text(egui::pos2(x, inner.center().y - 8.0), egui::Align2::LEFT_CENTER, &src.name, egui::FontId::proportional(13.5), color);
+            let font = egui::FontId::proportional(13.5);
+            let name = middle_ellipsis(&src.name, inner.max.x - x, |s| painter.layout_no_wrap(s.to_owned(), font.clone(), color).size().x);
+            painter.text(egui::pos2(x, inner.center().y - 8.0), egui::Align2::LEFT_CENTER, &name, font, color);
             painter.text(egui::pos2(x, inner.center().y + 9.0), egui::Align2::LEFT_CENTER, info, egui::FontId::proportional(11.0), theme::TEXT_DIM);
+            let mut tip = Vec::new();
+            if name != src.name {
+                tip.push(src.name.as_str());
+            }
+            if let SourceState::Failed(e) = &src.state {
+                tip.push(e);
+            }
+            let response = if tip.is_empty() { response } else { response.on_hover_text(tip.join("\n")) };
             if response.clicked() {
                 clicked = Some(i);
             }
@@ -227,6 +233,32 @@ fn sources(app: &mut App, ui: &mut Ui) {
     if let Some(i) = clicked {
         s.selected = i;
     }
+}
+
+/// `name` cut in the middle to fit `max`, roughly like this: 1edc084...efd680.png
+fn middle_ellipsis(name: &str, max: f32, width: impl Fn(&str) -> f32) -> String {
+    if width(name) <= max {
+        return name.to_owned();
+    }
+    let chars: Vec<char> = name.chars().collect();
+    let ext = name.rfind('.').map_or(0, |i| name[i..].chars().count());
+    let keep = |n: usize| {
+        let ext = if n > ext { ext } else { 0 };
+        let head = (n - ext).div_ceil(2);
+        let tail: String = chars[chars.len() - (n - head)..].iter().collect();
+        // ellipsis char
+        format!("{}\u{2026}{tail}", chars[..head].iter().collect::<String>())
+    };
+    let (mut lo, mut hi) = (0, chars.len().saturating_sub(1));
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if width(&keep(mid)) <= max {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    keep(lo)
 }
 
 fn method_info(m: Method) -> &'static str {
@@ -705,4 +737,18 @@ pub fn save_transforms(app: &mut App, id: usize, path: PathBuf) {
         stackrr_io::transforms::save_transforms(&path, &files, &transforms)?;
         Ok(path)
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_names_keep_start_and_extension() {
+        let chars = |s: &str| s.chars().count() as f32;
+        assert_eq!(middle_ellipsis("1edc084354c3a9afb31593a8cbefd680.png", 18.0, chars), "1edc084\u{2026}efd680.png");
+        // \u{e4}: a two-byte character
+        let umlauts = format!("{}.tif", "\u{e4}".repeat(30));
+        assert_eq!(middle_ellipsis(&umlauts, 10.0, chars), "\u{e4}\u{e4}\u{e4}\u{2026}\u{e4}\u{e4}.tif");
+    }
 }

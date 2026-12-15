@@ -85,7 +85,7 @@ pub struct App {
     pub brush: Brush,
     pub show_depth: bool,
     pub show_source_map: bool,
-    pub show_shortcuts: bool,
+    shortcut_list: crate::shortcuts::Shortcuts,
     /// A text field has the keyboard: shortcuts it also uses (like modifier + Z or A) go to the field.
     text_editing: bool,
     pub view3d: View3d,
@@ -138,7 +138,7 @@ impl App {
             brush: Brush::default(),
             show_depth: false,
             show_source_map: false,
-            show_shortcuts: false,
+            shortcut_list: Default::default(),
             text_editing: false,
             view3d: View3d::new(cc.wgpu_render_state.as_ref().map(|r| r.target_format)),
             #[cfg(not(target_os = "macos"))]
@@ -659,7 +659,7 @@ impl App {
             Command::ZoomIn | Command::ZoomOut | Command::Fit => (shown, false),
             // The 3D view has no pixels to show 1:1.
             Command::ActualPixels => (shown && self.mode != Mode::View3d, false),
-            Command::Shortcuts => (true, self.show_shortcuts),
+            Command::Shortcuts => (true, self.shortcut_list.open),
             Command::About | Command::Quit => (true, false),
         }
     }
@@ -757,7 +757,7 @@ impl App {
                 self.view.fit = false;
                 self.view.zoom = 1.0 / ctx.pixels_per_point();
             }
-            Command::Shortcuts => self.show_shortcuts = !self.show_shortcuts,
+            Command::Shortcuts => self.shortcut_list.open = !self.shortcut_list.open,
             Command::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             #[cfg(not(target_os = "macos"))]
             Command::About => self.about.open = true,
@@ -793,9 +793,6 @@ impl App {
             if self.command_state(c).0 && ui.input_mut(|i| i.consume_shortcut(&sc)) {
                 self.run(&ctx, c);
             }
-        }
-        if self.show_shortcuts && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
-            self.show_shortcuts = false;
         }
         if ui.memory(|m| m.focused().is_some()) {
             return;
@@ -906,7 +903,7 @@ impl App {
 
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(4.0);
-                if icons::toggle(ui, self.show_shortcuts, Icon::Keyboard, &Self::tip(&ctx, "Keyboard shortcuts", Command::Shortcuts)).clicked() {
+                if icons::toggle(ui, self.shortcut_list.open, Icon::Keyboard, &Self::tip(&ctx, "Keyboard shortcuts", Command::Shortcuts)).clicked() {
                     self.run(&ctx, Command::Shortcuts);
                 }
                 let settings = icons::button(ui, Icon::Settings, &Self::tip(&ctx, "Settings", Command::Settings));
@@ -1203,86 +1200,6 @@ fn settings_popup() -> egui::Id {
     egui::Id::unique("settings")
 }
 
-fn shortcut_help(ui: &mut Ui) {
-    let ctx = ui.ctx().clone();
-    let mac = ctx.os().is_mac();
-    let key = |c: Command| c.shortcut_text(&ctx).unwrap_or_default();
-    let pair = |a: Command, b: Command| format!("{}  {}", key(a), key(b));
-    let alt_click = if mac { "⌥-click" } else { "Alt-click" };
-    let left: &[(&str, Vec<(String, &str)>)] = &[
-        (
-            "Files",
-            vec![
-                (key(Command::OpenFolder), "Open folder"),
-                (key(Command::OpenImages), "Open images"),
-                (pair(Command::OpenProject, Command::SaveProject), "Open, save project"),
-                (key(Command::Render), "Render"),
-                (key(Command::CancelRender), "Cancel render"),
-                (key(Command::Save), "Save output"),
-            ],
-        ),
-        ("Sources", vec![(pair(Command::CheckAll, Command::UncheckAll), "Check, uncheck all"), ("↑  ↓".into(), "Previous, next source")]),
-        (
-            "View",
-            vec![
-                (format!("{} to {}", key(Command::Stack), key(Command::View3d)), "Stack, Retouch, Export, 3D"),
-                ("D".into(), "Depth map"),
-                (pair(Command::ZoomIn, Command::ZoomOut), "Zoom in, out"),
-                (key(Command::Fit), "Fit to window"),
-                (key(Command::ActualPixels), "Actual pixels"),
-                ("Double-click".into(), "Fit or actual pixels"),
-                ("Pinch, wheel".into(), "Zoom at the pointer"),
-                ("Scroll, right-drag".into(), "Pan"),
-            ],
-        ),
-    ];
-    let right: &[(&str, Vec<(String, &str)>)] = &[
-        (
-            "Retouch",
-            vec![
-                ("[  ]".into(), "Brush size"),
-                ("Space-drag".into(), "Pan"),
-                (alt_click.into(), "Set the clone source"),
-                ("F9".into(), "Select the sharpest frame here"),
-                (pair(Command::Undo, Command::Redo), "Undo, redo stroke"),
-            ],
-        ),
-        (
-            "3D",
-            vec![
-                ("Drag, scroll".into(), "Turn"),
-                ("Pinch, wheel".into(), "Zoom"),
-                ("Right-drag".into(), "Move"),
-                (format!("Double-click  {}", key(Command::Fit)), "Reset the view"),
-            ],
-        ),
-        ("stackrr", vec![(key(Command::Settings), "Settings"), (key(Command::Shortcuts), "This list")]),
-    ];
-    // One grid per column, so the descriptions line up across its sections.
-    let column = |ui: &mut Ui, id: &str, groups: &[(&str, Vec<(String, &str)>)]| {
-        egui::Grid::new(id).num_columns(2).spacing(vec2(14.0, 5.0)).show(ui, |ui| {
-            for (i, (title, rows)) in groups.iter().enumerate() {
-                let top = if i == 0 { 0.0 } else { 10.0 };
-                ui.vertical(|ui| {
-                    ui.add_space(top);
-                    ui.label(RichText::new(title.to_uppercase()).size(11.0).strong().color(theme::TEXT_DIM));
-                });
-                ui.end_row();
-                for (keys, what) in rows {
-                    ui.label(RichText::new(keys).color(theme::TEXT));
-                    ui.label(RichText::new(*what).color(theme::TEXT_DIM));
-                    ui.end_row();
-                }
-            }
-        });
-    };
-    ui.horizontal_top(|ui| {
-        column(ui, "left", left);
-        ui.add_space(20.0);
-        column(ui, "right", right);
-    });
-}
-
 /// Canvas offset of a rendered output.
 fn output_offset(r: &stackrr_app::render::Rendered) -> egui::Vec2 {
     r.crop.map(|c| vec2(c.x1 as f32, c.y1 as f32)).unwrap_or(egui::Vec2::ZERO)
@@ -1341,12 +1258,7 @@ impl eframe::App for App {
             .size_range(280.0..=480.0)
             .show(ui, |ui| crate::panels::side(self, ui));
         egui::CentralPanel::no_frame().show(ui, |ui| crate::canvas::show(self, ui));
-        egui::Window::new("Keyboard Shortcuts")
-            .open(&mut self.show_shortcuts)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::RIGHT_TOP, vec2(-16.0, 56.0))
-            .show(&ctx, shortcut_help);
+        self.shortcut_list.show(&ctx);
         #[cfg(not(target_os = "macos"))]
         self.about.show(&ctx);
         self.dialogs.show(&ctx, frame, self.prefs.last_dir.as_deref());

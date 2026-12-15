@@ -21,6 +21,7 @@ mod raw_edit;
 mod retouch;
 mod session;
 mod settings;
+mod shortcuts;
 mod theme;
 mod view3d;
 mod viewer;
