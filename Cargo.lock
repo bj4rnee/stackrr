@@ -4316,6 +4316,7 @@ dependencies = [
  "rfd",
  "serde",
  "serde_json",
+ "skrifa",
  "stackrr-app",
  "stackrr-core",
  "stackrr-io",

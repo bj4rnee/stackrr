@@ -303,13 +303,16 @@ fn segments<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, items: Vec<(T, Rich
 
 /// A labeled slider. Callers leave out sliders that have no effect instead of disabling them.
 pub fn slider_row(ui: &mut Ui, label: &str, value: &mut f64, range: std::ops::RangeInclusive<f64>, step: f64, tip: &str) {
-    ui.horizontal(|ui| {
+    let row = ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(vec2(78.0, 20.0), Sense::hover());
-        ui.painter().text(rect.left_center(), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(13.5), theme::TEXT);
         ui.spacing_mut().slider_width = (ui.available_width() - 56.0).max(60.0);
         let decimals = (-step.log10()).ceil().max(0.0) as usize;
         ui.name_inputs(label, |ui| ui.add(Slider::new(value, range).step_by(step).fixed_decimals(decimals)).on_hover_text(tip));
+        rect.left()
     });
+    // after the slider (its value box can make the row taller than a label cell)
+    let pos = egui::pos2(row.inner, row.response.rect.center().y);
+    ui.painter().text(pos, egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(13.5), theme::TEXT);
 }
 
 fn stack_settings(app: &mut App, ui: &mut Ui) {

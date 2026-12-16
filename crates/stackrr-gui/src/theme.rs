@@ -87,7 +87,20 @@ const UI_FONTS: &[&str] = &[
     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
 ];
 
-pub fn install(ctx: &egui::Context) {
+/// Downward shifts in em that center the capitals of `font` and a full-em icon in its line box.
+fn centering(font: &FontData) -> (f32, f32) {
+    use skrifa::MetadataProvider;
+    use skrifa::instance::{LocationRef, Size};
+    let Ok(face) = skrifa::FontRef::from_index((*font.font).as_ref(), font.index) else { return (0.0, 0.0) };
+    let m = face.metrics(Size::unscaled(), LocationRef::default());
+    let em = m.units_per_em as f32;
+    // line box center above the baseline (descent is negative, the line gap goes below)
+    let mid = (m.ascent + m.descent - m.leading) / (2.0 * em);
+    let text = m.cap_height.map_or(0.0, |cap| cap / (2.0 * em) - mid);
+    (text, 0.5 - mid)
+}
+
+fn font_definitions() -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
     if let Some(bytes) = UI_FONTS.iter().find_map(|p| std::fs::read(p).ok()) {
         let mut ui = FontData::from_owned(bytes);
@@ -99,11 +112,29 @@ pub fn install(ctx: &egui::Context) {
         fonts.font_data.insert("ui".into(), Arc::new(ui));
         fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "ui".into());
     }
-    fonts.font_data.insert("lucide".into(), Arc::new(FontData::from_static(lucide_icons::LUCIDE_FONT_BYTES)));
+
+    // Widgets center the line box. Segoe UI capitals sit low, Lucide icons on text baseline sit high.
+    let mut icon_shift = 0.0;
+    let primary = fonts.families.get(&FontFamily::Proportional).and_then(|f| f.first()).cloned();
+    if let Some(name) = primary
+        && let Some(data) = fonts.font_data.get(&name)
+    {
+        let (text_shift, icon) = centering(data);
+        let mut data = (**data).clone();
+        data.tweak.y_offset_factor = text_shift;
+        fonts.font_data.insert(name, Arc::new(data));
+        icon_shift = icon;
+    }
+    let lucide = FontData::from_static(lucide_icons::LUCIDE_FONT_BYTES).tweak(egui::FontTweak { y_offset_factor: icon_shift, ..Default::default() });
+    fonts.font_data.insert("lucide".into(), Arc::new(lucide));
     for family in [FontFamily::Proportional, FontFamily::Monospace] {
         fonts.families.entry(family).or_default().push("lucide".into());
     }
-    ctx.set_fonts(fonts);
+    fonts
+}
+
+pub fn install(ctx: &egui::Context) {
+    ctx.set_fonts(font_definitions());
 
     let mut v = Visuals::dark();
     let r = CornerRadius::same(RADIUS);
@@ -154,4 +185,28 @@ pub fn install(ctx: &egui::Context) {
         s.text_styles.insert(TextStyle::Heading, FontId::proportional(17.0));
         s.text_styles.insert(TextStyle::Monospace, FontId::monospace(12.5));
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::epaint::text::{Fonts, TextOptions};
+
+    /// Widgets center the line box, so icons and capitals have to sit at its center.
+    #[test]
+    fn icons_and_capitals_center_in_the_line_box() {
+        let size = 13.5;
+        let mut fonts = Fonts::new(TextOptions::default(), font_definitions());
+        let text = format!("{}H", lucide_icons::Icon::Play.unicode());
+        let galley = fonts.with_pixels_per_point(8.0).layout_no_wrap(text, FontId::proportional(size), Color32::WHITE);
+        let row = &galley.rows[0].row;
+        let ink_center = |i: usize| {
+            let g = &row.glyphs[i];
+            g.pos.y + g.uv_rect.offset.y + g.uv_rect.size.y / 2.0
+        };
+        let (icon, caps, line) = (ink_center(0), ink_center(1), row.size.y / 2.0);
+        let tolerance = 0.05 * size;
+        assert!((icon - caps).abs() < tolerance, "icon center {icon}, capitals {caps}");
+        assert!((caps - line).abs() < tolerance, "capitals center {caps}, line box {line}");
+    }
 }

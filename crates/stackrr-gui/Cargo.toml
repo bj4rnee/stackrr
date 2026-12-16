@@ -34,6 +34,8 @@ rayon.workspace = true
 rfd = "0.18"
 serde.workspace = true
 serde_json.workspace = true
+# same version as epaint, for UI font line metrics
+skrifa = "0.49"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 muda = { version = "0.22", default-features = false }
