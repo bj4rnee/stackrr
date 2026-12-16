@@ -29,7 +29,6 @@ lucide-icons = "1.59"
 moxcms = "0.9"
 pollster = "1"
 raw-window-handle = "0.6"
-rawler.workspace = true
 rayon.workspace = true
 rfd = "0.18"
 serde.workspace = true
