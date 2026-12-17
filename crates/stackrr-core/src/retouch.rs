@@ -4,6 +4,7 @@
 use crate::colour::{hsb, hsb_difference};
 use crate::detail::DetailTarget;
 use crate::image::{Image16, Plane16};
+use crate::tone::ToneTarget;
 
 /// One recorded brush point in image coordinates.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -19,7 +20,12 @@ pub struct Point {
     pub inv_tolerance: i32,
     /// 0 to 100.
     pub hardness: i32,
-    pub texture_only: bool,
+    /// Copy: frame's structure in result's tone, see `tone.rs`. Off when missing.
+    #[serde(default)]
+    pub keep_tone: bool,
+    /// Keep tone: take frame's tone too where it's darker than the result. Off when missing.
+    #[serde(default)]
+    pub clear_glows: bool,
     /// Preview points do not update the depth map and do not become the previous point.
     pub preview: bool,
 }
@@ -315,6 +321,21 @@ impl Stroker {
     }
 }
 
+/// Keep-tone values at or above this much lighter than the frame (16-bit, mean of the channels)
+/// take a frame's tone in full with clear glows. Below they blend, so no edge forms.
+const GLOW_RAMP: i32 = 96;
+
+/// Move keep-tone target `t` to the frame's tone where the result's tone is lighter than the
+/// frame's: `t - s` is the result's tone minus the frame's, see [`ToneTarget`].
+#[inline]
+fn clear_glow(t: &mut [i32], s: &[u16]) {
+    let excess = t.iter().zip(s).map(|(&t, &s)| t - s as i32).sum::<i32>() / t.len() as i32;
+    let w = (excess * 1024 / GLOW_RAMP).clamp(0, 1024);
+    if w > 0 {
+        t.iter_mut().zip(s).for_each(|(t, &s)| *t -= ((*t - s as i32) * w) >> 10);
+    }
+}
+
 #[inline]
 fn blend(d: u16, s: i32, a: i32) -> u16 {
     let (wd, ws) = ((1024 - a).max(0), a.min(1024));
@@ -339,30 +360,46 @@ pub fn brightness_gain_q10(b: i32) -> i32 {
 
 /// One copy-from-source dab: `src` is the aligned source frame; the depth map, if given, is
 /// blended toward the frame's depth code. Black source pixels (outside the frame) are never copied.
-/// `reference` is an RGB image for the colour tolerance.
+/// `tone` is target of a keep-tone point, prepared for this dab's box. `reference` is an
+/// RGB image for the colour tolerance.
 pub fn copy_from_source_dab(
     stroker: &mut Stroker,
     dst: &mut Image16,
     mut depth: Option<(&mut Plane16, u16)>,
     src: &Image16,
+    tone: Option<&ToneTarget>,
     reference: Option<&Image16>,
     p: &Point,
 ) -> (i32, i32, i32, i32) {
     assert_eq!((dst.w, dst.h, dst.c), (src.w, src.h, src.c));
+    let grid = p.keep_tone.then(|| tone.and_then(|t| t.grid(p.radius)).expect("keep-tone target prepared for the dab"));
     let gain = brightness_gain_q10(p.brightness);
     let (w, c) = (dst.w, dst.c);
     let mut s = vec![0i32; c];
     stroker.dab(p, dst.w, dst.h, reference, |x, y, a| {
         let i = (y as usize * w + x as usize) * c;
-        s.iter_mut().zip(&src.data[i..i + c]).for_each(|(o, &v)| *o = v as i32);
-        if gain != 1024 {
-            s.iter_mut().for_each(|v| *v = ((*v * gain) >> 10).min(65535));
-        }
-        if s.iter().all(|&v| v <= 0) {
+        if src.data[i..i + c].iter().all(|&v| v == 0) {
             return;
         }
-        if p.brightness == 100 {
-            s.fill(65535);
+        match grid {
+            Some(g) => {
+                s.iter_mut().zip(g.at(x as usize, y as usize, w)).for_each(|(o, &v)| *o = v as i32);
+                if p.clear_glows {
+                    clear_glow(&mut s, &src.data[i..i + c]);
+                }
+            }
+            None => {
+                s.iter_mut().zip(&src.data[i..i + c]).for_each(|(o, &v)| *o = v as i32);
+                if gain != 1024 {
+                    s.iter_mut().for_each(|v| *v = ((*v * gain) >> 10).min(65535));
+                }
+                if s.iter().all(|&v| v <= 0) {
+                    return;
+                }
+                if p.brightness == 100 {
+                    s.fill(65535);
+                }
+            }
         }
         for (d, &v) in dst.data[i..i + c].iter_mut().zip(&s) {
             *d = blend(*d, v, a);
@@ -449,14 +486,19 @@ pub fn clone_dab(
     })
 }
 
-/// Replay copy-from-source points onto `dst`; a colour tolerance selects on `dst` as it was
-/// before the first point.
+/// Replay copy-from-source points onto `dst`. A color tolerance and keep tone work on `dst` as it
+/// was before the first point.
 pub fn copy_from_source(dst: &mut Image16, mut depth: Option<(&mut Plane16, u16)>, src: &Image16, points: &[Point]) {
-    let reference = points.iter().any(|p| p.inv_tolerance != 0).then(|| dst.clone());
+    let before = points.iter().any(|p| p.inv_tolerance != 0 || p.keep_tone).then(|| dst.clone());
+    let reference = before.as_ref().filter(|_| points.iter().any(|p| p.inv_tolerance != 0));
+    let mut tone = ToneTarget::new();
     let mut stroker = Stroker::new();
     for p in points {
+        if let Some(b) = before.as_ref().filter(|_| p.keep_tone) {
+            tone.prepare(b, src, p.radius, stroker.bbox(p, dst.w, dst.h));
+        }
         let d = depth.as_mut().map(|(m, c)| (&mut **m, *c));
-        copy_from_source_dab(&mut stroker, dst, d, src, reference.as_ref(), p);
+        copy_from_source_dab(&mut stroker, dst, d, src, Some(&tone), reference, p);
     }
 }
 
@@ -465,7 +507,7 @@ mod tests {
     use super::*;
 
     fn point(x: i32, segment: bool, hardness: i32) -> Point {
-        Point { x, y: 50, segment, radius: 10, brightness: 0, inv_tolerance: 0, hardness, texture_only: false, preview: false }
+        Point { x, y: 50, segment, radius: 10, brightness: 0, inv_tolerance: 0, hardness, keep_tone: false, clear_glows: false, preview: false }
     }
 
     #[test]
@@ -517,13 +559,47 @@ mod tests {
                 reference.data[(y * w + x) * 3..(y * w + x) * 3 + 3].copy_from_slice(&c);
             }
         }
-        let p =
-            Point { x: 40, y: 30, segment: false, radius: 20, brightness: 0, inv_tolerance: 70, hardness: 50, texture_only: false, preview: false };
+        let p = Point {
+            x: 40,
+            y: 30,
+            segment: false,
+            radius: 20,
+            brightness: 0,
+            inv_tolerance: 70,
+            hardness: 50,
+            keep_tone: false,
+            clear_glows: false,
+            preview: false,
+        };
         let d = Dab::new(&p, &p, w, h);
         let m = colour_mask(&reference, &d, &p);
         assert_eq!(m.get(40, 30), 1024);
         assert_eq!(m.get(45, 30), 1024);
         assert_eq!(m.get(55, 30), 0);
+    }
+
+    #[test]
+    fn clear_glows_takes_only_a_darker_frame_tone() {
+        let (w, h) = (80, 100);
+        let flat = |v: u16| {
+            let mut i = Image16::new(w, h, 3);
+            i.data.fill(v);
+            i
+        };
+        let paint = |src: &Image16, clear_glows: bool| {
+            let mut dst = flat(30000);
+            let pts: Vec<Point> = (20..60)
+                .step_by(4)
+                .enumerate()
+                .map(|(k, x)| Point { x, segment: k > 0, radius: 12, hardness: 100, keep_tone: true, clear_glows, ..point(x, false, 100) })
+                .collect();
+            copy_from_source(&mut dst, None, src, &pts);
+            dst.data[(50 * w + 40) * 3] as i32
+        };
+        let (dark, light) = (flat(20000), flat(40000));
+        assert!((paint(&dark, false) - 30000).abs() < 100, "keep tone keeps the result's tone");
+        assert!((paint(&dark, true) - 20000).abs() < 100, "the darker frame's tone is taken");
+        assert_eq!(paint(&light, true), paint(&light, false), "a lighter frame changes nothing more");
     }
 
     #[test]
@@ -534,8 +610,18 @@ mod tests {
             *v = (i % 60000) as u16;
         }
         let mut dst = Image16::new(w, h, 3);
-        let p =
-            Point { x: 20, y: 20, segment: false, radius: 6, brightness: 100, inv_tolerance: 0, hardness: 100, texture_only: false, preview: false };
+        let p = Point {
+            x: 20,
+            y: 20,
+            segment: false,
+            radius: 6,
+            brightness: 100,
+            inv_tolerance: 0,
+            hardness: 100,
+            keep_tone: false,
+            clear_glows: false,
+            preview: false,
+        };
         clone_dab(&mut Stroker::new(), &mut dst, &src, (10, 5), None, &p);
         let at = |img: &Image16, x: usize, y: usize| img.data[(y * w + x) * 3];
         assert_eq!(at(&dst, 20, 20), at(&src, 30, 25));

@@ -187,6 +187,24 @@ pub fn install(ctx: &egui::Context) {
     });
 }
 
+/// button for a choice that loses work: muted red fill with light red text.
+pub fn danger_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    ui.scope(|ui| {
+        let w = &mut ui.visuals_mut().widgets;
+        for (wv, fill) in [
+            (&mut w.inactive, Color32::from_rgb(78, 36, 38)),
+            (&mut w.hovered, Color32::from_rgb(100, 44, 46)),
+            (&mut w.active, Color32::from_rgb(120, 52, 54)),
+        ] {
+            wv.bg_fill = fill;
+            wv.weak_bg_fill = fill;
+            wv.fg_stroke = Stroke::new(1.0, Color32::from_rgb(255, 190, 184));
+        }
+        ui.button(text)
+    })
+    .inner
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

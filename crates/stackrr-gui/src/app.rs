@@ -102,6 +102,8 @@ pub struct App {
     pending_project: Vec<PendingOutput>,
     /// Outputs to remove once confirmed, because some of them have unsaved retouching.
     removing: Option<Vec<usize>>,
+    /// Output whose strokes are removed once confirmed.
+    pub reverting: Option<usize>,
     /// A message that stays until it is dismissed: title and text.
     pub alert: Option<(String, String)>,
     title: Option<String>,
@@ -150,6 +152,7 @@ impl App {
             quit: None,
             pending_project: Vec::new(),
             removing: None,
+            reverting: None,
             alert: None,
             title: None,
             #[cfg(target_os = "macos")]
@@ -1112,6 +1115,26 @@ impl App {
         }
     }
 
+    /// Asks before removing all strokes of an output.
+    fn confirm_revert(&mut self, ctx: &egui::Context) {
+        let Some(id) = self.reverting else { return };
+        let n = self.outputs.iter().find(|o| o.id == id).and_then(Output::done).map_or(0, |d| d.edits.strokes.len());
+        let what = if n == 1 { "the stroke".to_string() } else { format!("all {n} strokes") };
+        let text = format!("Removes {what} from output {id}. This can't be undone.");
+        match ask(ctx, "revert", "Revert retouching?", &text, "Revert", "Cancel") {
+            Some(true) => {
+                self.reverting = None;
+                let display = self.session.as_ref().map(|s| s.display.clone()).unwrap_or_default();
+                if let Some(d) = self.outputs.iter_mut().find(|o| o.id == id).and_then(Output::done_mut) {
+                    d.edits.revert_all();
+                    d.refresh_all(&display);
+                }
+            }
+            Some(false) => self.reverting = None,
+            None => {}
+        }
+    }
+
     /// Asks before quitting while files are being saved, which quitting would leave incomplete, or
     /// while outputs have retouching no file holds, which quitting would lose.
     fn confirm_quit(&mut self, ctx: &egui::Context) {
@@ -1135,7 +1158,7 @@ impl App {
             many => lines.push(format!("{} files are not written yet. Quitting now leaves them incomplete.", many.len())),
         }
         if !retouched.is_empty() {
-            lines.push(format!("{} retouching that is not saved. Quitting now loses it.", outputs_have(&retouched)));
+            lines.push(format!("{} unsaved retouching. Quitting now discards it.", outputs_have(&retouched)));
         }
         let (title, keep) = if self.saving.is_empty() { ("Unsaved retouching", "Cancel") } else { ("Still saving", "Keep Saving") };
         match ask(ctx, "quit", title, &lines.join("\n\n"), "Quit Anyway", keep) {
@@ -1180,7 +1203,7 @@ fn ask(ctx: &egui::Context, id: &str, title: &str, text: &str, act: &str, keep: 
         // The safe choice on the right, where macOS puts the default button.
         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
             let keep = ui.add(egui::Button::new(RichText::new(keep).strong())).clicked();
-            let act = ui.button(act).clicked();
+            let act = theme::danger_button(ui, act).clicked();
             (act, keep)
         })
         .inner
@@ -1239,6 +1262,7 @@ impl eframe::App for App {
             self.view3d.leave();
         }
         self.confirm_remove(&ctx);
+        self.confirm_revert(&ctx);
         self.confirm_quit(&ctx);
         self.show_alert(&ctx);
 

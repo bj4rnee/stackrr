@@ -580,6 +580,35 @@ async fn the_detail_brush_brings_back_detail_and_replays() {
 }
 
 #[tokio::test]
+async fn keep_tone_copy_brings_back_detail_and_replays() {
+    let f = Fixture::new("keep-tone").await;
+    f.ok("open_stack", json!({ "folder": f.path("Stacks/synthetic") })).await;
+    f.ok("render", json!({ "stack": "s1", "settings": { "method": "a" } })).await;
+    // band 2 is sharp only in frame 2: frame 0 painted there loses it, frame 2 with keep tone brings it back
+    let rect = json!([{ "shape": "rect", "x": 140, "y": 60, "w": 40, "h": 40 }]);
+    f.ok("retouch", json!({ "output": "o1", "action": "copy", "frame": 0, "shapes": rect })).await;
+    let (back, _) =
+        f.ok("retouch", json!({ "output": "o1", "action": "copy", "frame": 2, "shapes": rect, "hardness": 100, "keep_tone": true })).await;
+    let r50 = |v: &Value, when: &str| v["scores"][when][0].as_f64().unwrap();
+    assert!(r50(&back, "after") > r50(&back, "before") + 0.3, "{back}");
+    let alone = f.call("retouch", json!({ "output": "o1", "action": "copy", "frame": 2, "shapes": rect, "clear_glows": true })).await;
+    assert_eq!(alone.is_error, Some(true), "clear_glows needs keep_tone");
+    let glows = json!({ "output": "o1", "action": "copy", "frame": 2, "shapes": rect, "keep_tone": true, "clear_glows": true });
+    f.ok("retouch", glows).await;
+    let region = json!({ "x": 140, "y": 60, "w": 40, "h": 40 });
+    let (painted, _) = f.ok("view", json!({ "output": "o1", "rect": region })).await;
+    let dir = f.path("Pictures/keep-tone");
+    f.ok("export", json!({ "output": "o1", "dir": dir, "name": "kept", "parts": ["project"] })).await;
+    let project = std::fs::read_to_string(format!("{dir}/kept.stackrr")).unwrap();
+    assert!(project.contains("\"keep_tone\": true"), "the flag is stored with the stroke");
+    assert!(project.contains("\"clear_glows\": true"));
+    let (open, _) = f.ok("open_stack", json!({ "project": format!("{dir}/kept.stackrr") })).await;
+    let reopened = open["project"]["outputs"][0]["output"].as_str().unwrap().to_string();
+    let (again, _) = f.ok("view", json!({ "output": reopened, "rect": region })).await;
+    assert_eq!(again["scores"], painted["scores"]);
+}
+
+#[tokio::test]
 async fn strokes_no_project_holds_keep_their_stack_open() {
     let f = Fixture::new("unsaved").await;
     let folder = f.path("Stacks/synthetic");

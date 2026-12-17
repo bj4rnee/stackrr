@@ -483,9 +483,17 @@ fn retouch(app: &mut App, ui: &mut Ui) {
     );
     b.tolerance = tolerance as i32;
     if b.tool == Tool::CopySource {
-        let mut brightness = b.brightness as f64;
-        slider_row(ui, "Brightness", &mut brightness, -100.0..=100.0, 1.0, "Brightens or darkens the copied pixels");
-        b.brightness = brightness as i32;
+        check_row(ui, &mut b.keep_tone, "Keep tone").on_hover_text(
+            "Copies frame's detail in result's brightness and color. Leaves no light or dark patches. Halo artifacts are kept while this setting is on.",
+        );
+        if b.keep_tone {
+            check_row_tagged(ui, &mut b.clear_glows, "Clear glows", true)
+                .on_hover_text("Also takes the frame's tone where it is darker. Clears light halos.");
+        } else {
+            let mut brightness = b.brightness as f64;
+            slider_row(ui, "Brightness", &mut brightness, -100.0..=100.0, 1.0, "Brightens or darkens the copied pixels");
+            b.brightness = brightness as i32;
+        }
     }
     if b.tool.uses_source() {
         ui.label(
@@ -515,15 +523,13 @@ fn retouch(app: &mut App, ui: &mut Ui) {
                 command = Some(c);
             }
         }
-        if let Some(d) = app.outputs.iter_mut().find(|o| o.id == id).and_then(Output::done_mut)
+        if let Some(d) = app.outputs.iter().find(|o| o.id == id).and_then(Output::done)
             && ui
                 .add_enabled(d.edits.is_edited(), egui::Button::new(icons::with_label(Icon::RotateCcw, "Revert")))
                 .on_hover_text("Removes all strokes. Can't be undone.")
                 .clicked()
         {
-            let display = app.session.as_ref().map(|s| s.display.clone()).unwrap_or_default();
-            d.edits.revert_all();
-            d.refresh_all(&display);
+            app.reverting = Some(id);
         }
     });
     if let Some(c) = command {

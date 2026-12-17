@@ -351,6 +351,10 @@ pub struct RetouchArgs {
     pub tolerance: Option<i32>,
     /// copy: lighter or darker than the source, -100 to 100, default 0
     pub brightness: Option<i32>,
+    /// copy: take the frame's structure and keep the output's brightness and color, default false
+    pub keep_tone: Option<bool>,
+    /// copy with keep_tone, experimental: also take the frame's tone where it is darker, which clears light halos, default false
+    pub clear_glows: Option<bool>,
     /// Enlargement of the before and after crops, default 3
     pub zoom: Option<usize>,
 }

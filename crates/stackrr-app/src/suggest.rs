@@ -513,7 +513,8 @@ fn opacity(dabs: &[(f32, f32)], w: usize, h: usize) -> Vec<f32> {
             brightness: 0,
             inv_tolerance: 0,
             hardness: HARDNESS,
-            texture_only: false,
+            keep_tone: false,
+            clear_glows: false,
             preview: false,
         };
         stroker.dab(&p, w, h, None, |x, y, q| {

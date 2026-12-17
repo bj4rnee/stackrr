@@ -66,6 +66,10 @@ pub struct Request {
     pub tolerance: i32,
     /// Copy: -100 to 100, lighter or darker than the source frame.
     pub brightness: i32,
+    /// Copy: the frame's structure on the output's own tone.
+    pub keep_tone: bool,
+    /// Copy with keep tone: the frame's tone too where it is darker.
+    pub clear_glows: bool,
     pub zoom: usize,
 }
 
@@ -240,10 +244,15 @@ fn paint(out: &mut Output, tool: Tool, k: Option<usize>, req: &Request) -> Resul
                     y: y.round() as i32,
                     segment: i > 0,
                     radius: ((radius / scale).round() as i32).max(1),
-                    brightness: if tool == Tool::CopySource { req.brightness.clamp(-100, 100) } else { 100 },
+                    brightness: match tool {
+                        Tool::CopySource if req.keep_tone => 0,
+                        Tool::CopySource => req.brightness.clamp(-100, 100),
+                        _ => 100,
+                    },
                     inv_tolerance: 100 - req.tolerance.clamp(0, 100),
                     hardness: req.hardness.clamp(0, 100),
-                    texture_only: false,
+                    keep_tone: tool == Tool::CopySource && req.keep_tone,
+                    clear_glows: tool == Tool::CopySource && req.keep_tone && req.clear_glows,
                     preview: false,
                 };
                 out.edits.add_point(point, code);

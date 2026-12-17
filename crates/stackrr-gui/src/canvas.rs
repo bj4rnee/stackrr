@@ -447,10 +447,15 @@ fn paint_stroke(app: &mut App, start: bool, stop: bool, at: Option<Pos2>) {
                 y,
                 segment: d.stroke_last.is_some(),
                 radius: ((brush.size as f32 / 2.0 / per_pixel).round() as i32).max(1),
-                brightness: if brush.tool == Tool::CopySource { brush.brightness } else { 100 },
+                brightness: match brush.tool {
+                    Tool::CopySource if brush.keep_tone => 0,
+                    Tool::CopySource => brush.brightness,
+                    _ => 100,
+                },
                 inv_tolerance: 100 - brush.tolerance.clamp(0, 100),
                 hardness: brush.hardness,
-                texture_only: false,
+                keep_tone: brush.tool == Tool::CopySource && brush.keep_tone,
+                clear_glows: brush.tool == Tool::CopySource && brush.keep_tone && brush.clear_glows,
                 preview: false,
             };
             let code = k.map(|k| frame_code(method, k, n)).unwrap_or(0);

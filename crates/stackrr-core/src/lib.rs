@@ -18,6 +18,7 @@ pub mod relief;
 pub mod resample;
 pub mod retouch;
 pub mod stack;
+pub mod tone;
 
 pub use align::{Limits, Rect, Transform};
 pub use error::{Error, Result};

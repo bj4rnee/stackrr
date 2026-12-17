@@ -3,6 +3,7 @@
 use stackrr_core::detail::DetailTarget;
 use stackrr_core::image::{Image16, Plane16};
 use stackrr_core::retouch::{Point, Stroker, clone_dab, copy_detail_dab, copy_from_source_dab, erase_dab};
+use stackrr_core::tone::ToneTarget;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -28,13 +29,17 @@ pub struct Brush {
     pub size: i32,
     pub hardness: i32,
     pub brightness: i32,
-    /// 0 to 100; 100 disables the colour selection.
+    /// 0 to 100. 100 disables colour selection.
     pub tolerance: i32,
+    /// Copy: frame's structure in result's tone.
+    pub keep_tone: bool,
+    /// Copy & keep_tone: frame's tone too where it is darker.
+    pub clear_glows: bool,
 }
 
 impl Default for Brush {
     fn default() -> Self {
-        Self { tool: Tool::CopySource, size: 60, hardness: 50, brightness: 0, tolerance: 100 }
+        Self { tool: Tool::CopySource, size: 60, hardness: 50, brightness: 0, tolerance: 100, keep_tone: true, clear_glows: false }
     }
 }
 
@@ -123,6 +128,8 @@ struct Active {
     bounds: Option<Bounds>,
     /// What a detail stroke paints toward.
     detail: Option<DetailTarget>,
+    /// What keep-tone copy points paint toward.
+    tone: ToneTarget,
 }
 
 /// Retouching state of one output: the rendered image, the edited copy and the stroke history.
@@ -184,6 +191,7 @@ impl Edits {
             reference,
             bounds: None,
             detail: (tool == Tool::Detail).then(|| DetailTarget::new(self.pixel_scale)),
+            tone: ToneTarget::new(),
         });
     }
 
@@ -216,7 +224,11 @@ impl Edits {
         let bbox = match a.stroke.tool {
             Tool::CopySource => {
                 let src = a.stroke.frame.and_then(|f| self.sources.get(&f))?.clone();
-                copy_from_source_dab(&mut a.stroker, &mut self.current, self.depth.as_mut().map(|d| (d, frame_code)), &src, reference, &p)
+                if p.keep_tone {
+                    a.tone.prepare(&a.snapshot, &src, p.radius, a.stroker.bbox(&p, self.current.w, self.current.h));
+                }
+                let depth = self.depth.as_mut().map(|d| (d, frame_code));
+                copy_from_source_dab(&mut a.stroker, &mut self.current, depth, &src, Some(&a.tone), reference, &p)
             }
             Tool::Clone => clone_dab(&mut a.stroker, &mut self.current, &a.snapshot, a.stroke.offset, reference, &p),
             Tool::Erase => erase_dab(&mut a.stroker, &mut self.current, self.depth.as_mut().zip(self.base_depth.as_ref()), &self.base, reference, &p),
@@ -289,7 +301,7 @@ mod tests {
     }
 
     fn point(x: i32, y: i32, segment: bool) -> Point {
-        Point { x, y, segment, radius: 30, brightness: 100, inv_tolerance: 0, hardness: 50, texture_only: false, preview: false }
+        Point { x, y, segment, radius: 30, brightness: 100, inv_tolerance: 0, hardness: 50, keep_tone: false, clear_glows: false, preview: false }
     }
 
     #[test]
@@ -321,5 +333,49 @@ mod tests {
         again.replay(&e.records(), |_| 0, |_| None);
         assert_eq!(again.current.data, e.current.data);
         assert_eq!(again.records()[0].tool, Tool::Detail);
+    }
+
+    #[test]
+    fn keep_tone_copy_stroke_keeps_the_tone_and_replays_the_same() {
+        let (w, h) = (200, 120);
+        let base = image(w, h, |x, _| 0.4 + 0.001 * x as f32);
+        // a darker frame with fine checkers, black (outside the frame) left of x 20
+        let source = image(w, h, |x, y| if x < 20 { 0.0 } else { 0.3 + 0.001 * x as f32 + if (x / 2 + y / 2) % 2 == 0 { 0.1 } else { -0.1 } });
+        let paint = |e: &mut Edits, keep_tone: bool| {
+            e.begin(Tool::CopySource, Some(0), (0, 0), None);
+            for (i, x) in (10..=150).step_by(8).enumerate() {
+                e.add_point(Point { keep_tone, brightness: 0, ..point(x, 60, i > 0) }, 0);
+            }
+            e.end();
+        };
+        let px = |img: &Image16, x: usize, y: usize| img.data[(y * w + x) * 3] as f32 / 65535.0;
+        let mean = |img: &Image16| (96..104).flat_map(|x| (56..64).map(move |y| (x, y))).map(|(x, y)| px(img, x, y)).sum::<f32>() / 64.0;
+        let mut copy = Edits::new(base.clone(), None);
+        copy.sources.insert(0, Arc::new(source.clone()));
+        paint(&mut copy, false);
+        let mut kept = Edits::new(base.clone(), None);
+        kept.sources.insert(0, Arc::new(source.clone()));
+        paint(&mut kept, true);
+        // plain copy darkens the stroke, keep tone brings the checkers on the base's tone
+        assert!(mean(&copy.current) < mean(&base) - 0.08);
+        assert!((mean(&kept.current) - mean(&base)).abs() < 0.004, "{} against {}", mean(&kept.current), mean(&base));
+        assert!((px(&kept.current, 100, 60) - px(&kept.current, 102, 60)).abs() > 0.15);
+        // outside the frame nothing is painted
+        assert_eq!(px(&kept.current, 12, 60), px(&base, 12, 60));
+        // through a project file the same pixels again
+        let json = serde_json::to_string(&kept.records()).unwrap();
+        assert!(json.contains("\"keep_tone\":true"));
+        let records: Vec<StrokeRecord> = serde_json::from_str(&json).unwrap();
+        let mut again = Edits::new(base, None);
+        again.sources.insert(0, Arc::new(source));
+        again.replay(&records, |_| 0, |_| None);
+        assert_eq!(again.current.data, kept.current.data);
+    }
+
+    #[test]
+    fn points_without_the_flags_paint_plain_copy() {
+        let json = r#"{"x":5,"y":6,"segment":false,"radius":30,"brightness":0,"inv_tolerance":0,"hardness":50,"preview":false}"#;
+        let p: Point = serde_json::from_str(json).unwrap();
+        assert!(!p.keep_tone && !p.clear_glows);
     }
 }
