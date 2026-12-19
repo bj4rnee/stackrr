@@ -94,20 +94,18 @@ fn stacks_into_every_format_in_folders_with_umlauts() {
     assert!(std::fs::metadata(o("stack.webp")).unwrap().len() > 0);
 
     // Again over the existing result, with the saved transforms and the other formats
-    for name in ["stack.tif", "stack.png", "stack.jpg"] {
-        stackrr(&[
-            p("stack"),
-            &input,
-            p("-o"),
-            &o(name),
-            p("--no-autocrop"),
-            p("--transforms-in"),
-            &transforms,
-            p("--animation-out"),
-            &o("stack.gif"),
-        ]);
+    for (name, animation, extra) in
+        [("stack.tif", "stack.gif", None), ("stack.png", "stack.mp4", None), ("stack.jpg", "stack.mp4", Some("--animation-unaligned"))]
+    {
+        let anim = o(animation);
+        let mut args = vec![p("stack"), &input, p("-o")];
+        let out = o(name);
+        args.extend([out.as_path(), p("--no-autocrop"), p("--transforms-in"), &transforms, p("--animation-out"), &anim]);
+        args.extend(extra.map(p));
+        stackrr(&args);
         assert_eq!(load_frame(&o(name)).unwrap().image.w, W, "{name}");
     }
+    assert_eq!(&std::fs::read(o("stack.mp4")).unwrap()[4..8], b"ftyp");
     let names = files(&output);
     std::fs::remove_dir_all(&root).unwrap();
     assert!(names.iter().all(|n| !n.ends_with(".partial")), "{names:?}");

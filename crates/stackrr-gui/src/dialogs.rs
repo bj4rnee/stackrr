@@ -16,6 +16,10 @@ pub enum Purpose {
     SaveTransforms(usize),
     SaveLayers(usize),
     SaveAnimation(usize),
+    /// 3D view as a PNG.
+    SaveView,
+    /// 3D relief as a GLB model.
+    SaveModel,
 }
 
 pub struct Request {
@@ -95,7 +99,13 @@ impl Dialogs {
                 let f = d.pick_files();
                 std::thread::spawn(move || finish(pollster::block_on(f).unwrap_or_default().into_iter().map(path).collect()));
             }
-            Purpose::SaveOutput(_) | Purpose::SaveDepth(_) | Purpose::SaveTransforms(_) | Purpose::SaveProject | Purpose::SaveAnimation(_) => {
+            Purpose::SaveOutput(_)
+            | Purpose::SaveDepth(_)
+            | Purpose::SaveTransforms(_)
+            | Purpose::SaveProject
+            | Purpose::SaveAnimation(_)
+            | Purpose::SaveView
+            | Purpose::SaveModel => {
                 let f = d.save_file();
                 std::thread::spawn(move || finish(pollster::block_on(f).map(path).into_iter().collect()));
             }

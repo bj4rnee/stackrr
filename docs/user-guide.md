@@ -202,8 +202,17 @@ Below the format you can also save:
 - **Layers**: one 16-bit TIFF per frame into a folder, aligned and cropped like the output.
   **Blend masks** stacks up to the result in frame order, **Used areas** shows each frame only
   where it's used, **No masks** gives the aligned frames as they are
-- **Animation**, which steps through the aligned frames and ends on the result. WebP or GIF,
-  1080p
+
+### Animation
+
+The **Animation** section saves an animation that steps through the frames and ends on the
+result.
+
+- **WebP** loops and keeps files small, for the web
+- **MP4** is 25fps H.264 video that plays everywhere, for video editors and YouTube
+- **GIF** with 256 colors as a legacy sharing option
+
+**Aligned frames** is on by default. Turn it off to show the frames as shot.
 
 ## Projects
 
@@ -228,6 +237,9 @@ is from the camera by finding where it's sharpest along the stack.
 
 Drag or scroll to turn, pinch or use the wheel to zoom, right-drag to move. A double-click or ⌘0
 resets the view.
+
+**Save PNG** saves the view as shown. With Anaglyph on you get
+the red-cyan image. **Save GLB** saves the relief with the image baked in as a 3D model at the current settings. GLB opens nicely in Blender, macOS Preview, Sketchfab and web viewers like the [Babylon.js Sandbox](https://www.babylonjs.com/).
 
 <!-- <p align="center">
   <img src="images/stackrr-3d.webp" width="800" alt="The 3D view of an 11-frame flower stack, turned by hand and then rocking">
@@ -267,7 +279,8 @@ Inputs are images or folders, stacked in file name order. The output's extension
 | `--layers-out <folder>` | | Write the aligned frames as layers |
 | `--layer-alpha` | `pyramid` | `pyramid` (blend masks), `regions` (used areas) or `opaque` |
 | `--layer-format` | `tif` | `tif` or `png` |
-| `--animation-out <file>` | | Write an animation, `.webp` or `.gif` |
+| `--animation-out <file>` | | Write an animation, `.webp`, `.mp4` or `.gif` |
+| `--animation-unaligned` | | Show the animation's frames as shot |
 | `--animation-side` | 1080 | Long side of the animation in pixels |
 | `--threads` | all cores | Worker threads |
 

@@ -1,6 +1,6 @@
 //! The tools' work, run on the job thread. Each returns the JSON for the model and its images.
 
-use crate::args::{OrderArg, PartArg, SettingsArgs};
+use crate::args::{AnimationFormatArg, OrderArg, PartArg, SettingsArgs};
 use crate::images::{self, Picture};
 use crate::paths::{self, Roots};
 use crate::progress::Reporter;
@@ -744,6 +744,8 @@ pub struct ExportJob<'a> {
     pub format: ExportFormat,
     pub parts: &'a [PartArg],
     pub alpha: LayerAlpha,
+    pub animation: AnimationFormatArg,
+    pub aligned: bool,
     pub dir: &'a Path,
     pub name: Option<&'a str>,
     pub overwrite: bool,
@@ -781,7 +783,7 @@ pub fn export(
         PartArg::Project => dir.join(format!("{stem}.{}", stackrr_app::project::EXTENSION)),
         PartArg::Depth => dir.join(format!("{stem}_depth.tif")),
         PartArg::Layers => dir.join(format!("{stem}_layers")),
-        PartArg::Animation => dir.join(format!("{stem}_animation.webp")),
+        PartArg::Animation => dir.join(format!("{stem}_animation.{}", job.animation.extension())),
         PartArg::Transforms => dir.join(format!("{stem}_transforms.json")),
     };
     let mut parts: Vec<PartArg> = Vec::new();
@@ -850,7 +852,7 @@ pub fn export(
                 frames_export().write_layers(&roots.writable(&path)?, |_| ())?;
             }
             PartArg::Animation => {
-                frames_export().write_animation(&path, |_| ())?;
+                frames_export().write_animation(&path, job.aligned, |_| ())?;
             }
             PartArg::Transforms => stackrr_io::transforms::save_transforms(&path, &out.files, &out.result.transforms)?,
         }

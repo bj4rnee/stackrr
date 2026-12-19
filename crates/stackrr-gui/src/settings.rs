@@ -10,6 +10,34 @@ pub enum Layout {
     Stacked,
 }
 
+/// Format of the animation through the frames.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AnimationFormat {
+    WebP,
+    Mp4,
+    Gif,
+}
+
+impl AnimationFormat {
+    pub const ALL: [Self; 3] = [Self::WebP, Self::Mp4, Self::Gif];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::WebP => "WebP",
+            Self::Mp4 => "MP4",
+            Self::Gif => "GIF",
+        }
+    }
+
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::WebP => "webp",
+            Self::Mp4 => "mp4",
+            Self::Gif => "gif",
+        }
+    }
+}
+
 /// Version of the stored preferences, raised when a changed default should reach existing users.
 const PREFS_VERSION: u32 = 2;
 
@@ -29,6 +57,9 @@ pub struct Prefs {
     pub sources_height: f32,
     pub sort: SortOrder,
     pub layer_alpha: LayerAlpha,
+    pub animation_format: AnimationFormat,
+    /// Animation frames aligned like output or as shot.
+    pub animation_aligned: bool,
     pub stack: StackSettings,
 }
 
@@ -46,6 +77,8 @@ impl Default for Prefs {
             sources_height: 300.0,
             sort: SortOrder::Name,
             layer_alpha: LayerAlpha::Pyramid,
+            animation_format: AnimationFormat::WebP,
+            animation_aligned: true,
             stack: StackSettings::default(),
         }
     }
@@ -145,6 +178,7 @@ mod tests {
         );
         let p = load(&v054).expect("preferences of 0.5.4");
         assert_eq!(shown(&p), "2 2600 Stacked true false Some(\"/Volumes/Fotos/2026 M\u{e4}rz\") Png16 DngLinear 412.5 CaptureTime Regions");
+        assert_eq!((p.animation_format, p.animation_aligned), (AnimationFormat::WebP, true));
         let limits = Limits { horizontal: 8.5, vertical: 7.5, rotation: 0.0, scale: 5.0, brightness: false };
         let stack = StackSettings {
             method: stackrr_core::Method::D,

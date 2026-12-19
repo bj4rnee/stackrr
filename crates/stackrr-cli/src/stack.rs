@@ -143,9 +143,12 @@ pub struct Args {
     /// tif or png
     #[arg(long, default_value = "tif")]
     layer_format: String,
-    /// Write an animation of the aligned frames and the result (.webp, or .gif for older viewers)
+    /// Write an animation of the aligned frames and the result (.webp, .mp4, or .gif)
     #[arg(long)]
     animation_out: Option<PathBuf>,
+    /// Show the frames of the animation as shot
+    #[arg(long)]
+    animation_unaligned: bool,
     /// Longer side of the animation in pixels
     #[arg(long, default_value_t = 1080)]
     animation_side: usize,
@@ -374,7 +377,11 @@ fn export_frames(
         eprintln!("  {} layers in {}", written.len(), dir.display());
     }
     if let Some(path) = &a.animation_out {
-        write_animation(path, n, frame, result, a.animation_side)?;
+        if a.animation_unaligned {
+            write_animation(path, n, |k| view.frame(&files[k], &Transform::zero()), result, a.animation_side)?;
+        } else {
+            write_animation(path, n, frame, result, a.animation_side)?;
+        }
         eprintln!("  animation: {}", path.display());
     }
     Ok(())
@@ -415,9 +422,9 @@ fn check_outputs(a: &Args, files: &[PathBuf], raw: bool) -> Result<()> {
         bail!("--depth-out {}: write .tif or .png", d.display());
     }
     if let Some(an) = &a.animation_out
-        && !matches!(ext(an).as_str(), "webp" | "gif")
+        && !matches!(ext(an).as_str(), "webp" | "mp4" | "gif")
     {
-        bail!("--animation-out {}: write .webp or .gif", an.display());
+        bail!("--animation-out {}: write .webp, .mp4 or .gif", an.display());
     }
     if a.layers_out.is_some() && !matches!(a.layer_format.as_str(), "tif" | "png") {
         bail!("--layer-format {}: tif or png", a.layer_format);

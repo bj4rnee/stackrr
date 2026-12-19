@@ -5,7 +5,7 @@ use crate::menu::Command;
 use crate::outputs::{Output, Shown};
 use crate::retouch::Tool;
 use crate::session::SourceState;
-use crate::settings::{ExportFormat, StackSettings};
+use crate::settings::{AnimationFormat, ExportFormat, StackSettings};
 use crate::theme;
 use crate::viewer::FULL_UV;
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, Sense, Slider, Ui, vec2};
@@ -642,13 +642,46 @@ fn export(app: &mut App, ui: &mut Ui) {
     {
         app.dialogs.request(Request::open(Purpose::SaveLayers(id)));
     }
+    ui.add_space(10.0);
+    section(ui, "Animation");
+    let format = &mut app.prefs.animation_format;
+    ui.horizontal(|ui| {
+        ui.add_sized(vec2(76.0, 20.0), egui::Label::new("Format"));
+        ui.name_inputs("Animation format", |ui| {
+            egui::ComboBox::from_id_salt("animation-format").selected_text(format.label()).width(ui.available_width()).show_ui(ui, |ui| {
+                for f in AnimationFormat::ALL {
+                    ui.selectable_value(format, f, f.label());
+                }
+            })
+        });
+    });
+    ui.add_space(2.0);
+    notes(ui, animation_notes(*format));
+    let aligned =
+        app.outputs.iter().find(|o| o.id == id).is_some_and(|o| o.settings.align && o.done().is_some_and(|d| !d.result.transforms.is_empty()));
+    if aligned {
+        ui.add_space(4.0);
+        check_row(ui, &mut app.prefs.animation_aligned, "Aligned frames")
+            .on_hover_text("Off shows the frames as shot. The result is shown at the end.");
+    }
+    ui.add_space(4.0);
     if ui
         .add(egui::Button::new(icons::with_label(Icon::Film, "Save animation…")).min_size(full))
-        .on_hover_text("Steps through the aligned frames, then shows the result. WebP or GIF, 1080 px.")
+        .on_hover_text("Steps through the frames, then shows the result. 1080 px.")
         .clicked()
     {
         let Some(o) = app.outputs.iter().find(|o| o.id == id) else { return };
-        app.dialogs.request(Request::save(Purpose::SaveAnimation(id), default_name(o, "webp", "_animation"), ("Animation", &["webp", "gif"])));
+        let f = app.prefs.animation_format;
+        app.dialogs.request(Request::save(Purpose::SaveAnimation(id), default_name(o, f.extension(), "_animation"), (f.label(), &[f.extension()])));
+    }
+}
+
+/// What each animation format is good for, under its menu.
+fn animation_notes(format: AnimationFormat) -> &'static [&'static str] {
+    match format {
+        AnimationFormat::WebP => &["Loops, small files for the web"],
+        AnimationFormat::Mp4 => &["H.264 video", "For video editors and YouTube"],
+        AnimationFormat::Gif => &["256 colors", "For old forums :)"],
     }
 }
 
@@ -686,10 +719,11 @@ pub fn save_frames(app: &mut App, id: usize, layers: Option<PathBuf>, animation:
     let Some(d) = o.done() else { return };
     let icc = app.session.as_ref().and_then(|s| s.icc.clone());
     let job = stackrr_app::export::FramesExport::new(&o.files, &o.settings, &d.result, &d.edits, d.raw.as_ref(), app.prefs.layer_alpha, icc);
+    let aligned = app.prefs.animation_aligned;
     let target = layers.clone().or_else(|| animation.clone()).unwrap_or_default();
     app.save(None, &target, move |progress| match (layers, animation) {
         (Some(dir), _) => job.write_layers(&dir, |f| progress.set(f)),
-        (None, Some(path)) => job.write_animation(&path, |f| progress.set(f)),
+        (None, Some(path)) => job.write_animation(&path, aligned, |f| progress.set(f)),
         (None, None) => anyhow::bail!("nothing to save"),
     });
 }

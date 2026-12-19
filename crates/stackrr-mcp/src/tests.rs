@@ -391,6 +391,11 @@ async fn every_part_of_an_output_can_be_written() {
         .collect();
     assert_eq!(names, ["fly.png", "fly_depth.tif", "fly_transforms.json", "fly_layers", "fly_animation.webp"], "{ex}");
     assert_eq!(ex["written"][3]["files"], N, "{ex}");
+    let video = json!({ "output": "o1", "dir": dir, "name": "fly", "parts": ["animation"], "animation_format": "mp4", "animation_aligned": false });
+    let (ex, _) = f.ok("export", video).await;
+    let mp4 = ex["written"][0]["path"].as_str().unwrap().to_string();
+    assert!(mp4.ends_with("fly_animation.mp4"), "{ex}");
+    assert_eq!(&std::fs::read(&mp4).unwrap()[4..8], b"ftyp");
     let escape = f.call("export", json!({ "output": "o1", "dir": dir, "name": "../../Stacks/x" })).await;
     assert_eq!(escape.is_error, Some(true));
 }

@@ -1,8 +1,10 @@
 //! 3D tab: stack's relief as a textured surface to turn with mouse. Option to display as red-cyan
 //! anaglyph. The relief is rendered from preview frames (`stackrr_core::relief`), the texture from
-//! the shown result.
+//! the shown result. Can be saved as PNG, drawn offscreen for larger size. Relief as GLB model.
 
 use crate::app::App;
+use crate::dialogs::{Purpose, Request};
+use crate::icons::{self, Icon};
 use crate::jobs::Cancel;
 use crate::outputs::{Output, Shown};
 use crate::theme;
@@ -12,6 +14,7 @@ use eframe::egui_wgpu::{self, CallbackResources, CallbackTrait, ScreenDescriptor
 use eframe::wgpu::{self, util::DeviceExt};
 use stackrr_core::relief::Relief;
 use stackrr_core::{Limits, Rect as Area};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -25,6 +28,10 @@ const MAX_ZOOM: f32 = 12.0;
 const TURN: f32 = 0.2;
 /// Angle between the two eyes of the anaglyph as seen from the middle of the relief, degrees.
 const EYES: f32 = 2.4;
+/// Longer side of a saved view, pixels.
+const SAVE_SIDE: u32 = 3000;
+/// Longer side of the grid in a saved model. Relief is smooth, the texture carries the detail.
+const GLB_SIDE: usize = 640;
 
 /// What a relief was measured from.
 #[derive(Clone, PartialEq)]
@@ -41,6 +48,9 @@ pub struct Key {
 pub struct Mesh {
     id: u64,
     vertices: Vec<[f32; 5]>,
+    /// Grid size.
+    w: usize,
+    h: usize,
     indices: Vec<u32>,
     pub frames: usize,
     /// Height over width of the covered area.
@@ -73,7 +83,7 @@ impl Mesh {
             }
         }
         let aspect = (r.area.y2 - r.area.y1) as f32 / (r.area.x2 - r.area.x1).max(1) as f32;
-        Self { id, vertices, indices, frames: r.frames, aspect, area: r.area, preview_w, near_first: r.near_first }
+        Self { id, vertices, w, h, indices, frames: r.frames, aspect, area: r.area, preview_w, near_first: r.near_first }
     }
 }
 
@@ -118,6 +128,10 @@ pub struct View3d {
     pan: Vec2,
     /// Output format of the wgpu renderer, `None` without one.
     pub target: Option<wgpu::TextureFormat>,
+    /// wgpu renderer for saving a view.
+    render: Option<egui_wgpu::RenderState>,
+    /// Width over height of a view when last shown.
+    aspect: f32,
 }
 
 impl Default for View3d {
@@ -141,13 +155,15 @@ impl Default for View3d {
             zoom: 1.0,
             pan: Vec2::ZERO,
             target: None,
+            render: None,
+            aspect: 1.5,
         }
     }
 }
 
 impl View3d {
-    pub fn new(target: Option<wgpu::TextureFormat>) -> Self {
-        Self { target, ..Default::default() }
+    pub fn new(render: Option<egui_wgpu::RenderState>) -> Self {
+        Self { target: render.as_ref().map(|r| r.target_format), render, ..Default::default() }
     }
 
     pub fn reset_view(&mut self) {
@@ -193,6 +209,27 @@ impl View3d {
     pub fn is_idle(&self) -> bool {
         self.running.is_none() && self.texture.is_none()
     }
+
+    /// Shader values for both eyes of the current view of `mesh`, turned `rock` degrees more.
+    fn uniforms(&self, mesh: &Mesh, uv: [f32; 4], aspect_view: f32, rock: f32) -> [Uniforms; 2] {
+        let swap = mesh.near_first == self.swap;
+        let camera = Camera { pitch: self.pitch, zoom: self.zoom, pan: self.pan, relief: self.depth as f32 / 100.0 };
+        let eyes = if self.anaglyph { [1.0, -1.0] } else { [0.0, 0.0] };
+        eyes.map(|e| {
+            let (mvp, light) = camera.uniforms(self.yaw + rock, e, mesh.aspect, aspect_view);
+            Uniforms {
+                mvp,
+                light,
+                shape: [mesh.aspect, camera.relief, if swap { 1.0 } else { 0.0 }, self.shading as f32 / 100.0],
+                uv,
+                mode: [if self.anaglyph && e > 0.0 { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
+            }
+        })
+    }
+}
+
+fn background() -> [f64; 4] {
+    theme::CANVAS.to_normalized_gamma_f32().map(|c| c as f64)
 }
 
 /// Sources, alignment and preview frames of what is shown, or why it cannot be measured.
@@ -439,22 +476,9 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect) {
     } else {
         0.0
     };
-    let swap = mesh.near_first == v.swap;
-    let camera = Camera { pitch: v.pitch, zoom: v.zoom, pan: v.pan, relief: v.depth as f32 / 100.0 };
-    let aspect_view = rect.width() / rect.height().max(1.0);
-    let eyes = if v.anaglyph { [1.0, -1.0] } else { [0.0, 0.0] };
-    let uniforms = eyes.map(|e| {
-        let (mvp, light) = camera.uniforms(v.yaw + rock, e, mesh.aspect, aspect_view);
-        Uniforms {
-            mvp,
-            light,
-            shape: [mesh.aspect, camera.relief, if swap { 1.0 } else { 0.0 }, v.shading as f32 / 100.0],
-            uv,
-            mode: [if v.anaglyph && e > 0.0 { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
-        }
-    });
-    let bg = theme::CANVAS.to_normalized_gamma_f32();
-    let paint = Paint { mesh, texture, uniforms, anaglyph: v.anaglyph, rect, target, background: bg.map(|c| c as f64) };
+    v.aspect = rect.width() / rect.height().max(1.0);
+    let uniforms = v.uniforms(&mesh, uv, v.aspect, rock);
+    let paint = Paint { mesh, texture, uniforms, anaglyph: v.anaglyph, rect, target, background: background() };
     ui.painter().add(egui_wgpu::Callback::new_paint_callback(rect, paint));
 
     let caption = if v.anaglyph { "3D  |  red-cyan" } else { "3D" };
@@ -489,10 +513,207 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
     if ui.button("Reset view").on_hover_text(reset).clicked() {
         v.reset_view();
     }
+    let ready = why.is_none() && !v.busy() && v.error.is_none() && v.mesh.is_some() && v.render.is_some();
+    if ready {
+        ui.add_space(10.0);
+        crate::panels::section(ui, "Save");
+        let full = vec2(ui.available_width(), 30.0);
+        let mut purpose = None;
+        if ui
+            .add(egui::Button::new(icons::with_label(Icon::Image, "Save PNG…")).min_size(full))
+            .on_hover_text(format!("The view as shown, {SAVE_SIDE} px on the longer side. Red-cyan with Anaglyph on."))
+            .clicked()
+        {
+            purpose = Some((Purpose::SaveView, "png", "PNG"));
+        }
+        if ui
+            .add(egui::Button::new(icons::with_label(Icon::Box, "Save GLB…")).min_size(full))
+            .on_hover_text("Relief including image as a 3D model. Opens in Blender and web viewers.")
+            .clicked()
+        {
+            purpose = Some((Purpose::SaveModel, "glb", "GLB model"));
+        }
+        if let Some((purpose, ext, label)) = purpose {
+            app.dialogs.request(Request::save(purpose, file_name(app, ext), (label, &[ext])));
+        }
+    }
     ui.add_space(10.0);
     crate::panels::notes(ui, &["Drag or scroll to turn", "Pinch or wheel to zoom", "Right-drag to move", "Double-click to reset"]);
     ui.add_space(6.0);
     // crate::panels::notes(ui, &["Depth comes from the preview frames", "Areas that are never in focus get a guessed depth"]);
+}
+
+/// `<first frame>_<settings>_3d.<ext>`.
+fn file_name(app: &App, ext: &str) -> String {
+    let (files, settings) = match app.shown_output() {
+        Some(o) => (o.files.clone(), &o.settings),
+        None => {
+            let first = app.session.as_ref().and_then(|s| s.enabled_keys().first().and_then(|&k| s.position(k)).map(|i| s.sources[i].path.clone()));
+            (first.into_iter().collect(), &app.prefs.stack)
+        }
+    };
+    stackrr_app::export::default_name(&files, settings, ext, "_3d")
+}
+
+/// The relief, texture and texture coordinates of what the tab shows, if it is ready.
+struct Snapshot {
+    mesh: Arc<Mesh>,
+    texture: Arc<Texture>,
+    uv: [f32; 4],
+}
+
+fn snapshot(app: &mut App) -> Option<Snapshot> {
+    if !ensure_relief(app) {
+        return None;
+    }
+    let mesh = app.view3d.mesh.clone()?;
+    let texture = ensure_texture(app)?;
+    let full_w = app.session.as_ref().and_then(|s| s.full_size()).map_or(mesh.preview_w, |s| s.0);
+    let uv = shown_layer(app).map(|(l, _)| uv_transform(&mesh, l, full_w))?;
+    Some(Snapshot { mesh, texture, uv })
+}
+
+/// Size of a saved view with `aspect` (width over height).
+fn save_size(aspect: f32, max_side: u32) -> [u32; 2] {
+    let side = SAVE_SIDE.min(max_side) as f32;
+    let (w, h) = if aspect >= 1.0 { (side, side / aspect) } else { (side * aspect, side) };
+    [(w.round() as u32).max(16), (h.round() as u32).max(16)]
+}
+
+/// Save the view as shown, without the rocking, as a PNG.
+pub fn save_png(app: &mut App, path: PathBuf) {
+    let Some(snap) = snapshot(app) else { return app.notify("The 3D view is not ready", true) };
+    let v = &app.view3d;
+    let Some(render) = &v.render else { return };
+    let (device, queue, format) = (render.device.clone(), render.queue.clone(), render.target_format);
+    let size = save_size(v.aspect, device.limits().max_texture_dimension_2d);
+    let uniforms = v.uniforms(&snap.mesh, snap.uv, size[0] as f32 / size[1] as f32, 0.0);
+    let anaglyph = v.anaglyph;
+    app.save(None, &path.clone(), move |_| {
+        let rgb = capture(&device, &queue, format, &snap, &uniforms, anaglyph, size)?;
+        stackrr_io::write_atomic(&path, |f| {
+            use image::ImageEncoder;
+            image::codecs::png::PngEncoder::new(f).write_image(&rgb, size[0], size[1], image::ExtendedColorType::Rgb8)?;
+            Ok(())
+        })?;
+        Ok(path)
+    });
+}
+
+/// Draw the view offscreen at `size` and read it back as 8-bit RGB.
+fn capture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    format: wgpu::TextureFormat,
+    snap: &Snapshot,
+    uniforms: &[Uniforms; 2],
+    anaglyph: bool,
+    [w, h]: [u32; 2],
+) -> anyhow::Result<Vec<u8>> {
+    let mut gpu = Gpu::new(device, format);
+    gpu.upload(device, queue, &snap.mesh, &snap.texture);
+    for (buf, u) in gpu.uniforms.iter().zip(uniforms) {
+        queue.write_buffer(buf, 0, bytemuck::bytes_of(u));
+    }
+    gpu.target(device, [w, h]);
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("view3d save") });
+    gpu.draw(&mut encoder, anaglyph, background());
+    let Some(t) = &gpu.target else { anyhow::bail!("no render target") };
+    let row = (4 * w).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("view3d save"),
+        size: row as u64 * h as u64,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    encoder.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo { texture: &t.resolved_texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(h) },
+        },
+        wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+    );
+    let index = queue.submit([encoder.finish()]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+        let _ = tx.send(r);
+    });
+    device.poll(wgpu::PollType::Wait { submission_index: Some(index), timeout: None })?;
+    rx.recv()??;
+    let data = buffer.slice(..).get_mapped_range()?;
+    Ok(data.chunks(row as usize).flat_map(|r| r[..4 * w as usize].chunks(4).flat_map(|p| [p[0], p[1], p[2]])).collect())
+}
+
+/// The relief as the view draws it, on a grid of at most [`GLB_SIDE`] points a side.
+struct Model {
+    positions: Vec<[f32; 3]>,
+    normals: Vec<[f32; 3]>,
+    uvs: Vec<[f32; 2]>,
+    indices: Vec<u32>,
+}
+
+/// Positions and normals as in the vertex shader `vs`, `relief` the height over the width.
+fn model(mesh: &Mesh, uv: [f32; 4], relief: f32, swap: bool) -> Model {
+    let step = mesh.w.max(mesh.h).div_ceil(GLB_SIDE).max(1);
+    let axis = |n: usize| {
+        let mut v: Vec<usize> = (0..n).step_by(step).collect();
+        if v.last() != Some(&(n - 1)) {
+            v.push(n - 1);
+        }
+        v
+    };
+    let (xs, ys) = (axis(mesh.w), axis(mesh.h));
+    let (sign, a) = (if swap { -1.0 } else { 1.0 }, mesh.aspect);
+    let count = xs.len() * ys.len();
+    let mut m =
+        Model { positions: Vec::with_capacity(count), normals: Vec::with_capacity(count), uvs: Vec::with_capacity(count), indices: Vec::new() };
+    for &y in &ys {
+        for &x in &xs {
+            let [gx, gy, d, sx, sy] = mesh.vertices[y * mesh.w + x];
+            let near = if swap { 1.0 - d } else { d };
+            m.positions.push([gx - 0.5, (0.5 - gy) * a, (0.5 - near) * relief]);
+            let n = [relief * sign * sx, -relief * sign * sy / a, 1.0];
+            let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+            m.normals.push(n.map(|c| c / len));
+            m.uvs.push([gx * uv[0] + uv[2], gy * uv[1] + uv[3]]);
+        }
+    }
+    let nx = xs.len() as u32;
+    for j in 0..ys.len().saturating_sub(1) as u32 {
+        for i in 0..nx.saturating_sub(1) {
+            let k = j * nx + i;
+            let (r, b) = (k + 1, k + nx);
+            m.indices.extend_from_slice(&[k, b, r, r, b, b + 1]);
+        }
+    }
+    m
+}
+
+/// Save the relief with the shown image as a GLB model, at the depth and orientation shown.
+pub fn save_glb(app: &mut App, path: PathBuf) {
+    let Some(snap) = snapshot(app) else { return app.notify("The 3D view is not ready", true) };
+    let v = &app.view3d;
+    let (relief, swap) = (v.depth as f32 / 100.0, snap.mesh.near_first == v.swap);
+    let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    app.save(None, &path.clone(), move |_| {
+        let m = model(&snap.mesh, snap.uv, relief, swap);
+        let level = &snap.texture.levels[0];
+        let [w, h] = level.resolution();
+        let rgb: Vec<u8> = level.pixels().iter().flat_map(|c| [c.r(), c.g(), c.b()]).collect();
+        let mesh = stackrr_io::glb::TexturedMesh {
+            positions: &m.positions,
+            normals: &m.normals,
+            uvs: &m.uvs,
+            indices: &m.indices,
+            rgb: &rgb,
+            w,
+            h,
+            name: &name,
+        };
+        stackrr_io::glb::save_glb(&mesh, &path)?;
+        Ok(path)
+    });
 }
 
 /// One frame of the 3D view, drawn offscreen with multisampling and copied into egui's pass.
@@ -509,6 +730,7 @@ struct Paint {
 struct Target {
     size: [u32; 2],
     msaa: wgpu::TextureView,
+    resolved_texture: wgpu::Texture,
     resolved: wgpu::TextureView,
     depth: wgpu::TextureView,
     blit: wgpu::BindGroup,
@@ -712,33 +934,33 @@ impl Gpu {
         Self { layout, surface, blit_layout, blit, uniforms, sampler, blit_sampler, mesh: None, texture: None, target: None }
     }
 
-    fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, p: &Paint) {
-        if self.mesh.as_ref().is_none_or(|m| m.0 != p.mesh.id) {
+    fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, mesh: &Mesh, texture: &Texture) {
+        if self.mesh.as_ref().is_none_or(|m| m.0 != mesh.id) {
             let v = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("view3d vertices"),
-                contents: bytemuck::cast_slice(&p.mesh.vertices),
+                contents: bytemuck::cast_slice(&mesh.vertices),
                 usage: wgpu::BufferUsages::VERTEX,
             });
             let i = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("view3d indices"),
-                contents: bytemuck::cast_slice(&p.mesh.indices),
+                contents: bytemuck::cast_slice(&mesh.indices),
                 usage: wgpu::BufferUsages::INDEX,
             });
-            self.mesh = Some((p.mesh.id, v, i, p.mesh.indices.len() as u32));
+            self.mesh = Some((mesh.id, v, i, mesh.indices.len() as u32));
         }
-        if self.texture.as_ref().is_none_or(|t| t.0 != p.texture.id) {
-            let [w, h] = p.texture.levels[0].resolution();
+        if self.texture.as_ref().is_none_or(|t| t.0 != texture.id) {
+            let [w, h] = texture.levels[0].resolution();
             let tex = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("view3d texture"),
                 size: wgpu::Extent3d { width: w as u32, height: h as u32, depth_or_array_layers: 1 },
-                mip_level_count: p.texture.levels.len() as u32,
+                mip_level_count: texture.levels.len() as u32,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
             });
-            for (k, level) in p.texture.levels.iter().enumerate() {
+            for (k, level) in texture.levels.iter().enumerate() {
                 let [lw, lh] = level.resolution();
                 queue.write_texture(
                     wgpu::TexelCopyTextureInfo { texture: &tex, mip_level: k as u32, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
@@ -759,33 +981,67 @@ impl Gpu {
                     ],
                 })
             });
-            self.texture = Some((p.texture.id, groups));
+            self.texture = Some((texture.id, groups));
+        }
+    }
+
+    /// Draw the uploaded mesh into the target, both eyes for an anaglyph.
+    fn draw(&self, encoder: &mut wgpu::CommandEncoder, anaglyph: bool, background: [f64; 4]) {
+        let (Some(t), Some((_, vb, ib, count)), Some((_, groups))) = (&self.target, &self.mesh, &self.texture) else { return };
+        let [r, g, b, a] = background;
+        let passes: &[(usize, usize)] = if anaglyph { &[(1, 0), (2, 1)] } else { &[(0, 0)] };
+        for (k, &(pipeline, eye)) in passes.iter().enumerate() {
+            let first = k == 0;
+            let last = k + 1 == passes.len();
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("view3d"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &t.msaa,
+                    depth_slice: None,
+                    resolve_target: last.then_some(&t.resolved),
+                    ops: wgpu::Operations {
+                        load: if first { wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a }) } else { wgpu::LoadOp::Load },
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &t.depth,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.surface[pipeline]);
+            pass.set_bind_group(0, &groups[eye], &[]);
+            pass.set_vertex_buffer(0, vb.slice(..));
+            pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..*count, 0, 0..1);
         }
     }
 
     fn target(&mut self, device: &wgpu::Device, size: [u32; 2]) -> &Target {
         if self.target.as_ref().is_none_or(|t| t.size != size) {
-            let make = |label, format, samples, usage| {
-                device
-                    .create_texture(&wgpu::TextureDescriptor {
-                        label: Some(label),
-                        size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
-                        mip_level_count: 1,
-                        sample_count: samples,
-                        dimension: wgpu::TextureDimension::D2,
-                        format,
-                        usage,
-                        view_formats: &[],
-                    })
-                    .create_view(&Default::default())
+            let texture = |label, format, samples, usage| {
+                device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: samples,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage,
+                    view_formats: &[],
+                })
             };
+            let make = |label, format, samples, usage| texture(label, format, samples, usage).create_view(&Default::default());
             let msaa = make("view3d msaa", wgpu::TextureFormat::Rgba8Unorm, MSAA, wgpu::TextureUsages::RENDER_ATTACHMENT);
-            let resolved = make(
+            let resolved_texture = texture(
                 "view3d resolved",
                 wgpu::TextureFormat::Rgba8Unorm,
                 1,
-                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
             );
+            let resolved = resolved_texture.create_view(&Default::default());
             let depth = make("view3d depth", wgpu::TextureFormat::Depth32Float, MSAA, wgpu::TextureUsages::RENDER_ATTACHMENT);
             let blit = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("view3d blit"),
@@ -795,7 +1051,7 @@ impl Gpu {
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.blit_sampler) },
                 ],
             });
-            self.target = Some(Target { size, msaa, resolved, depth, blit });
+            self.target = Some(Target { size, msaa, resolved_texture, resolved, depth, blit });
         }
         self.target.as_ref().unwrap()
     }
@@ -827,7 +1083,7 @@ impl CallbackTrait for Paint {
             resources.insert(Gpu::new(device, self.target));
         }
         let gpu: &mut Gpu = resources.get_mut().unwrap();
-        gpu.upload(device, queue, self);
+        gpu.upload(device, queue, &self.mesh, &self.texture);
         for (buf, u) in gpu.uniforms.iter().zip(&self.uniforms) {
             queue.write_buffer(buf, 0, bytemuck::bytes_of(u));
         }
@@ -835,36 +1091,7 @@ impl CallbackTrait for Paint {
         let px = |a: f32, b: f32| ((b * ppp).round() - (a * ppp).round()).max(1.0) as u32;
         let size = [px(self.rect.min.x, self.rect.max.x), px(self.rect.min.y, self.rect.max.y)];
         gpu.target(device, size);
-        let (Some(t), Some((_, vb, ib, count)), Some((_, groups))) = (&gpu.target, &gpu.mesh, &gpu.texture) else { return Vec::new() };
-        let [r, g, b, a] = self.background;
-        let passes: &[(usize, usize)] = if self.anaglyph { &[(1, 0), (2, 1)] } else { &[(0, 0)] };
-        for (k, &(pipeline, eye)) in passes.iter().enumerate() {
-            let first = k == 0;
-            let last = k + 1 == passes.len();
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("view3d"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &t.msaa,
-                    depth_slice: None,
-                    resolve_target: last.then_some(&t.resolved),
-                    ops: wgpu::Operations {
-                        load: if first { wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a }) } else { wgpu::LoadOp::Load },
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &t.depth,
-                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
-                    stencil_ops: None,
-                }),
-                ..Default::default()
-            });
-            pass.set_pipeline(&gpu.surface[pipeline]);
-            pass.set_bind_group(0, &groups[eye], &[]);
-            pass.set_vertex_buffer(0, vb.slice(..));
-            pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..*count, 0, 0..1);
-        }
+        gpu.draw(encoder, self.anaglyph, self.background);
         Vec::new()
     }
 
@@ -874,5 +1101,54 @@ impl CallbackTrait for Paint {
         pass.set_pipeline(&gpu.blit);
         pass.set_bind_group(0, &t.blit, &[]);
         pass.draw(0..3, 0..1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A ramp from near on the left to far on the right, `w × h` grid points.
+    fn ramp(w: usize, h: usize) -> Mesh {
+        let depth = (0..w * h).map(|i| (i % w) as f32 / (w - 1) as f32 * 4.0).collect();
+        let r = Relief { depth, w, h, frames: 5, area: Area { x1: 0, y1: 0, x2: 2 * w as i32, y2: 2 * h as i32 }, near_first: true };
+        Mesh::new(1, &r, 2 * w)
+    }
+
+    #[test]
+    fn model_follows_the_shader() {
+        let m = model(&ramp(5, 3), [1.0, 1.0, 0.0, 0.0], 0.3, false);
+        assert_eq!((m.positions.len(), m.indices.len()), (15, 4 * 2 * 6));
+        // corners: left edge nearest, right edge farthest, y up, height over width 0.6
+        assert_eq!(m.positions[0], [-0.5, 0.3, 0.15]);
+        let last = m.positions[14];
+        assert!((last[0] - 0.5).abs() < 1e-6 && (last[1] + 0.3).abs() < 1e-6 && (last[2] + 0.15).abs() < 1e-6, "{last:?}");
+        // the surface falls away to the right, so normals lean right, and triangles face them
+        for (t, n) in m.indices.chunks(3).zip(m.indices.chunks(3).map(|t| m.normals[t[0] as usize])) {
+            let [a, b, c] = [0, 1, 2].map(|k| m.positions[t[k] as usize]);
+            let (u, v) = ([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [c[0] - a[0], c[1] - a[1], c[2] - a[2]]);
+            let face = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+            assert!(face[0] * n[0] + face[1] * n[1] + face[2] * n[2] > 0.0);
+            assert!(n[0] > 0.0);
+        }
+        assert_eq!((m.uvs[0], m.uvs[14]), ([0.0, 0.0], [1.0, 1.0]));
+    }
+
+    #[test]
+    fn model_grid_keeps_the_edges() {
+        let m = model(&ramp(GLB_SIDE + 3, 4), [1.0; 4], 0.3, true);
+        // every second column and the last one
+        let cols = GLB_SIDE.div_ceil(2) + 2;
+        assert_eq!(m.positions.len(), cols * 3);
+        assert_eq!(m.positions[cols - 1][0], 0.5);
+        // swapped: the left edge is now the far one
+        assert!(m.positions[0][2] < 0.0);
+    }
+
+    #[test]
+    fn saved_view_keeps_the_aspect() {
+        assert_eq!(save_size(1.5, 8192), [3000, 2000]);
+        assert_eq!(save_size(0.5, 8192), [1500, 3000]);
+        assert_eq!(save_size(2.0, 2048), [2048, 1024]);
     }
 }

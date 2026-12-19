@@ -603,6 +603,8 @@ impl Server {
                     format,
                     parts: &parts,
                     alpha: a.layer_alpha.map_or(stackrr_core::depth::LayerAlpha::Pyramid, Into::into),
+                    animation: a.animation_format.unwrap_or_default(),
+                    aligned: a.animation_aligned.unwrap_or(true),
                     dir: &dir,
                     name: a.name.as_deref(),
                     overwrite: a.overwrite.unwrap_or(false),

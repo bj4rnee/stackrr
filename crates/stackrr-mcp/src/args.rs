@@ -396,10 +396,32 @@ pub enum PartArg {
     Depth,
     /// The aligned frames as 16-bit TIFF layers in a folder, for retouching in an editor
     Layers,
-    /// A WebP animation through the aligned frames
+    /// An animation through the aligned frames, then the result
     Animation,
     /// The alignment of every frame as JSON
     Transforms,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum AnimationFormatArg {
+    /// Animated WebP, loops, for the web
+    #[default]
+    Webp,
+    /// H.264 video, for video editors
+    Mp4,
+    /// GIF, 256 colors
+    Gif,
+}
+
+impl AnimationFormatArg {
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Webp => "webp",
+            Self::Mp4 => "mp4",
+            Self::Gif => "gif",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
@@ -433,6 +455,10 @@ pub struct ExportArgs {
     pub parts: Option<Vec<PartArg>>,
     /// Layers: their transparency, default pyramid
     pub layer_alpha: Option<LayerAlphaArg>,
+    /// Animation: its format, default webp
+    pub animation_format: Option<AnimationFormatArg>,
+    /// Animation: frames aligned like the output, default true. False shows them as shot.
+    pub animation_aligned: Option<bool>,
     /// Folder to write to. Default: <output folder>/<capture date>/<stack name>
     pub dir: Option<String>,
     /// File name, default <first frame>_<settings>

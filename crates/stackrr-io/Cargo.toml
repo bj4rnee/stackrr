@@ -19,6 +19,8 @@ image.workspace = true
 imagequant = "4.4"
 kamadak-exif.workspace = true
 libwebp-sys = "0.14"
+# H.264 for MP4 animations (Ciscos OpenH264, bundled source built with cc)
+openh264-sys2 = "0.9.10"
 rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true

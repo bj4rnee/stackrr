@@ -145,7 +145,7 @@ The agent reads camera cards and the directories you name with `--allow`. It wri
   else? A [camera report](https://github.com/bj4rnee/stackrr/issues/new?template=camera_report.yml)
   helps a lot, even when everything works
 - **Writes** TIFF (8 and 16 bit), PNG (16 bit), JPEG, DNG (mosaic or linear), 16-bit depth maps,
-  aligned layers and WebP or GIF animations
+  aligned layers, WebP, MP4 or GIF animations and 3D as PNG screenshot or GLB model
 
 
 ## Contributing
@@ -173,7 +173,8 @@ stackrr builds on great open source work:
 - [rawler](https://github.com/dnglab/dnglab) for raw decoding (LGPL-2.1)
 - [heifer](https://github.com/HarpeLm/Heifer) for HEIC decoding (MIT or Apache-2.0)
 - [egui](https://github.com/emilk/egui) for the interface (MIT or Apache-2.0)
-- [libwebp](https://chromium.googlesource.com/webm/libwebp) (BSD-3-Clause) and
+- [libwebp](https://chromium.googlesource.com/webm/libwebp) (BSD-3-Clause),
+  [OpenH264](https://github.com/cisco/openh264) (BSD-2-Clause) and
   [libimagequant](https://pngquant.org/lib) (GPL-3.0-or-later) for animations
 - [Lucide](https://lucide.dev) icons (ISC), kamadak-exif (BSD-2-Clause), moxcms (BSD-3-Clause or
   Apache-2.0) and [muda](https://github.com/tauri-apps/muda) for the macOS menu bar (MIT or

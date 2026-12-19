@@ -142,7 +142,7 @@ impl App {
             show_source_map: false,
             shortcut_list: Default::default(),
             text_editing: false,
-            view3d: View3d::new(cc.wgpu_render_state.as_ref().map(|r| r.target_format)),
+            view3d: View3d::new(cc.wgpu_render_state.clone()),
             #[cfg(not(target_os = "macos"))]
             about: Default::default(),
             status: None,
@@ -172,6 +172,17 @@ impl App {
     #[doc(hidden)]
     pub fn save_animation(&mut self, id: usize, path: PathBuf) {
         crate::panels::save_frames(self, id, None, Some(path));
+    }
+
+    /// 3D view written to `path` as if chosen in the save dialog: a model for `.glb`, else PNG. 
+    /// For UI tests.
+    #[doc(hidden)]
+    pub fn save_view3d(&mut self, path: PathBuf) {
+        if path.extension().is_some_and(|e| e == "glb") {
+            crate::view3d::save_glb(self, path);
+        } else {
+            crate::view3d::save_png(self, path);
+        }
     }
 
     /// Write `target` in the background, shown in the status bar until done. `output` is marked
@@ -241,6 +252,8 @@ impl App {
             Purpose::SaveTransforms(id) => crate::panels::save_transforms(self, id, paths[0].clone()),
             Purpose::SaveLayers(id) => crate::panels::save_frames(self, id, Some(paths[0].clone()), None),
             Purpose::SaveAnimation(id) => crate::panels::save_frames(self, id, None, Some(paths[0].clone())),
+            Purpose::SaveView => crate::view3d::save_png(self, paths[0].clone()),
+            Purpose::SaveModel => crate::view3d::save_glb(self, paths[0].clone()),
         }
     }
 

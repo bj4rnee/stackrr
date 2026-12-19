@@ -1,5 +1,6 @@
-//! Looping animations of RGB frames with their durations in milliseconds: animated WebP
-//! (libwebp) and GIF with a palette shared by all frames and dithering (imagequant).
+//! Animations of RGB frames with their durations in milliseconds: looping animated WebP (libwebp),
+//! looping GIF with a palette shared by all frames and dithering (imagequant), and H.264 MP4
+//! (`mp4.rs`).
 
 use crate::save::{to_u8, write_atomic};
 use anyhow::{Context, Result, bail, ensure};
@@ -13,7 +14,7 @@ use std::path::Path;
 /// Lossy WebP quality, 0 to 100.
 pub const WEBP_QUALITY: f32 = 95.0;
 
-/// Write `frames` as an animation. Format follows the extension (`.webp` or `.gif`).
+/// Write `frames` as an animation. Format follows the extension (`.webp`, `.mp4` or `.gif`).
 pub fn save_animation(frames: &[(Image, u32)], path: &Path) -> Result<()> {
     ensure!(!frames.is_empty(), "no frames");
     ensure!(frames.iter().all(|(f, _)| f.c == 3 && (f.w, f.h) == (frames[0].0.w, frames[0].0.h)), "frames differ in size");
@@ -23,7 +24,8 @@ pub fn save_animation(frames: &[(Image, u32)], path: &Path) -> Result<()> {
             write_atomic(path, |f| Ok(f.write_all(&bytes)?))
         }
         Some("gif") => save_gif(frames, path),
-        _ => bail!("unsupported animation format: {} (webp or gif)", path.display()),
+        Some("mp4") => crate::mp4::save_mp4(frames, path),
+        _ => bail!("unsupported animation format: {} (webp, mp4 or gif)", path.display()),
     }
 }
 

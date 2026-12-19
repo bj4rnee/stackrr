@@ -162,7 +162,7 @@ struct FramesRaw {
     edit: Arc<RawEdit>,
 }
 
-/// The aligned frames of an output as layers or as an animation.
+/// The frames of an output as layers or as an animation, aligned like output.
 pub struct FramesExport {
     files: Vec<PathBuf>,
     transforms: Vec<Transform>,
@@ -224,12 +224,13 @@ impl FramesExport {
         self.write(Some(dir), None, progress)
     }
 
-    /// Write an animation (.webp or .gif), `progress` gets the fraction of frames done.
-    pub fn write_animation(self, path: &Path, progress: impl Fn(f32) + Sync) -> Result<PathBuf> {
-        self.write(None, Some(path), progress)
+    /// Write an animation (.webp, .mp4 or .gif), `progress` gets the fraction of frames done.
+    /// `aligned` toggles whether the frames are aligned like the output.
+    pub fn write_animation(self, path: &Path, aligned: bool, progress: impl Fn(f32) + Sync) -> Result<PathBuf> {
+        self.write(None, Some((path, aligned)), progress)
     }
 
-    fn write(self, layers: Option<&Path>, animation: Option<&Path>, progress: impl Fn(f32) + Sync) -> Result<PathBuf> {
+    fn write(self, layers: Option<&Path>, animation: Option<(&Path, bool)>, progress: impl Fn(f32) + Sync) -> Result<PathBuf> {
         let view = match &self.raw {
             Some(r) => stackrr_raw::FrameView::Raw {
                 codec: &r.edit.codec,
@@ -249,8 +250,10 @@ impl FramesExport {
         };
         let n = self.files.len();
         let done = AtomicUsize::new(0);
+        let aligned = animation.is_none_or(|(_, a)| a);
         let frame = |k: usize| {
-            let f = view.frame(&self.files[k], &self.transforms.get(k).copied().unwrap_or_else(Transform::zero));
+            let t = self.transforms.get(k).copied().filter(|_| aligned).unwrap_or_else(Transform::zero);
+            let f = view.frame(&self.files[k], &t);
             progress((done.fetch_add(1, Ordering::Relaxed) + 1) as f32 / (n + 1) as f32);
             f
         };
@@ -262,7 +265,7 @@ impl FramesExport {
             stackrr_io::export::write_layers(dir, &self.stem, "tif", n, frame, alpha, &opts)?;
             return Ok(dir.to_path_buf());
         }
-        let path = animation.ok_or_else(|| anyhow!("nothing to save"))?;
+        let (path, _) = animation.ok_or_else(|| anyhow!("nothing to save"))?;
         stackrr_io::export::write_animation(path, n, frame, &result, 1080)?;
         Ok(path.to_path_buf())
     }
