@@ -39,7 +39,7 @@ skrifa = "0.49"
 [target.'cfg(target_os = "macos")'.dependencies]
 muda = { version = "0.22", default-features = false }
 objc2 = { version = "0.6", default-features = false, features = ["std"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSAppleEventDescriptor", "NSAppleEventManager", "NSNotification", "NSString", "NSURL"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSAppleEventDescriptor", "NSAppleEventManager", "NSArray", "NSNotification", "NSString", "NSURL"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSColor", "NSColorSpace", "NSResponder", "NSWindow", "objc2-core-foundation"] }
 
 [target.'cfg(windows)'.dependencies]

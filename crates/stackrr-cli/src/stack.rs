@@ -4,7 +4,7 @@ use stackrr_core::depth::{LayerAlpha, layer_alpha};
 use stackrr_core::resample::Kernel;
 use stackrr_core::resample::resize_to_u16;
 use stackrr_core::{Fixes, Image, Image16, Limits, Method, Params, Plane16, Prefetch, Progress, Rect, Stage, Transform, Warning, stack};
-use stackrr_io::export::{write_animation, write_layers};
+use stackrr_io::export::{write_animation, write_layers, write_model};
 use stackrr_io::transforms::{load_transforms, save_transforms};
 use stackrr_io::{SaveOptions, collect_inputs, is_raw_path, read_icc, read_metadata, save_gray16, save_image};
 use stackrr_raw::{DngOut, FileSource, FrameView, Look, RawMerge, RawStack, crop_rect, stack_raw};
@@ -67,6 +67,16 @@ enum DngArg {
     Mosaic,
     /// Demosaiced camera colors. Keeps more fine detail (and some raw viewers show it more accurately)
     Linear,
+}
+
+#[derive(Clone, Copy, ValueEnum, PartialEq)]
+enum NearArg {
+    /// Guessed from the magnification change along the stack
+    Auto,
+    /// The first frame is focused nearest
+    First,
+    /// The last frame is focused nearest
+    Last,
 }
 
 #[derive(Clone, Copy, ValueEnum, PartialEq)]
@@ -152,6 +162,15 @@ pub struct Args {
     /// Longer side of the animation in pixels
     #[arg(long, default_value_t = 1080)]
     animation_side: usize,
+    /// Write the relief with the result on it as a 3D model (.glb)
+    #[arg(long)]
+    glb_out: Option<PathBuf>,
+    /// Height of the model's relief in % of the image width, 0 to 100
+    #[arg(long, default_value_t = 30.0)]
+    glb_depth: f64,
+    /// The end of the stack focused nearest. Set it when the relief is inside out
+    #[arg(long, value_enum, default_value = "auto")]
+    glb_near: NearArg,
 }
 
 /// Progress on stderr: one line redrawn in place on a terminal and
@@ -247,7 +266,12 @@ fn software() -> String {
 }
 
 pub fn run(a: Args) -> Result<()> {
-    for (name, v, lo, hi) in [("radius", a.radius, 1.0, 50.0), ("smoothing", a.smoothing, 1.0, 10.0), ("feathering", a.feathering, 0.0, 10.0)] {
+    for (name, v, lo, hi) in [
+        ("radius", a.radius, 1.0, 50.0),
+        ("smoothing", a.smoothing, 1.0, 10.0),
+        ("feathering", a.feathering, 0.0, 10.0),
+        ("glb-depth", a.glb_depth, 0.0, 100.0),
+    ] {
         if !(lo..=hi).contains(&v) {
             bail!("--{name} {v} is outside {lo} to {hi}");
         }
@@ -342,14 +366,14 @@ fn run_raw(a: &Args, files: Vec<PathBuf>, mut p: Params, progress: &Report) -> R
     if let (Some(path), Some(d)) = (&a.depth_out, &s.depth) {
         save_gray16(d, path)?;
     }
-    if a.layers_out.is_some() || a.animation_out.is_some() {
+    if a.layers_out.is_some() || a.animation_out.is_some() || a.glb_out.is_some() {
         let view = FrameView::Raw { codec: &s.codec, defects: &s.defects, stacked: &s.raw, look, orientation: s.first.orientation() };
         export_frames(a, &files, &view, &s.transforms, s.depth.as_ref(), &developed()?, &p, &opts)?;
     }
     Ok(())
 }
 
-/// Layers and animation of the aligned frames, as requested.
+/// Layers, animation and 3D model of the aligned frames, as requested.
 #[allow(clippy::too_many_arguments)]
 fn export_frames(
     a: &Args,
@@ -383,6 +407,15 @@ fn export_frames(
             write_animation(path, n, frame, result, a.animation_side)?;
         }
         eprintln!("  animation: {}", path.display());
+    }
+    if let Some(path) = &a.glb_out {
+        let near_first = match a.glb_near {
+            NearArg::Auto => stackrr_core::relief::near_first(transforms),
+            NearArg::First => true,
+            NearArg::Last => false,
+        };
+        write_model(path, n, frame, result, a.glb_depth as f32 / 100.0, near_first)?;
+        eprintln!("  3D model: {}", path.display());
     }
     Ok(())
 }
@@ -426,11 +459,16 @@ fn check_outputs(a: &Args, files: &[PathBuf], raw: bool) -> Result<()> {
     {
         bail!("--animation-out {}: write .webp, .mp4 or .gif", an.display());
     }
+    if let Some(m) = &a.glb_out
+        && ext(m) != "glb"
+    {
+        bail!("--glb-out {}: write .glb", m.display());
+    }
     if a.layers_out.is_some() && !matches!(a.layer_format.as_str(), "tif" | "png") {
         bail!("--layer-format {}: tif or png", a.layer_format);
     }
     let sources: Vec<PathBuf> = files.iter().filter_map(|f| f.canonicalize().ok()).collect();
-    for p in [Some(&a.output), a.depth_out.as_ref(), a.transforms_out.as_ref(), a.animation_out.as_ref()].into_iter().flatten() {
+    for p in [Some(&a.output), a.depth_out.as_ref(), a.transforms_out.as_ref(), a.animation_out.as_ref(), a.glb_out.as_ref()].into_iter().flatten() {
         let dir = p.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
         if !dir.is_dir() {
             bail!("{}: the folder {} does not exist", p.display(), dir.display());

@@ -21,7 +21,7 @@ fn main() -> eframe::Result {
         wrong_program(cmd);
     }
     #[cfg(target_os = "macos")]
-    stackrr_gui::listen_for_finder();
+    stackrr_gui::listen_for_apple_events();
     eframe::run_native(
         "stackrr",
         stackrr_gui::native_options(),

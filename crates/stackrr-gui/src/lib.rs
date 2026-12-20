@@ -3,12 +3,12 @@
 #[cfg(not(target_os = "macos"))]
 mod about;
 mod app;
+#[cfg(target_os = "macos")]
+mod apple_events;
 mod assembly;
 mod canvas;
 mod dialogs;
 mod display;
-#[cfg(target_os = "macos")]
-mod finder;
 mod icons;
 mod jobs;
 mod menu;
@@ -16,7 +16,6 @@ mod menu;
 mod menubar;
 mod outputs;
 mod panels;
-mod project;
 mod raw_edit;
 mod retouch;
 mod session;
@@ -28,7 +27,7 @@ mod viewer;
 
 pub use app::{App, Mode};
 #[cfg(target_os = "macos")]
-pub use finder::listen as listen_for_finder;
+pub use apple_events::listen as listen_for_apple_events;
 pub use outputs::{OutputState, Shown};
 pub use retouch::Tool;
 pub use settings::Layout;

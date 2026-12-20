@@ -221,18 +221,20 @@ impl Jobs {
             .expect("worker thread");
     }
 
-    /// Load sources in the background; `files` is indexed by source key.
-    pub fn load(&self, session: u64, load: u64, files: Vec<PathBuf>, preview_side: usize, cancel: Cancel) {
+    /// Load sources in background. `files` is indexed by source key. A `look` measured by an
+    /// earlier load saves decoding the first raw again.
+    pub fn load(&self, session: u64, load: u64, files: Vec<PathBuf>, preview_side: usize, look: Option<Look>, cancel: Cancel) {
         let ctx = self.ctx.clone();
         self.spawn("load", move |tx| {
             use rayon::prelude::*;
-            let look = match files.first().filter(|f| stackrr_io::is_raw_path(f)) {
-                Some(f) => {
+            let look = match (look, files.first().filter(|f| stackrr_io::is_raw_path(f))) {
+                (Some(look), _) => look,
+                (None, Some(f)) => {
                     let look = stackrr_raw::decode(f).map(|r| stackrr_raw::camera_look(&r)).unwrap_or_default();
                     let _ = tx.send(Msg::Look { session, look });
                     look
                 }
-                None => Look::default(),
+                (None, None) => Look::default(),
             };
             files.par_iter().enumerate().for_each(|(key, path)| {
                 if cancel.is_cancelled() {
@@ -362,6 +364,15 @@ impl Jobs {
         });
         Saving { id, name, progress }
     }
+}
+
+/// Drop `x` on another thread after 100ms. Freeing buffers of a render or
+/// previews takes tens of ms, which would stall the window. Timeout because first frames after switch are busy.
+pub fn free_later(x: impl Send + 'static) {
+    let _ = std::thread::Builder::new().name("free".into()).spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        drop(x)
+    });
 }
 
 fn load_source(path: &std::path::Path, preview_side: usize, look: &Look) -> anyhow::Result<Loaded> {

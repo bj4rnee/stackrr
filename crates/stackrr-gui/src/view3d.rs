@@ -12,8 +12,9 @@ use crate::viewer::{self, Layer};
 use eframe::egui::{self, ColorImage, PointerButton, Rect, RichText, Sense, Ui, Vec2, vec2};
 use eframe::egui_wgpu::{self, CallbackResources, CallbackTrait, ScreenDescriptor};
 use eframe::wgpu::{self, util::DeviceExt};
+use stackrr_core::Limits;
+use stackrr_core::model;
 use stackrr_core::relief::Relief;
-use stackrr_core::{Limits, Rect as Area};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -30,8 +31,6 @@ const TURN: f32 = 0.2;
 const EYES: f32 = 2.4;
 /// Longer side of a saved view, pixels.
 const SAVE_SIDE: u32 = 3000;
-/// Longer side of the grid in a saved model. Relief is smooth, the texture carries the detail.
-const GLB_SIDE: usize = 640;
 
 /// What a relief was measured from.
 #[derive(Clone, PartialEq)]
@@ -43,47 +42,16 @@ pub struct Key {
     width: usize,
 }
 
-/// The relief as a grid mesh: per vertex the grid position in `0..=1`, the depth in `0..=1`
-/// (0 at the first frame) and its slope along both grid axes.
+/// A measured relief: its grid mesh, the job that measured it and the width of its preview frames.
 pub struct Mesh {
     id: u64,
-    vertices: Vec<[f32; 5]>,
-    /// Grid size.
-    w: usize,
-    h: usize,
-    indices: Vec<u32>,
-    pub frames: usize,
-    /// Height over width of the covered area.
-    aspect: f32,
-    /// Covered area in preview pixels, and the preview width.
-    area: Area,
+    pub grid: model::Mesh,
     preview_w: usize,
-    pub near_first: bool,
 }
 
 impl Mesh {
     pub fn new(id: u64, r: &Relief, preview_w: usize) -> Self {
-        let (w, h) = (r.w, r.h);
-        let last = (r.frames.max(2) - 1) as f32;
-        let d = |x: usize, y: usize| r.depth[y.min(h - 1) * w + x.min(w - 1)] / last;
-        let vertices = (0..w * h)
-            .map(|i| {
-                let (x, y) = (i % w, i / w);
-                let sx = (d(x + 1, y) - d(x.saturating_sub(1), y)) / ((x + 1).min(w - 1) - x.saturating_sub(1)).max(1) as f32 * (w - 1) as f32;
-                let sy = (d(x, y + 1) - d(x, y.saturating_sub(1))) / ((y + 1).min(h - 1) - y.saturating_sub(1)).max(1) as f32 * (h - 1) as f32;
-                [x as f32 / (w - 1).max(1) as f32, y as f32 / (h - 1).max(1) as f32, d(x, y), sx, sy]
-            })
-            .collect();
-        let mut indices = Vec::with_capacity((w - 1) * (h - 1) * 6);
-        for y in 0..h.saturating_sub(1) {
-            for x in 0..w.saturating_sub(1) {
-                let i = (y * w + x) as u32;
-                let (r, b) = (i + 1, i + w as u32);
-                indices.extend_from_slice(&[i, b, r, r, b, b + 1]);
-            }
-        }
-        let aspect = (r.area.y2 - r.area.y1) as f32 / (r.area.x2 - r.area.x1).max(1) as f32;
-        Self { id, vertices, w, h, indices, frames: r.frames, aspect, area: r.area, preview_w, near_first: r.near_first }
+        Self { id, grid: model::Mesh::new(r), preview_w }
     }
 }
 
@@ -212,15 +180,15 @@ impl View3d {
 
     /// Shader values for both eyes of the current view of `mesh`, turned `rock` degrees more.
     fn uniforms(&self, mesh: &Mesh, uv: [f32; 4], aspect_view: f32, rock: f32) -> [Uniforms; 2] {
-        let swap = mesh.near_first == self.swap;
+        let swap = mesh.grid.near_first == self.swap;
         let camera = Camera { pitch: self.pitch, zoom: self.zoom, pan: self.pan, relief: self.depth as f32 / 100.0 };
         let eyes = if self.anaglyph { [1.0, -1.0] } else { [0.0, 0.0] };
         eyes.map(|e| {
-            let (mvp, light) = camera.uniforms(self.yaw + rock, e, mesh.aspect, aspect_view);
+            let (mvp, light) = camera.uniforms(self.yaw + rock, e, mesh.grid.aspect, aspect_view);
             Uniforms {
                 mvp,
                 light,
-                shape: [mesh.aspect, camera.relief, if swap { 1.0 } else { 0.0 }, self.shading as f32 / 100.0],
+                shape: [mesh.grid.aspect, camera.relief, if swap { 1.0 } else { 0.0 }, self.shading as f32 / 100.0],
                 uv,
                 mode: [if self.anaglyph && e > 0.0 { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
             }
@@ -410,7 +378,7 @@ impl Camera {
 /// Texture coordinates of the grid: grid position `g` in `0..=1` maps to `g * scale + offset`.
 fn uv_transform(mesh: &Mesh, layer: &Layer, full_w: usize) -> [f32; 4] {
     let s = full_w as f32 / mesh.preview_w as f32;
-    let a = &mesh.area;
+    let a = &mesh.grid.area;
     let (aw, ah) = ((a.x2 - a.x1) as f32, (a.y2 - a.y1) as f32);
     let (tw, th) = (layer.scale * layer.size[0] as f32, layer.scale * layer.size[1] as f32);
     [aw * s / tw, ah * s / th, (a.x1 as f32 * s - layer.offset.x) / tw, (a.y1 as f32 * s - layer.offset.y) / th]
@@ -458,7 +426,7 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect) {
         v.pitch += d.y * TURN;
         ui.set_cursor_icon(egui::CursorIcon::Grabbing);
     } else if response.dragged_by(PointerButton::Secondary) || response.dragged_by(PointerButton::Middle) {
-        let units = 2.0 * (FOV_Y.to_radians() / 2.0).tan() * fit_distance(mesh.aspect, rect.width() / rect.height()) / v.zoom / rect.height();
+        let units = 2.0 * (FOV_Y.to_radians() / 2.0).tan() * fit_distance(mesh.grid.aspect, rect.width() / rect.height()) / v.zoom / rect.height();
         v.pan += vec2(response.drag_delta().x, -response.drag_delta().y) * units;
         ui.set_cursor_icon(egui::CursorIcon::Grabbing);
     } else if response.hovered() {
@@ -495,7 +463,7 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
         (_, _, Some(e), _) => format!("Failed: {e}"),
         (_, _, _, Some(m)) => {
             let t = v.elapsed.map(|e| format!("  |  {:.1} s", e.as_secs_f64())).unwrap_or_default();
-            format!("Depth from {} frames{t}", m.frames)
+            format!("Depth from {} frames{t}", m.grid.frames)
         }
         _ => String::new(),
     };
@@ -645,59 +613,14 @@ fn capture(
     Ok(data.chunks(row as usize).flat_map(|r| r[..4 * w as usize].chunks(4).flat_map(|p| [p[0], p[1], p[2]])).collect())
 }
 
-/// The relief as the view draws it, on a grid of at most [`GLB_SIDE`] points a side.
-struct Model {
-    positions: Vec<[f32; 3]>,
-    normals: Vec<[f32; 3]>,
-    uvs: Vec<[f32; 2]>,
-    indices: Vec<u32>,
-}
-
-/// Positions and normals as in the vertex shader `vs`, `relief` the height over the width.
-fn model(mesh: &Mesh, uv: [f32; 4], relief: f32, swap: bool) -> Model {
-    let step = mesh.w.max(mesh.h).div_ceil(GLB_SIDE).max(1);
-    let axis = |n: usize| {
-        let mut v: Vec<usize> = (0..n).step_by(step).collect();
-        if v.last() != Some(&(n - 1)) {
-            v.push(n - 1);
-        }
-        v
-    };
-    let (xs, ys) = (axis(mesh.w), axis(mesh.h));
-    let (sign, a) = (if swap { -1.0 } else { 1.0 }, mesh.aspect);
-    let count = xs.len() * ys.len();
-    let mut m =
-        Model { positions: Vec::with_capacity(count), normals: Vec::with_capacity(count), uvs: Vec::with_capacity(count), indices: Vec::new() };
-    for &y in &ys {
-        for &x in &xs {
-            let [gx, gy, d, sx, sy] = mesh.vertices[y * mesh.w + x];
-            let near = if swap { 1.0 - d } else { d };
-            m.positions.push([gx - 0.5, (0.5 - gy) * a, (0.5 - near) * relief]);
-            let n = [relief * sign * sx, -relief * sign * sy / a, 1.0];
-            let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
-            m.normals.push(n.map(|c| c / len));
-            m.uvs.push([gx * uv[0] + uv[2], gy * uv[1] + uv[3]]);
-        }
-    }
-    let nx = xs.len() as u32;
-    for j in 0..ys.len().saturating_sub(1) as u32 {
-        for i in 0..nx.saturating_sub(1) {
-            let k = j * nx + i;
-            let (r, b) = (k + 1, k + nx);
-            m.indices.extend_from_slice(&[k, b, r, r, b, b + 1]);
-        }
-    }
-    m
-}
-
 /// Save the relief with the shown image as a GLB model, at the depth and orientation shown.
 pub fn save_glb(app: &mut App, path: PathBuf) {
     let Some(snap) = snapshot(app) else { return app.notify("The 3D view is not ready", true) };
     let v = &app.view3d;
-    let (relief, swap) = (v.depth as f32 / 100.0, snap.mesh.near_first == v.swap);
+    let (relief, swap) = (v.depth as f32 / 100.0, snap.mesh.grid.near_first == v.swap);
     let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     app.save(None, &path.clone(), move |_| {
-        let m = model(&snap.mesh, snap.uv, relief, swap);
+        let m = snap.mesh.grid.model(snap.uv, relief, swap);
         let level = &snap.texture.levels[0];
         let [w, h] = level.resolution();
         let rgb: Vec<u8> = level.pixels().iter().flat_map(|c| [c.r(), c.g(), c.b()]).collect();
@@ -936,17 +859,18 @@ impl Gpu {
 
     fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, mesh: &Mesh, texture: &Texture) {
         if self.mesh.as_ref().is_none_or(|m| m.0 != mesh.id) {
+            let grid = &mesh.grid;
             let v = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("view3d vertices"),
-                contents: bytemuck::cast_slice(&mesh.vertices),
+                contents: bytemuck::cast_slice(&grid.vertices),
                 usage: wgpu::BufferUsages::VERTEX,
             });
             let i = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("view3d indices"),
-                contents: bytemuck::cast_slice(&mesh.indices),
+                contents: bytemuck::cast_slice(&grid.indices),
                 usage: wgpu::BufferUsages::INDEX,
             });
-            self.mesh = Some((mesh.id, v, i, mesh.indices.len() as u32));
+            self.mesh = Some((mesh.id, v, i, grid.indices.len() as u32));
         }
         if self.texture.as_ref().is_none_or(|t| t.0 != texture.id) {
             let [w, h] = texture.levels[0].resolution();
@@ -1107,43 +1031,6 @@ impl CallbackTrait for Paint {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A ramp from near on the left to far on the right, `w × h` grid points.
-    fn ramp(w: usize, h: usize) -> Mesh {
-        let depth = (0..w * h).map(|i| (i % w) as f32 / (w - 1) as f32 * 4.0).collect();
-        let r = Relief { depth, w, h, frames: 5, area: Area { x1: 0, y1: 0, x2: 2 * w as i32, y2: 2 * h as i32 }, near_first: true };
-        Mesh::new(1, &r, 2 * w)
-    }
-
-    #[test]
-    fn model_follows_the_shader() {
-        let m = model(&ramp(5, 3), [1.0, 1.0, 0.0, 0.0], 0.3, false);
-        assert_eq!((m.positions.len(), m.indices.len()), (15, 4 * 2 * 6));
-        // corners: left edge nearest, right edge farthest, y up, height over width 0.6
-        assert_eq!(m.positions[0], [-0.5, 0.3, 0.15]);
-        let last = m.positions[14];
-        assert!((last[0] - 0.5).abs() < 1e-6 && (last[1] + 0.3).abs() < 1e-6 && (last[2] + 0.15).abs() < 1e-6, "{last:?}");
-        // the surface falls away to the right, so normals lean right, and triangles face them
-        for (t, n) in m.indices.chunks(3).zip(m.indices.chunks(3).map(|t| m.normals[t[0] as usize])) {
-            let [a, b, c] = [0, 1, 2].map(|k| m.positions[t[k] as usize]);
-            let (u, v) = ([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [c[0] - a[0], c[1] - a[1], c[2] - a[2]]);
-            let face = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
-            assert!(face[0] * n[0] + face[1] * n[1] + face[2] * n[2] > 0.0);
-            assert!(n[0] > 0.0);
-        }
-        assert_eq!((m.uvs[0], m.uvs[14]), ([0.0, 0.0], [1.0, 1.0]));
-    }
-
-    #[test]
-    fn model_grid_keeps_the_edges() {
-        let m = model(&ramp(GLB_SIDE + 3, 4), [1.0; 4], 0.3, true);
-        // every second column and the last one
-        let cols = GLB_SIDE.div_ceil(2) + 2;
-        assert_eq!(m.positions.len(), cols * 3);
-        assert_eq!(m.positions[cols - 1][0], 0.5);
-        // swapped: the left edge is now the far one
-        assert!(m.positions[0][2] < 0.0);
-    }
 
     #[test]
     fn saved_view_keeps_the_aspect() {

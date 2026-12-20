@@ -11,6 +11,7 @@ pub mod focus;
 pub mod frame;
 pub mod image;
 pub mod metrics;
+pub mod model;
 pub mod params;
 pub mod progress;
 pub mod pyramid;

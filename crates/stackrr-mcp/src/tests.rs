@@ -381,7 +381,7 @@ async fn every_part_of_an_output_can_be_written() {
     f.ok("open_stack", json!({ "folder": f.path("Stacks/synthetic") })).await;
     f.ok("render", json!({ "stack": "s1", "settings": { "method": "b" } })).await;
     let dir = f.path("Pictures/parts");
-    let parts = json!(["image", "depth", "transforms", "layers", "animation"]);
+    let parts = json!(["image", "depth", "transforms", "layers", "animation", "model"]);
     let (ex, _) = f.ok("export", json!({ "output": "o1", "dir": dir, "name": "fly", "format": "png16", "parts": parts })).await;
     let names: Vec<String> = ex["written"]
         .as_array()
@@ -389,8 +389,13 @@ async fn every_part_of_an_output_can_be_written() {
         .iter()
         .map(|w| Path::new(w["path"].as_str().unwrap()).file_name().unwrap().to_string_lossy().into_owned())
         .collect();
-    assert_eq!(names, ["fly.png", "fly_depth.tif", "fly_transforms.json", "fly_layers", "fly_animation.webp"], "{ex}");
+    assert_eq!(names, ["fly.png", "fly_depth.tif", "fly_transforms.json", "fly_layers", "fly_animation.webp", "fly_3d.glb"], "{ex}");
     assert_eq!(ex["written"][3]["files"], N, "{ex}");
+    assert_eq!(&std::fs::read(ex["written"][5]["path"].as_str().unwrap()).unwrap()[..4], b"glTF");
+    let model = json!({ "output": "o1", "dir": dir, "name": "fly", "parts": ["model"], "model_depth": 150, "overwrite": true });
+    assert_eq!(f.call("export", model).await.is_error, Some(true));
+    let model = json!({ "output": "o1", "dir": dir, "name": "fly", "parts": ["model"], "model_depth": 50, "model_near": "last", "overwrite": true });
+    f.ok("export", model).await;
     let video = json!({ "output": "o1", "dir": dir, "name": "fly", "parts": ["animation"], "animation_format": "mp4", "animation_aligned": false });
     let (ex, _) = f.ok("export", video).await;
     let mp4 = ex["written"][0]["path"].as_str().unwrap().to_string();

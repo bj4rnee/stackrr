@@ -398,6 +398,8 @@ pub enum PartArg {
     Layers,
     /// An animation through the aligned frames, then the result
     Animation,
+    /// The relief of the stack with the result on it as a 3D model (GLB), for Blender and web viewers
+    Model,
     /// The alignment of every frame as JSON
     Transforms,
 }
@@ -420,6 +422,29 @@ impl AnimationFormatArg {
             Self::Webp => "webp",
             Self::Mp4 => "mp4",
             Self::Gif => "gif",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum NearArg {
+    /// Guessed from magnification change
+    #[default]
+    Auto,
+    /// first frame is focused nearest
+    First,
+    /// last frame is focused nearest
+    Last,
+}
+
+impl NearArg {
+    /// Whether the first frame is nearest, `None` to guess.
+    pub fn near_first(self) -> Option<bool> {
+        match self {
+            Self::Auto => None,
+            Self::First => Some(true),
+            Self::Last => Some(false),
         }
     }
 }
@@ -459,6 +484,10 @@ pub struct ExportArgs {
     pub animation_format: Option<AnimationFormatArg>,
     /// Animation: frames aligned like the output, default true. False shows them as shot.
     pub animation_aligned: Option<bool>,
+    /// Model: height of the relief in % of the image width, 0 to 100, default 30
+    pub model_depth: Option<f64>,
+    /// Model: the end of the stack focused nearest, default auto. Change when the relief is inside out
+    pub model_near: Option<NearArg>,
     /// Folder to write to. Default: <output folder>/<capture date>/<stack name>
     pub dir: Option<String>,
     /// File name, default <first frame>_<settings>

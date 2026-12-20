@@ -1,11 +1,11 @@
-//! Writing outputs: the result in every format with its edits, and the aligned frames as layers or
-//! an animation. The data is taken from the output first, so writing can run in the background.
+//! Writing outputs: the result in every format with its edits, and the aligned frames as layers, an
+//! animation or a 3D model. The data is taken from an output first, writing can run in the background.
 
 use crate::edits::Edits;
 use crate::raw_edit::RawEdit;
 use crate::render::Rendered;
 use crate::settings::{ExportFormat, StackSettings};
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, bail};
 use stackrr_core::depth::LayerAlpha;
 use stackrr_core::resample::{Kernel, resize_to_u16};
 use stackrr_core::{Image, Image16, Method, Plane16, Rect, Transform};
@@ -162,7 +162,16 @@ struct FramesRaw {
     edit: Arc<RawEdit>,
 }
 
-/// The frames of an output as layers or as an animation, aligned like output.
+/// What [`FramesExport`] writes.
+enum Target<'a> {
+    Layers(&'a Path),
+    /// An animation, with the frames aligned or as shot.
+    Animation(&'a Path, bool),
+    /// A 3D model: the relief's height over the width, the first frame in front or not.
+    Model(&'a Path, f32, Option<bool>),
+}
+
+/// The frames of an output as layers, an animation or a 3D model, aligned like output.
 pub struct FramesExport {
     files: Vec<PathBuf>,
     transforms: Vec<Transform>,
@@ -221,16 +230,23 @@ impl FramesExport {
 
     /// Write layers into `dir`, `progress` gets the fraction of frames done.
     pub fn write_layers(self, dir: &Path, progress: impl Fn(f32) + Sync) -> Result<PathBuf> {
-        self.write(Some(dir), None, progress)
+        self.write(Target::Layers(dir), progress)
     }
 
     /// Write an animation (.webp, .mp4 or .gif), `progress` gets the fraction of frames done.
     /// `aligned` toggles whether the frames are aligned like the output.
     pub fn write_animation(self, path: &Path, aligned: bool, progress: impl Fn(f32) + Sync) -> Result<PathBuf> {
-        self.write(None, Some((path, aligned)), progress)
+        self.write(Target::Animation(path, aligned), progress)
     }
 
-    fn write(self, layers: Option<&Path>, animation: Option<(&Path, bool)>, progress: impl Fn(f32) + Sync) -> Result<PathBuf> {
+    /// Write the relief with the result on it as a GLB model, `progress` gets the fraction of
+    /// frames done. `depth` is the relief's height over the width. `near_first` puts the first
+    /// frame in front, `None` guesses from the alignment.
+    pub fn write_model(self, path: &Path, depth: f32, near_first: Option<bool>, progress: impl Fn(f32) + Sync) -> Result<PathBuf> {
+        self.write(Target::Model(path, depth, near_first), progress)
+    }
+
+    fn write(self, target: Target, progress: impl Fn(f32) + Sync) -> Result<PathBuf> {
         let view = match &self.raw {
             Some(r) => stackrr_raw::FrameView::Raw {
                 codec: &r.edit.codec,
@@ -250,23 +266,32 @@ impl FramesExport {
         };
         let n = self.files.len();
         let done = AtomicUsize::new(0);
-        let aligned = animation.is_none_or(|(_, a)| a);
+        let aligned = !matches!(target, Target::Animation(_, false));
         let frame = |k: usize| {
             let t = self.transforms.get(k).copied().filter(|_| aligned).unwrap_or_else(Transform::zero);
             let f = view.frame(&self.files[k], &t);
             progress((done.fetch_add(1, Ordering::Relaxed) + 1) as f32 / (n + 1) as f32);
             f
         };
-        if let Some(dir) = layers {
-            let depth =
-                self.depth.map(|dm| if (dm.w, dm.h) == (result.w, result.h) { dm } else { resize_to_u16(&dm, result.w, result.h, Kernel::Triangle) });
-            let alpha = |k: usize| depth.as_ref().and_then(|dm| stackrr_core::depth::layer_alpha(dm, self.method, k, n, self.mode));
-            let opts = stackrr_io::SaveOptions { bits: 16, icc: self.icc.as_deref(), ..Default::default() };
-            stackrr_io::export::write_layers(dir, &self.stem, "tif", n, frame, alpha, &opts)?;
-            return Ok(dir.to_path_buf());
+        match target {
+            Target::Layers(dir) => {
+                let depth = self
+                    .depth
+                    .map(|dm| if (dm.w, dm.h) == (result.w, result.h) { dm } else { resize_to_u16(&dm, result.w, result.h, Kernel::Triangle) });
+                let alpha = |k: usize| depth.as_ref().and_then(|dm| stackrr_core::depth::layer_alpha(dm, self.method, k, n, self.mode));
+                let opts = stackrr_io::SaveOptions { bits: 16, icc: self.icc.as_deref(), ..Default::default() };
+                stackrr_io::export::write_layers(dir, &self.stem, "tif", n, frame, alpha, &opts)?;
+                Ok(dir.to_path_buf())
+            }
+            Target::Animation(path, _) => {
+                stackrr_io::export::write_animation(path, n, frame, &result, 1080)?;
+                Ok(path.to_path_buf())
+            }
+            Target::Model(path, depth, near_first) => {
+                let near_first = near_first.unwrap_or_else(|| stackrr_core::relief::near_first(&self.transforms));
+                stackrr_io::export::write_model(path, n, frame, &result, depth, near_first)?;
+                Ok(path.to_path_buf())
+            }
         }
-        let (path, _) = animation.ok_or_else(|| anyhow!("nothing to save"))?;
-        stackrr_io::export::write_animation(path, n, frame, &result, 1080)?;
-        Ok(path.to_path_buf())
     }
 }

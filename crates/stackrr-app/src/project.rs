@@ -13,7 +13,11 @@ pub const EXTENSION: &str = "stackrr";
 /// Outputs are rendered again when the project is opened.
 #[derive(Serialize, Deserialize)]
 pub struct Project {
+    /// Project file format version.
     pub version: u32,
+    /// stackrr version that saved the project, set by [`Project::save`].
+    #[serde(default)]
+    pub stackrr_version: String,
     /// In list order; paths relative to the project file where possible.
     pub sources: Vec<ProjectSource>,
     pub order: SortOrder,
@@ -54,10 +58,11 @@ fn relative_to(path: &Path, base: &Path) -> Option<PathBuf> {
 impl Project {
     /// A project of `sources` in the order given, with `settings` for new outputs.
     pub fn of(sources: Vec<ProjectSource>, settings: StackSettings, outputs: Vec<ProjectOutput>) -> Self {
-        Self { version: 1, sources, order: SortOrder::Name, reversed: false, selected: 0, settings, outputs }
+        Self { version: 1, stackrr_version: String::new(), sources, order: SortOrder::Name, reversed: false, selected: 0, settings, outputs }
     }
 
     pub fn save(mut self, path: &Path) -> Result<()> {
+        self.stackrr_version = env!("CARGO_PKG_VERSION").into();
         let dir = crate::paths::canonicalize(path.parent().unwrap_or(Path::new("."))).unwrap_or_default();
         for s in &mut self.sources {
             let abs = crate::paths::canonicalize(&s.path).unwrap_or_else(|_| s.path.clone());
@@ -172,6 +177,7 @@ mod tests {
         let deep_file = deep.join("p.stackrr");
         let project = |paths: &[&PathBuf]| Project {
             version: 1,
+            stackrr_version: String::new(),
             sources: paths.iter().map(|p| ProjectSource { path: p.to_path_buf(), enabled: true }).collect(),
             order: SortOrder::Name,
             reversed: false,
@@ -210,6 +216,28 @@ mod tests {
         assert!(p.sources[3].path.starts_with(&root), "{}", paths[3]);
         assert!(err.starts_with("None of the 4 source images of this project were found, for example /Volumes/SD/DCIM/100OMSYS/P1.ORF."), "{err}");
         assert!(err.contains("moved, renamed or deleted") && err.contains("another computer"), "{err}");
+    }
+
+    /// Saved projects name the version that wrote them. Projects without the field still open.
+    #[test]
+    fn projects_name_their_stackrr() {
+        let file = std::env::temp_dir().join(format!("stackrr-project-version-{}.stackrr", std::process::id()));
+        Project::of(Vec::new(), StackSettings::default(), Vec::new()).save(&file).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        let saved = Project::load(&file).unwrap().stackrr_version;
+        let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        json.as_object_mut().unwrap().remove("stackrr_version");
+        std::fs::write(&file, json.to_string()).unwrap();
+        let old = Project::load(&file).unwrap().stackrr_version;
+        json.as_object_mut().unwrap().insert("from_the_future".into(), serde_json::json!({"a": 1}));
+        std::fs::write(&file, json.to_string()).unwrap();
+        let newer = Project::load(&file).map(|_| ());
+        std::fs::remove_file(&file).unwrap();
+        let expected = format!("{{\n  \"version\": 1,\n  \"stackrr_version\": \"{}\",\n  \"sources\"", env!("CARGO_PKG_VERSION"));
+        assert!(text.starts_with(&expected), "{text}");
+        assert_eq!(saved, env!("CARGO_PKG_VERSION"));
+        assert_eq!(old, "");
+        assert!(newer.is_ok(), "{newer:?}");
     }
 
     /// A transform alignment never makes, such as a negative scale, is refused before anything warps by it.

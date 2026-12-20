@@ -3,16 +3,16 @@ use crate::dialogs::{Dialogs, Purpose, Request};
 use crate::icons::{self, Icon};
 use crate::jobs::{Cancel, Jobs, Msg, PreviewResult, RenderJob, SaveProgress, Saving};
 use crate::menu::{Command, Entry, MENUS};
-use crate::outputs::{self, Action, Done, LiveCard, Output, OutputState, Shown};
-use crate::project::{PendingOutput, Project, ProjectOutput, ProjectSource};
+use crate::outputs::{self, Action, Done, Output, OutputState, Shown, StackCard};
 use crate::raw_edit::RawEdit;
-use crate::retouch::{Brush, Edits};
+use crate::retouch::{Brush, Edits, StrokeRecord};
 use crate::session::{Session, Source, SourceState};
 use crate::settings::{Layout, Prefs, SortOrder, StackSettings};
 use crate::theme;
 use crate::view3d::View3d;
 use crate::viewer::{Layer, View};
 use eframe::egui::{self, Align, AtomExt, Frame, Key, KeyboardShortcut, Margin, RichText, TextureHandle, TextureOptions, Ui, vec2};
+use stackrr_app::project::{Project, ProjectOutput, ProjectSource};
 use stackrr_core::Transform;
 use stackrr_core::depth::frame_code;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -75,7 +75,10 @@ pub struct App {
     pub jobs: Jobs,
     pub dialogs: Dialogs,
     pub mode: Mode,
+    /// Active stack, the one with its previews loaded.
     pub session: Option<Session>,
+    /// Other open stacks.
+    pub parked: Vec<Session>,
     sessions: u64,
     pub outputs: Vec<Output>,
     next_output: usize,
@@ -98,10 +101,8 @@ pub struct App {
     /// Quitting asked for while saves were running or retouching unsaved: `Some(true)` once
     /// confirmed.
     quit: Option<bool>,
-    /// Outputs of an opened project, rendered once its sources are loaded.
-    pending_project: Vec<PendingOutput>,
-    /// Outputs to remove once confirmed, because some of them have unsaved retouching.
-    removing: Option<Vec<usize>>,
+    /// Outputs to remove once confirmed (unsaved changes), with the stack to close.
+    removing: Option<(Vec<usize>, Option<u64>)>,
     /// Output whose strokes are removed once confirmed.
     pub reverting: Option<usize>,
     /// A message that stays until it is dismissed: title and text.
@@ -131,6 +132,7 @@ impl App {
             dialogs: Dialogs::default(),
             mode: Mode::Stack,
             session: None,
+            parked: Vec::new(),
             sessions: 0,
             outputs: Vec::new(),
             next_output: 1,
@@ -150,7 +152,6 @@ impl App {
             saving: Vec::new(),
             saves: 0,
             quit: None,
-            pending_project: Vec::new(),
             removing: None,
             reverting: None,
             alert: None,
@@ -174,7 +175,7 @@ impl App {
         crate::panels::save_frames(self, id, None, Some(path));
     }
 
-    /// 3D view written to `path` as if chosen in the save dialog: a model for `.glb`, else PNG. 
+    /// 3D view written to `path` as if chosen in the save dialog: a model for `.glb`, else PNG.
     /// For UI tests.
     #[doc(hidden)]
     pub fn save_view3d(&mut self, path: PathBuf) {
@@ -196,46 +197,122 @@ impl App {
 
     pub fn open(&mut self, paths: Vec<PathBuf>) {
         if let [p] = paths.as_slice()
-            && p.extension().is_some_and(|e| e.eq_ignore_ascii_case(crate::project::EXTENSION))
+            && p.extension().is_some_and(|e| e.eq_ignore_ascii_case(stackrr_app::project::EXTENSION))
         {
             return self.open_project(p.clone());
         }
-        let files = match stackrr_io::collect_inputs(&paths) {
+        let Some(files) = self.stack_files(&paths) else { return };
+        self.mode = Mode::Stack;
+        // a stack opened again comes back as it was left
+        match self.session.iter().chain(&self.parked).find(|s| s.has_files(&files)) {
+            Some(s) => self.show_stack(s.id),
+            None => self.add_stack(files),
+        }
+    }
+
+    /// The files of a stack from opened `paths`, or `None` after saying why they can't be stacked.
+    fn stack_files(&mut self, paths: &[PathBuf]) -> Option<Vec<PathBuf>> {
+        let files = match stackrr_io::collect_inputs(paths) {
             Ok(f) => f,
-            Err(e) => return self.notify(format!("{e:#}"), true),
+            Err(e) => {
+                self.notify(format!("{e:#}"), true);
+                return None;
+            }
         };
         let raw = files.iter().filter(|f| stackrr_io::is_raw_path(f)).count();
         if raw > 0 && raw != files.len() {
-            return self.notify("Raws and other images can't be mixed in one stack", true);
+            self.notify("Raws and other images can't be mixed in one stack", true);
+            return None;
         }
         if raw > 0 && stackrr_raw::linear_dngs(&files).is_err() {
-            return self.notify("Linear DNGs and other raws can't be mixed in one stack", true);
+            self.notify("Linear DNGs and other raws can't be mixed in one stack", true);
+            return None;
         }
-        if let Some(old) = &self.session {
-            old.cancel.cancel();
-        }
+        Some(files)
+    }
+
+    /// Add a stack of `files` with the current settings and make it the active one.
+    fn add_stack(&mut self, files: Vec<PathBuf>) {
         if let Some(dir) = files[0].parent() {
             self.prefs.last_dir = Some(dir.to_path_buf());
         }
         self.sessions += 1;
-        let session = Session::new(self.sessions, files, self.prefs.sort);
-        self.jobs.load(session.id, session.load, session.files_by_key(), self.prefs.preview_side, session.cancel.clone());
-        self.title = window_title(&session);
-        self.session = Some(session);
-        self.live.result = None;
-        self.live.requested = None;
-        self.live.error = None;
-        self.pending_project.clear();
+        let session = Session::new(self.sessions, files, self.prefs.sort, self.prefs.stack.clone());
+        self.enter(session);
+        self.mode = Mode::Stack;
+    }
+
+    /// Make `s` the active stack: load its previews and use its settings.
+    fn enter(&mut self, mut s: Session) {
+        self.park();
+        s.reload();
+        let look = s.loaded_once.then_some(s.look);
+        self.jobs.load(s.id, s.load, s.files_by_key(), self.prefs.preview_side, look, s.cancel.clone());
+        self.prefs.stack = s.settings.clone();
+        self.title = window_title(&s);
+        self.session = Some(s);
+        self.reset_live();
         self.shown = Shown::Live;
         self.view.fit = true;
-        self.mode = Mode::Stack;
+    }
+
+    /// Move the active stack to the parked ones. Previews and finished renders are freed,
+    /// settings, transforms and strokes stay.
+    fn park(&mut self) {
+        let Some(mut s) = self.session.take() else { return };
+        s.settings = self.prefs.stack.clone();
+        let previews = s.unload();
+        let renders: Vec<OutputState> = self.outputs.iter_mut().filter(|o| o.session == s.id).filter_map(Output::unload).collect();
+        crate::jobs::free_later((previews, renders));
+        self.parked.push(s);
+        self.reset_live();
+    }
+
+    /// Forget the live preview. canceled when still runningand a late result is dropped.
+    fn reset_live(&mut self) {
+        if let Some((_, c)) = self.live.running.take() {
+            c.cancel();
+        }
+        self.live.generation += 1;
+        self.live.due = None;
+        self.live.requested = None;
+        if let Some(r) = self.live.result.take() {
+            crate::jobs::free_later(r);
+        }
+        self.live.error = None;
+    }
+
+    /// Make the stack `id` active and show its live preview.
+    pub fn show_stack(&mut self, id: u64) {
+        if self.session.as_ref().is_none_or(|s| s.id != id)
+            && let Some(i) = self.parked.iter().position(|s| s.id == id)
+        {
+            let s = self.parked.remove(i);
+            self.enter(s);
+        }
+        self.shown = Shown::Live;
+    }
+
+    /// Show live preview or output, making the output's stack active. Unloaded outputs render again.
+    pub fn show(&mut self, shown: Shown) {
+        if let Shown::Output(id) = shown {
+            let Some(o) = self.outputs.iter_mut().find(|o| o.id == id) else { return };
+            if matches!(o.state, OutputState::Unloaded) {
+                o.state = OutputState::Waiting;
+            }
+            let stack = o.session;
+            self.show_stack(stack);
+        }
+        self.shown = shown;
+        self.submit_waiting();
     }
 
     /// Load the previews again after the preview size changed. Outputs keep their sources.
     pub fn reload_previews(&mut self) {
         let Some(s) = &mut self.session else { return };
         s.reload();
-        self.jobs.load(s.id, s.load, s.files_by_key(), self.prefs.preview_side, s.cancel.clone());
+        let look = s.loaded_once.then_some(s.look);
+        self.jobs.load(s.id, s.load, s.files_by_key(), self.prefs.preview_side, look, s.cancel.clone());
     }
 
     pub fn open_dialog(&mut self, folder: bool) {
@@ -263,67 +340,92 @@ impl App {
             return self.notify("Select at least two input frames", true);
         }
         let keys = s.enabled_keys();
-        self.render_frames(self.prefs.stack.clone(), keys, None);
+        if let Some(id) = self.add_output(self.prefs.stack.clone(), keys, None, Vec::new()) {
+            self.shown = Shown::Output(id);
+            self.submit_waiting();
+        }
     }
 
-    /// Queue a render of the sources `keys`, with known transforms if given.
-    fn render_frames(&mut self, settings: StackSettings, keys: Vec<usize>, transforms: Option<Vec<Transform>>) -> Option<usize> {
-        let s = self.session.as_ref()?;
+    /// Add an output of the active stack's sources `keys`, rendered once the sources are known.
+    /// Transforms and strokes of an earlier render reproduce it.
+    fn add_output(
+        &mut self,
+        settings: StackSettings,
+        keys: Vec<usize>,
+        transforms: Option<Vec<Transform>>,
+        strokes: Vec<StrokeRecord>,
+    ) -> Option<usize> {
+        let s = self.session.as_mut()?;
         let files: Vec<PathBuf> = keys.iter().filter_map(|&k| s.position(k)).map(|i| s.sources[i].path.clone()).collect();
         if files.len() != keys.len() || files.len() < 2 {
             return None;
         }
         let id = self.next_output;
         self.next_output += 1;
-        let cancel = Cancel::default();
-        let assembly = self.live.assembly(&keys);
-        let mut params = settings.params();
-        params.transforms = transforms.clone();
-        self.jobs.render(RenderJob {
+        s.outputs += 1;
+        self.outputs.push(Output {
             id,
-            files: files.clone(),
-            raw: s.raw,
-            look: s.look,
-            params,
-            hot_pixels: settings.hot_pixels && s.raw,
-            raw_merge: settings.raw_merge(),
-            icc: s.icc.clone(),
-            cancel: cancel.clone(),
+            session: s.id,
+            number: s.outputs,
+            settings,
+            files,
+            frames: keys,
+            state: OutputState::Waiting,
+            saved: false,
+            cancel: Cancel::default(),
+            assembly: None,
+            restore: Some(strokes).filter(|s| !s.is_empty()),
+            transforms,
+            thumb: None,
         });
-        let (session, state) = (s.id, OutputState::Queued);
-        self.outputs.push(Output { id, session, settings, files, frames: keys, state, saved: false, cancel, assembly, restore: None, transforms });
-        self.shown = Shown::Output(id);
         Some(id)
     }
 
+    /// Queue renders of active stack's waiting outputs once its sources are known.
+    /// Outputs of checked frames also wait for their live preview (because render animation).
+    fn submit_waiting(&mut self) {
+        let Some(s) = self.session.as_ref().filter(|s| s.loaded_once) else { return };
+        let live = self.prefs.live && self.live.error.is_none();
+        let preview = self.live.result.as_ref().map(|l| l.keys.as_slice());
+        let checked: Vec<usize> = s.sources.iter().filter(|x| x.enabled && !matches!(x.state, SourceState::Failed(_))).map(|x| x.key).collect();
+        for o in self.outputs.iter_mut().filter(|o| o.session == s.id && matches!(o.state, OutputState::Waiting)) {
+            if live && checked == o.frames && preview != Some(o.frames.as_slice()) {
+                continue;
+            }
+            o.cancel = Cancel::default();
+            o.assembly = self.live.assembly(&o.frames);
+            let mut params = o.settings.params();
+            params.transforms = o.transforms.clone().filter(|t| !t.is_empty());
+            self.jobs.render(RenderJob {
+                id: o.id,
+                files: o.files.clone(),
+                raw: s.raw,
+                look: s.look,
+                params,
+                hot_pixels: o.settings.hot_pixels && s.raw,
+                raw_merge: o.settings.raw_merge(),
+                icc: s.icc.clone(),
+                cancel: o.cancel.clone(),
+            });
+            o.state = OutputState::Queued;
+        }
+    }
+
+    /// Save the active stack as a project: sources, settings and every output that renders again.
     pub fn save_project(&mut self, path: PathBuf) {
         let Some(s) = &self.session else { return };
-        let session = s.id;
-        let outputs = self
-            .outputs
-            .iter()
-            .filter(|o| o.session == s.id)
-            .filter_map(|o| {
-                let frames = o.frames.iter().filter_map(|&k| s.position(k)).collect();
-                // strokes of an opened project that are not painted yet, then the ones painted since
-                let waiting = o.restore.clone().unwrap_or_default();
-                let (transforms, strokes) = match o.done() {
-                    Some(d) => (d.result.transforms.clone(), [waiting, d.edits.records()].concat()),
-                    // an output of an opened project that is not rendered yet, kept as the project has it
-                    None if o.saved => (o.transforms.clone().unwrap_or_default(), waiting),
-                    None => return None,
-                };
-                Some(ProjectOutput { settings: o.settings.clone(), frames, transforms, strokes })
-            })
-            .chain(self.pending_project.iter().map(|p| ProjectOutput {
-                settings: p.settings.clone(),
-                frames: p.keys.iter().filter_map(|&k| s.position(k)).collect(),
-                transforms: p.transforms.clone().unwrap_or_default(),
-                strokes: p.strokes.clone(),
-            }))
-            .collect();
+        let mut outputs = Vec::new();
+        let mut saved = Vec::new();
+        for o in self.outputs.iter().filter(|o| o.session == s.id) {
+            // a first render that has not finished yet
+            let Some(transforms) = o.transforms.clone() else { continue };
+            let frames = o.frames.iter().filter_map(|&k| s.position(k)).collect();
+            outputs.push(ProjectOutput { settings: o.settings.clone(), frames, transforms, strokes: o.strokes() });
+            saved.push(o.id);
+        }
         let project = Project {
             version: 1,
+            stackrr_version: String::new(),
             sources: s.sources.iter().map(|x| ProjectSource { path: x.path.clone(), enabled: x.enabled }).collect(),
             order: s.order,
             reversed: s.reversed,
@@ -333,8 +435,7 @@ impl App {
         };
         match project.save(&path) {
             Ok(()) => {
-                // the project has these outputs with their strokes
-                for o in self.outputs.iter_mut().filter(|o| o.session == session && o.done().is_some()) {
+                for o in self.outputs.iter_mut().filter(|o| saved.contains(&o.id)) {
                     o.saved = true;
                 }
                 self.notify(format!("Saved {}", path.display()), false);
@@ -343,17 +444,16 @@ impl App {
         }
     }
 
+    /// Open a project as a new stack and render its outputs once the sources are loaded.
     pub fn open_project(&mut self, path: PathBuf) {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let project = match Project::load(&path).and_then(|p| p.check_sources().map(|_| p)) {
             Ok(p) => p,
             Err(e) => return self.alert = Some((format!("{name} can't be opened"), format!("{e:#}"))),
         };
-        let before = self.sessions;
-        self.open(project.sources.iter().map(|x| x.path.clone()).collect());
-        if self.sessions == before {
-            return;
-        }
+        let paths: Vec<PathBuf> = project.sources.iter().map(|x| x.path.clone()).collect();
+        let Some(files) = self.stack_files(&paths) else { return };
+        self.add_stack(files);
         let Some(s) = &mut self.session else { return };
         let canonical = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
         let position: HashMap<PathBuf, usize> = project.sources.iter().enumerate().map(|(i, x)| (canonical(&x.path), i)).collect();
@@ -369,30 +469,14 @@ impl App {
         s.selected = project.selected.min(s.sources.len().saturating_sub(1));
         let keys: Vec<usize> = s.sources.iter().map(|x| x.key).collect();
         self.prefs.stack = project.settings;
-        self.pending_project = project
-            .outputs
-            .into_iter()
-            .map(|o| PendingOutput {
-                keys: o.frames.iter().filter_map(|&i| keys.get(i).copied()).collect(),
-                transforms: Some(o.transforms).filter(|t| !t.is_empty()),
-                settings: o.settings,
-                strokes: o.strokes,
-            })
-            .collect();
-    }
-
-    /// Render the outputs of an opened project once its sources are loaded.
-    fn resume_project(&mut self) {
-        if self.pending_project.is_empty() || self.session.as_ref().is_none_or(|s| s.is_loading()) {
-            return;
-        }
-        for p in std::mem::take(&mut self.pending_project) {
-            if let Some(id) = self.render_frames(p.settings, p.keys, p.transforms)
-                && let Some(o) = self.outputs.iter_mut().find(|o| o.id == id)
+        for o in project.outputs {
+            let frames = o.frames.iter().filter_map(|&i| keys.get(i).copied()).collect();
+            if let Some(id) = self.add_output(o.settings, frames, Some(o.transforms), o.strokes)
+                && let Some(out) = self.outputs.iter_mut().find(|x| x.id == id)
             {
-                o.restore = Some(p.strokes).filter(|s| !s.is_empty());
                 // as the project file has it
-                o.saved = true;
+                out.saved = true;
+                self.shown = Shown::Output(id);
             }
         }
     }
@@ -474,13 +558,24 @@ impl App {
                 }
             }
             Msg::Rendered { id, result, elapsed } => {
+                let active = self.session.as_ref().map(|s| s.id);
                 let Some(o) = self.outputs.iter_mut().find(|o| o.id == id) else { return };
-                if result.is_err() {
+                // stack was left while it rendered
+                let parked = active != Some(o.session);
+                if result.is_err() || parked {
                     o.assembly = None;
                 }
+                if let Ok(r) = &result {
+                    o.thumb = Some(ctx.load_texture(format!("othumb:{id}"), r.thumb.clone(), TextureOptions::LINEAR));
+                    o.transforms = Some(r.result.transforms.clone());
+                }
                 o.state = match result {
+                    Ok(r) if parked => {
+                        crate::jobs::free_later(r);
+                        OutputState::Unloaded
+                    }
                     Ok(r) => {
-                        let crate::jobs::Rendered { result: r, levels, depth_levels, thumb } = *r;
+                        let crate::jobs::Rendered { result: r, levels, depth_levels, .. } = *r;
                         let edit = r.raw.as_ref().map(|raw| Arc::new(RawEdit::of(raw)));
                         // Raw outputs are developed from their own crop, which lies `origin` into the sources.
                         let offset = edit.as_ref().map_or_else(|| output_offset(&r), |e| egui::vec2(e.origin.0, e.origin.1));
@@ -492,14 +587,12 @@ impl App {
                             let scale = r.image.w as f32 / l[0].resolution()[0] as f32;
                             Layer::new(format!("depth:{id}"), l, scale, offset)
                         });
-                        let thumb = ctx.load_texture(format!("othumb:{id}"), thumb, TextureOptions::LINEAR);
                         let edits = Edits::of(&r);
                         OutputState::Done(Box::new(Done {
                             result: r,
                             levels,
                             layer,
                             depth_layer,
-                            thumb,
                             elapsed,
                             edits,
                             raw: edit,
@@ -511,6 +604,7 @@ impl App {
                             source_map: None,
                         }))
                     }
+                    Err(_) if o.cancel.is_cancelled() && o.reproducible() => OutputState::Unloaded,
                     Err(_) if o.cancel.is_cancelled() => OutputState::Cancelled,
                     Err(e) => OutputState::Failed(e),
                 };
@@ -558,7 +652,7 @@ impl App {
     }
 
     fn install_preview(&mut self, ctx: &egui::Context, r: PreviewResult) {
-        let Some(s) = &self.session else { return };
+        let Some(s) = &mut self.session else { return };
         let Some(full) = s.full_size() else { return };
         let session = s.id;
         let scale = full.0 as f32 / s.preview_frames().first().map(|f| f.image.w).unwrap_or(full.0) as f32;
@@ -568,7 +662,8 @@ impl App {
             let ds = scale * r.image.w as f32 / l[0].resolution()[0] as f32;
             Layer::new(format!("livedepth:{}", self.live.generation), l, ds, offset)
         });
-        let thumb = ctx.load_texture("live-thumb", crate::display::level_at_most(&r.levels, 320).clone(), TextureOptions::LINEAR);
+        let thumb = ctx.load_texture(format!("live-thumb:{session}"), crate::display::level_at_most(&r.levels, 320).clone(), TextureOptions::LINEAR);
+        s.thumb = Some(thumb.clone());
         let keys = self.live.requested.as_ref().map(|r| r.1.clone()).unwrap_or_default();
         self.live.result = Some(LiveResult { generation: self.live.generation, keys, result: r, layer, depth_layer, thumb });
         // Renders started before the preview was ready animate from here on.
@@ -692,13 +787,13 @@ impl App {
             Command::SaveProject => {
                 let folder =
                     self.session.as_ref().and_then(|s| s.sources.first()?.path.parent()?.file_name().map(|n| n.to_string_lossy().into_owned()));
-                let file = format!("{}.{}", folder.unwrap_or_else(|| "stack".into()), crate::project::EXTENSION);
-                self.dialogs.request(Request::save(Purpose::SaveProject, file, ("stackrr project", &[crate::project::EXTENSION])));
+                let file = format!("{}.{}", folder.unwrap_or_else(|| "stack".into()), stackrr_app::project::EXTENSION);
+                self.dialogs.request(Request::save(Purpose::SaveProject, file, ("stackrr project", &[stackrr_app::project::EXTENSION])));
             }
             Command::Render => self.render(),
             Command::CancelRender => {
-                for o in self.outputs.iter().filter(|o| o.is_active()) {
-                    o.cancel.cancel();
+                for o in self.outputs.iter_mut().filter(|o| o.is_active()) {
+                    o.cancel_render();
                 }
             }
             Command::Save | Command::SaveDepth | Command::SaveTransforms => {
@@ -1019,7 +1114,7 @@ impl App {
             parts.push(format!("Loading {} of {}", s.loaded(), s.sources.len()));
         } else {
             let n = s.sources.len();
-            parts.push(format!("{n} {}, {} checked", if n == 1 { "source" } else { "sources" }, s.enabled().len()));
+            parts.push(format!("{}/{n} {}", s.enabled().len(), if n == 1 { "source" } else { "sources" }));
         }
         let failed = s.sources.iter().filter(|x| matches!(x.state, SourceState::Failed(_))).count();
         if failed > 0 {
@@ -1050,29 +1145,58 @@ impl App {
         if self.session.is_none() && self.outputs.is_empty() {
             return;
         }
-        let live = self.session.as_ref().map(|_| LiveCard {
-            thumb: self.live.result.as_ref().map(|l| &l.thumb),
-            busy: self.live_busy(),
-            label: self.prefs.stack.label(),
-            warnings: self
-                .live
-                .result
-                .as_ref()
-                .map(|r| r.result.warnings.iter().map(|w| outputs::warning_text(w, &r.result.files)).collect())
-                .unwrap_or_default(),
-        });
-        match outputs::strip(ui, &self.outputs, self.shown, live) {
-            Some(Action::Show(s)) => {
-                self.shown = s;
-            }
+        let about = |s: &Session| {
+            let n = s.sources.len();
+            let checked = s.sources.iter().filter(|x| x.enabled).count();
+            format!("{}\n{checked}/{n} {}", s.folder(), if n == 1 { "source" } else { "sources" })
+        };
+        let mut stacks: Vec<StackCard> = self
+            .parked
+            .iter()
+            .map(|s| StackCard {
+                id: s.id,
+                active: false,
+                thumb: s.thumb.as_ref(),
+                busy: false,
+                label: s.settings.label(),
+                about: about(s),
+                warnings: Vec::new(),
+            })
+            .collect();
+        if let Some(s) = &self.session {
+            let busy = self.live_busy();
+            stacks.push(StackCard {
+                id: s.id,
+                active: true,
+                // last preview until the new one is ready
+                thumb: self.live.result.as_ref().map(|l| &l.thumb).or(s.thumb.as_ref().filter(|_| busy || s.is_loading())),
+                busy,
+                label: self.prefs.stack.label(),
+                about: about(s),
+                warnings: self
+                    .live
+                    .result
+                    .as_ref()
+                    .map(|r| r.result.warnings.iter().map(|w| outputs::warning_text(w, &r.result.files)).collect())
+                    .unwrap_or_default(),
+            });
+        }
+        stacks.sort_by_key(|c| c.id);
+        let action = outputs::strip(ui, &stacks, &self.outputs, self.shown);
+        match action {
+            Some(Action::Show(s)) => self.show(s),
+            Some(Action::ShowStack(id)) => self.show_stack(id),
             Some(Action::Save(id)) => crate::panels::save_dialog(self, id),
-            Some(Action::Remove(id)) => self.ask_remove(vec![id]),
+            Some(Action::Remove(id)) => self.ask_remove(vec![id], None),
             Some(Action::Cancel(id)) => {
-                if let Some(o) = self.outputs.iter().find(|o| o.id == id) {
-                    o.cancel.cancel();
+                if let Some(o) = self.outputs.iter_mut().find(|o| o.id == id) {
+                    o.cancel_render();
                 }
             }
-            Some(Action::RemoveAll) => self.ask_remove(self.outputs.iter().map(|o| o.id).collect()),
+            Some(Action::RemoveAll(stack)) => self.ask_remove(self.outputs.iter().filter(|o| o.session == stack).map(|o| o.id).collect(), None),
+            Some(Action::CloseStack(stack)) => {
+                self.ask_remove(self.outputs.iter().filter(|o| o.session == stack).map(|o| o.id).collect(), Some(stack))
+            }
             None => {}
         }
     }
@@ -1093,35 +1217,73 @@ impl App {
         }
     }
 
-    /// Remove the outputs `ids`, after asking if any of them has unsaved retouching.
-    fn ask_remove(&mut self, ids: Vec<usize>) {
+    /// Remove outputs `ids` and close `stack`, after asking for unsaved retouching.
+    fn ask_remove(&mut self, ids: Vec<usize>, stack: Option<u64>) {
         if self.outputs.iter().any(|o| ids.contains(&o.id) && o.unsaved_retouch()) {
-            self.removing = Some(ids);
+            self.removing = Some((ids, stack));
         } else {
-            self.remove_outputs(&ids);
+            self.remove(&ids, stack);
+        }
+    }
+
+    fn remove(&mut self, ids: &[usize], stack: Option<u64>) {
+        match stack {
+            Some(s) => self.close_stack(s),
+            None => self.remove_outputs(ids),
         }
     }
 
     fn remove_outputs(&mut self, ids: &[usize]) {
-        for o in self.outputs.iter().filter(|o| ids.contains(&o.id)) {
+        let (removed, kept): (Vec<Output>, Vec<Output>) = std::mem::take(&mut self.outputs).into_iter().partition(|o| ids.contains(&o.id));
+        for o in &removed {
             o.cancel.cancel();
         }
-        self.outputs.retain(|o| !ids.contains(&o.id));
+        self.outputs = kept;
+        crate::jobs::free_later(removed);
         if matches!(self.shown, Shown::Output(id) if ids.contains(&id)) {
             self.shown = Shown::Live;
         }
     }
 
+    /// Close stack `id` including outputs. When the active one, stack opened before it
+    /// becomes active, else next one.
+    fn close_stack(&mut self, id: u64) {
+        let ids: Vec<usize> = self.outputs.iter().filter(|o| o.session == id).map(|o| o.id).collect();
+        self.remove_outputs(&ids);
+        self.parked.retain(|s| s.id != id);
+        if self.session.as_ref().is_none_or(|s| s.id != id) {
+            return;
+        }
+        if let Some(s) = self.session.take() {
+            s.cancel.cancel();
+            crate::jobs::free_later(s);
+        }
+        self.reset_live();
+        let ids = self.parked.iter().map(|s| s.id);
+        match ids.clone().filter(|&x| x < id).max().or(ids.min()) {
+            Some(next) => self.show_stack(next),
+            None => {
+                self.shown = Shown::Live;
+                self.title = Some("stackrr".into());
+            }
+        }
+    }
+
     /// Asks before removing outputs with unsaved retouching.
     fn confirm_remove(&mut self, ctx: &egui::Context) {
-        let Some(ids) = &self.removing else { return };
-        let retouched: Vec<usize> = self.outputs.iter().filter(|o| ids.contains(&o.id) && o.unsaved_retouch()).map(|o| o.id).collect();
-        let what = if ids.len() == 1 { "the output" } else { "all outputs" };
-        let text = format!("{} retouching that is not saved. Removing {what} loses it.", outputs_have(&retouched));
-        match ask(ctx, "remove", "Unsaved retouching", &text, "Remove Anyway", "Cancel") {
+        let Some((ids, stack)) = &self.removing else { return };
+        let retouched: Vec<String> = self.outputs.iter().filter(|o| ids.contains(&o.id) && o.unsaved_retouch()).map(Output::label).collect();
+        let (what, act) = match (stack, ids.len()) {
+            (Some(_), _) => ("Closing the stack", "Close Anyway"),
+            (None, 1) => ("Removing the output", "Remove Anyway"),
+            (None, _) => ("Removing all outputs", "Remove Anyway"),
+        };
+        let text = format!("{} retouching that is not saved. {what} loses it.", outputs_have(&retouched));
+        match ask(ctx, "remove", "Unsaved retouching", &text, act, "Cancel") {
             Some(true) => {
-                let ids = self.removing.take().unwrap_or_default();
-                self.remove_outputs(&ids);
+                if let Some((ids, stack)) = self.removing.take() {
+                    self.remove(&ids, stack);
+                }
             }
             Some(false) => self.removing = None,
             None => {}
@@ -1133,7 +1295,8 @@ impl App {
         let Some(id) = self.reverting else { return };
         let n = self.outputs.iter().find(|o| o.id == id).and_then(Output::done).map_or(0, |d| d.edits.strokes.len());
         let what = if n == 1 { "the stroke".to_string() } else { format!("all {n} strokes") };
-        let text = format!("Removes {what} from output {id}. This can't be undone.");
+        let label = self.outputs.iter().find(|o| o.id == id).map(Output::label).unwrap_or_default();
+        let text = format!("Removes {what} from output {label}. This can't be undone.");
         match ask(ctx, "revert", "Revert retouching?", &text, "Revert", "Cancel") {
             Some(true) => {
                 self.reverting = None;
@@ -1155,7 +1318,7 @@ impl App {
         if !asked && self.quit != Some(false) {
             return;
         }
-        let retouched: Vec<usize> = self.outputs.iter().filter(|o| o.unsaved_retouch()).map(|o| o.id).collect();
+        let retouched: Vec<String> = self.outputs.iter().filter(|o| o.unsaved_retouch()).map(Output::label).collect();
         if self.saving.is_empty() && retouched.is_empty() {
             self.quit = None;
             return;
@@ -1192,15 +1355,12 @@ impl App {
     }
 }
 
-/// "Output 2 has" or "Outputs 1, 2 and 3 have".
-fn outputs_have(ids: &[usize]) -> String {
-    match ids {
+/// "Output 1.2 has" or "Outputs 1.1, 1.2 and 2.1 have"-Strings from output labels.
+fn outputs_have(labels: &[String]) -> String {
+    match labels {
         [] => String::new(),
         [one] => format!("Output {one} has"),
-        [rest @ .., last] => {
-            let rest: Vec<String> = rest.iter().map(ToString::to_string).collect();
-            format!("Outputs {} and {last} have", rest.join(", "))
-        }
+        [rest @ .., last] => format!("Outputs {} and {last} have", rest.join(", ")),
     }
 }
 
@@ -1251,7 +1411,7 @@ impl eframe::App for App {
         if let Some((purpose, paths)) = self.dialogs.poll() {
             self.dialog_done(purpose, paths);
         }
-        self.resume_project();
+        self.submit_waiting();
         #[cfg(target_os = "macos")]
         if let Some(m) = &self.native_menu {
             for c in m.poll() {
@@ -1261,9 +1421,14 @@ impl eframe::App for App {
         self.dropped_files(ui);
         #[cfg(target_os = "macos")]
         {
-            let opened = crate::finder::take(&ctx);
+            let opened = crate::apple_events::take_opened(&ctx);
             if !opened.is_empty() {
                 self.open(opened);
+            }
+            if crate::apple_events::take_quit() {
+                // From the Dock or a logout, maybe while another app is in front.
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
         }
         if let Some(t) = self.title.take() {
@@ -1310,6 +1475,8 @@ impl eframe::App for App {
                 m.sync(|c| states.iter().find(|(x, _)| *x == c).map(|(_, s)| *s).unwrap_or((true, false)));
             }
         }
+        #[cfg(target_os = "macos")]
+        crate::apple_events::set_unsaved(!self.saving.is_empty() || self.outputs.iter().any(Output::unsaved_retouch));
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {

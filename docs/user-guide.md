@@ -40,8 +40,8 @@ On Linux with Wayland (KDE Plasma, GNOME), drag and drop [doesn't work](https://
 XWayland with `env -u WAYLAND_DISPLAY ./stackrr-gui` to use it, or open the folder from the menu.
 
 stackrr reads JPEG, PNG and TIFF in 8 or 16 bit, HEIC from phones, and raw files from cameras with
-a 2x2 Bayer sensor. Linear DNGs, such as Apple ProRAW and Samsung raws, are developed like the
-camera's JPEG and stack as 16-bit images. Unfortunately, Linear DNGs *do not support* raw export. stackrr's raw pipeline is built and optimized for [supported raw formats](https://github.com/dnglab/dnglab#supported-cameras-and-file-formats) only.
+a 2x2 Bayer sensor. Linear DNGs, such as Apple ProRAW, are developed like the embedded
+preview and stack as 16-bit images. Unfortunately, Linear DNGs *do not support* raw export. stackrr's raw pipeline is built and optimized for [supported raw formats](https://github.com/dnglab/dnglab#supported-cameras-and-file-formats) only.
 
 If a directory holds raw files plus JPEGs or TIFFs with the same names, stackrr takes the raw
 files and leaves the others out. Raw and non-raw files you pick by hand can't go into the same
@@ -146,8 +146,15 @@ size next to the checkbox. **Small** is 800 px on the long side, **Large** 1800 
 detail of each frame lights up in the order it's found, then the finished result fills in. ⌘.
 cancels a render.
 
-Every render lands in the strip at the bottom of the window. Select one to view, retouch or
-export it. Press **D** to see its depth map.
+Every render lands in the strip at the bottom of the window. Select
+one to view, retouch or export it. Press **D** to see its depth map.
+
+Opening another folder adds a stack card and keeps the ones before. Each stack keeps its
+sources, checks, settings and renders with their retouching. stackrr keeps only the stack you work on in memory: the others load their
+previews again, and their renders render again with the same alignment and retouching. Right-click a stack's card to close it.
+
+Cards are numbered by stack, so 2.1 is the first render of stack 2. A star marks a render that is
+neither exported nor saved in a project.
 
 Zoom with ⌘+ and ⌘-, pinch or the scroll wheel. ⌘0 fits the image to the window and ⌥⌘0 shows
 actual pixels. A double-click switches between the two. Scroll or drag with the right mouse
@@ -171,6 +178,10 @@ blurry background. Retouching fixes that by hand. Select a render in the strip a
 - **Size** is the brush diameter, 4 to 600 px
 - **Hardness** goes from a soft edge (0) to a hard one (100)
 - **Tolerance** below 100 only changes pixels close in color to the one under the brush center
+- **Keep tone** takes the frame's detail and keeps the result's brightness
+  and color, so strokes leave no light or dark patches. Halos remain, so turn it off to retouch one
+- **Clear glows** (Copy with Keep tone) also takes the frame's tone
+  where it is darker than the result. Light halos around subjects can be erased with this option. Between two subjects at different depths, paint with the frame sharp on each side in turn. Keep brushes off the subjects themselves, tolerance helps.
 - **Brightness** brightens or darkens the copied pixels
 - **F9** selects the sharpest frame under the cursor. ↑ and ↓ step through the sources
 - **Source map** highlights where the selected source is used in the result
@@ -216,9 +227,8 @@ result.
 
 ## Projects
 
-**File > Save Project** (⌥⌘S) writes a `.stackrr` file with references to your sources, settings and every
-render with its alignment and retouch strokes. **Open Project** (⌥⌘O) brings it all back and
-renders the outputs again.
+**File > Save Project** (⌥⌘S) saves the stack you work on as a `.stackrr` file: including references to its
+sources, its settings and every render with its alignment and retouch strokes. **Open Project** (⌥⌘O) brings it all back and renders the outputs again.
 
 Projects point to your source files, relative to the project file where possible. Keep the project
 next to its frames and you can move the whole folder.
@@ -241,11 +251,7 @@ resets the view.
 **Save PNG** saves the view as shown. With Anaglyph on you get
 the red-cyan image. **Save GLB** saves the relief with the image baked in as a 3D model at the current settings. GLB opens nicely in Blender, macOS Preview, Sketchfab and web viewers like the [Babylon.js Sandbox](https://www.babylonjs.com/).
 
-<!-- <p align="center">
-  <img src="images/stackrr-3d.webp" width="800" alt="The 3D view of an 11-frame flower stack, turned by hand and then rocking">
-</p> -->
-
-The relief comes from a single viewpoint, so the texture stretches over big depth jumps like legs
+The relief is rendered from a single viewpoint, so the texture stretches over big depth jumps like legs
 or petal edges. Depth is relative, in frames, not in millimeters.
 
 ## Command line
@@ -282,6 +288,9 @@ Inputs are images or folders, stacked in file name order. The output's extension
 | `--animation-out <file>` | | Write an animation, `.webp`, `.mp4` or `.gif` |
 | `--animation-unaligned` | | Show the animation's frames as shot |
 | `--animation-side` | 1080 | Long side of the animation in pixels |
+| `--glb-out <file>` | | Write the relief with result image baken on it as a 3D model, `.glb` |
+| `--glb-depth` | 30 | Height of the model's relief in % of the image width, 0 to 100 |
+| `--glb-near` | `auto` | The end of the stack focused nearest: `first`, `last`, or `auto` to guess it from the magnification change |
 | `--threads` | all cores | Worker threads |
 
 `--preset reference` turns off stackrr's corrections and rotation, for regression tests. You

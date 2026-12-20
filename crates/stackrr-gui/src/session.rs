@@ -1,6 +1,6 @@
 use crate::display::{self, DisplayTransform};
 use crate::jobs::{Cancel, Loaded};
-use crate::settings::SortOrder;
+use crate::settings::{SortOrder, StackSettings};
 use crate::viewer::Layer;
 use eframe::egui::{ColorImage, Context, TextureHandle, TextureOptions, Vec2};
 pub use stackrr_app::settings::natural_cmp;
@@ -53,7 +53,9 @@ impl Source {
     }
 }
 
+/// Stack of source images with checks, order and settings. Only the active stack has previews loaded.
 pub struct Session {
+    /// stack's number in the outputs strip.
     pub id: u64,
     pub raw: bool,
     pub sources: Vec<Source>,
@@ -70,10 +72,18 @@ pub struct Session {
     pub reversed: bool,
     /// Rendering of raw sources and outputs.
     pub look: stackrr_raw::Look,
+    /// Whether a load finished, so look and color profile of sources are known.
+    pub loaded_once: bool,
+    /// Settings while another stack is active. The active stack's are `Prefs::stack`.
+    pub settings: StackSettings,
+    /// Outputs numbered so far.
+    pub outputs: usize,
+    /// Thumbnail of the last live preview.
+    pub thumb: Option<TextureHandle>,
 }
 
 impl Session {
-    pub fn new(id: u64, mut files: Vec<PathBuf>, order: SortOrder) -> Self {
+    pub fn new(id: u64, mut files: Vec<PathBuf>, order: SortOrder, settings: StackSettings) -> Self {
         let raw = files.first().is_some_and(|f| stackrr_raw::is_mosaic_raw(f));
         let name = |p: &PathBuf| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         files.sort_by(|a, b| natural_cmp(&name(a), &name(b)));
@@ -95,7 +105,32 @@ impl Session {
             order,
             reversed: false,
             look: stackrr_raw::Look::default(),
+            loaded_once: false,
+            settings,
+            outputs: 0,
+            thumb: None,
         }
+    }
+
+    /// Stop loading and take out the previews for a stack that is no longer active.
+    pub fn unload(&mut self) -> Vec<SourceState> {
+        self.cancel.cancel();
+        self.scrolled_to = None;
+        self.sources.iter_mut().map(|s| std::mem::replace(&mut s.state, SourceState::Loading)).collect()
+    }
+
+    /// Name of the folder of the first source.
+    pub fn folder(&self) -> String {
+        self.sources.first().and_then(|s| s.path.parent()?.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+    }
+
+    /// Whether the stack is made of exactly `files`, in any order.
+    pub fn has_files(&self, files: &[PathBuf]) -> bool {
+        let mut mine = self.files_by_key();
+        let mut theirs = files.to_vec();
+        mine.sort();
+        theirs.sort();
+        mine == theirs
     }
 
     /// Start loading previews again, at a new size. Checked sources, order and selection stay.
@@ -217,8 +252,11 @@ impl Session {
                 SourceState::Failed(e)
             }
         };
-        if !self.is_loading() && self.order != SortOrder::Name {
-            self.apply_order();
+        if !self.is_loading() {
+            self.loaded_once = true;
+            if self.order != SortOrder::Name {
+                self.apply_order();
+            }
         }
     }
 

@@ -557,7 +557,7 @@ fn export(app: &mut App, ui: &mut Ui) {
     let raw = d.result.raw.is_some();
     Frame::new().fill(theme::SURFACE).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(10)).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(RichText::new(format!("Output {}  |  {}", o.id, o.settings.label())).strong());
+        ui.label(RichText::new(format!("Output {}  |  {}", o.label(), o.settings.label())).strong());
         ui.label(
             RichText::new(format!("{} × {}  |  {} frames  |  {:.1} s", d.result.image.w, d.result.image.h, o.files.len(), d.elapsed.as_secs_f64()))
                 .size(12.0)

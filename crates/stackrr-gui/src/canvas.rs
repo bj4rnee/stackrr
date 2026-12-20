@@ -318,7 +318,7 @@ fn paint_output(app: &mut App, ui: &mut Ui, pane: Rect) {
             let source_map = app.mode == Mode::Retouch && app.show_source_map && !depth;
             let selected = app.session.as_ref().and_then(|s| Some((s.id, s.selected_key()?)));
             let Some(o) = app.outputs.iter_mut().find(|o| o.id == id) else { return };
-            let title = format!("Output {}  |  {}", o.id, o.settings.label());
+            let title = format!("Output {}  |  {}", o.label(), o.settings.label());
             let k = selected.and_then(|(sid, key)| o.frame_index(sid, key));
             let (method, n) = (o.settings.method, o.frames.len());
             match &mut o.state {
@@ -347,7 +347,7 @@ fn paint_output(app: &mut App, ui: &mut Ui, pane: Rect) {
                     }
                     viewer::caption(&painter, pane, &text, false);
                 }
-                OutputState::Queued | OutputState::Running { .. } => {
+                OutputState::Waiting | OutputState::Queued | OutputState::Running { .. } => {
                     let note = match &o.state {
                         OutputState::Running { fraction, stage } => format!("{} {:.0} %", crate::outputs::stage_label(*stage), *fraction * 100.0),
                         _ => "Queued".to_string(),
@@ -361,6 +361,7 @@ fn paint_output(app: &mut App, ui: &mut Ui, pane: Rect) {
                         None => centered_note(ui, pane, &note, true),
                     }
                 }
+                OutputState::Unloaded => centered_note(ui, pane, "Canceled. Select the output to render it again.", false),
                 OutputState::Failed(e) => centered_note(ui, pane, &format!("Failed: {e}"), false),
                 OutputState::Cancelled => centered_note(ui, pane, "Canceled", false),
             }

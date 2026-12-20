@@ -16,9 +16,10 @@ known to be fine.
 You need [Rust](https://rustup.rs) 1.95 or newer.
 
 ```sh
-cargo build --release                 # command line tool in target/release/stackrr
-cargo run --release -p stackrr-gui    # the app
-sh scripts/bundle-macos.sh            # target/release/stackrr.app on macOS
+cargo build --release                   # command line tool in target/release/stackrr
+cargo run --release -p stackrr-gui      # the app
+cargo run --profile fast -p stackrr-gui # fast build time, for debugging
+sh scripts/bundle-macos.sh              # target/release/stackrr.app on macOS
 ```
 
 `UNIVERSAL=1 sh scripts/bundle-macos.sh` builds one app for Apple Silicon and Intel. It needs both

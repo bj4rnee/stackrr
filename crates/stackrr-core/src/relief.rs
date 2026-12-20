@@ -276,6 +276,15 @@ fn luma(img: &Image) -> Image {
     Image { w: img.w, h: img.h, c: 1, data }
 }
 
+/// Whether the first of frames aligned by `transforms` is focused nearest: an image shrinks along
+/// a stack focused from near to far with most lenses. True without alignment.
+pub fn near_first(transforms: &[Transform]) -> bool {
+    match (transforms.first(), transforms.last()) {
+        (Some(a), Some(b)) if transforms.len() > 1 => b.mag[0] <= a.mag[0],
+        _ => true,
+    }
+}
+
 /// Frame transforms at frame resolution and the area all frames cover.
 fn register(src: &dyn FrameSource, p: &Params, progress: &dyn Progress) -> Result<(Vec<Transform>, Rect, (usize, usize))> {
     let n = src.len();
@@ -386,10 +395,7 @@ pub fn relief(src: &dyn FrameSource, p: &Params, progress: &dyn Progress) -> Res
     let depth = guided(&guide, &depth, (side as f32 / 150.0).round().max(2.0) as usize, 1e-3);
     progress.report(Stage::Finish, 1.0);
 
-    let near_first = match (transforms.first(), transforms.last()) {
-        (Some(a), Some(b)) if n > 1 => b.mag[0] <= a.mag[0],
-        _ => true,
-    };
+    let near_first = near_first(&transforms);
     let area = Rect { x1: (x0 * s) as i32, y1: (y0 * s) as i32, x2: ((x0 + w) * s) as i32, y2: ((y0 + h) * s) as i32 };
     let depth = depth.d.into_iter().map(|v| v.clamp(0.0, (n - 1) as f32)).collect();
     Ok(Relief { depth, w, h, frames: n, area, near_first })

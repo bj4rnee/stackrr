@@ -82,6 +82,8 @@ fn stacks_into_every_format_in_folders_with_umlauts() {
         &o("layers"),
         p("--animation-out"),
         &o("stack.webp"),
+        p("--glb-out"),
+        &o("stack.glb"),
     ]);
     let first = load_frame(&stack).unwrap();
     assert_eq!((first.image.w, first.image.h, first.bits), (W, H, 16));
@@ -92,6 +94,7 @@ fn stacks_into_every_format_in_folders_with_umlauts() {
     assert_eq!(load_frame(&o("depth.png")).unwrap().image.w, W);
     assert_eq!(files(&o("layers")).len(), N);
     assert!(std::fs::metadata(o("stack.webp")).unwrap().len() > 0);
+    assert_eq!(&std::fs::read(o("stack.glb")).unwrap()[..4], b"glTF");
 
     // Again over the existing result, with the saved transforms and the other formats
     for (name, animation, extra) in

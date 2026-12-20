@@ -746,6 +746,10 @@ pub struct ExportJob<'a> {
     pub alpha: LayerAlpha,
     pub animation: AnimationFormatArg,
     pub aligned: bool,
+    /// Height of a model's relief in % of the width.
+    pub model_depth: f64,
+    /// Whether the first frame is nearest in a model, `None` to guess.
+    pub model_near: Option<bool>,
     pub dir: &'a Path,
     pub name: Option<&'a str>,
     pub overwrite: bool,
@@ -753,7 +757,8 @@ pub struct ExportJob<'a> {
 }
 
 /// Write the parts of an output: the image, a project with `others` (the stack's other outputs),
-/// the depth map, layers, an animation, the transforms. Returns the project written, if one was.
+/// the depth map, layers, an animation, a 3D model, the transforms. Returns the project written, if
+/// one was.
 pub fn export(
     roots: &Roots,
     stack: &Stack,
@@ -784,6 +789,7 @@ pub fn export(
         PartArg::Depth => dir.join(format!("{stem}_depth.tif")),
         PartArg::Layers => dir.join(format!("{stem}_layers")),
         PartArg::Animation => dir.join(format!("{stem}_animation.{}", job.animation.extension())),
+        PartArg::Model => dir.join(format!("{stem}_3d.glb")),
         PartArg::Transforms => dir.join(format!("{stem}_transforms.json")),
     };
     let mut parts: Vec<PartArg> = Vec::new();
@@ -813,6 +819,9 @@ pub fn export(
     }
     if parts.contains(&PartArg::Transforms) && out.result.transforms.is_empty() {
         bail!("this output was not aligned, it has no transforms");
+    }
+    if parts.contains(&PartArg::Model) && !(0.0..=100.0).contains(&job.model_depth) {
+        bail!("model_depth {} is outside 0 to 100", job.model_depth);
     }
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     let t0 = Instant::now();
@@ -853,6 +862,9 @@ pub fn export(
             }
             PartArg::Animation => {
                 frames_export().write_animation(&path, job.aligned, |_| ())?;
+            }
+            PartArg::Model => {
+                frames_export().write_model(&path, job.model_depth as f32 / 100.0, job.model_near, |_| ())?;
             }
             PartArg::Transforms => stackrr_io::transforms::save_transforms(&path, &out.files, &out.result.transforms)?,
         }

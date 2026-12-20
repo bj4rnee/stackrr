@@ -117,6 +117,9 @@ stackrr stack photos/ -o stacked.tif --depth-out depth.png --transforms-out tran
 # Layers for your image editor and an animation of the stack
 stackrr stack photos/ -o stacked.tif --layers-out layers/ --layer-alpha regions --animation-out stack.webp
 
+# Relief as a 3D model for Blender or a web viewer
+stackrr stack photos/ -o stacked.tif --glb-out stacked.glb
+
 # Compare two results
 stackrr compare a.tif b.tif --diff diff.png
 ```

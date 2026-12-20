@@ -35,7 +35,7 @@ impl Request {
                 let exts = stackrr_io::load::IMAGE_EXTENSIONS.iter().chain(stackrr_io::load::RAW_EXTENSIONS);
                 Some(("Images and raws".to_string(), exts.map(|e| e.to_string()).collect()))
             }
-            Purpose::OpenProject => Some(("stackrr project".to_string(), vec![crate::project::EXTENSION.to_string()])),
+            Purpose::OpenProject => Some(("stackrr project".to_string(), vec![stackrr_app::project::EXTENSION.to_string()])),
             _ => None,
         };
         Self { purpose, file_name: None, filter }

@@ -2,7 +2,7 @@ use crate::display::DisplayTransform;
 use crate::icons::{self, Icon};
 use crate::jobs::Cancel;
 use crate::raw_edit::RawEdit;
-use crate::retouch::Edits;
+use crate::retouch::{Edits, StrokeRecord};
 use crate::settings::StackSettings;
 use crate::theme;
 use crate::viewer::{FULL_UV, Layer};
@@ -20,7 +20,6 @@ pub struct Done {
     pub levels: Vec<egui::ColorImage>,
     pub layer: Layer,
     pub depth_layer: Option<Layer>,
-    pub thumb: TextureHandle,
     pub elapsed: Duration,
     /// Edits of the image, or of the CFA planes of a raw output.
     pub edits: Edits,
@@ -39,8 +38,15 @@ pub struct Done {
 }
 
 pub enum OutputState {
+    /// Not in memory. Renders again with its transforms and strokes when shown.
+    Unloaded,
+    /// Renders once look and color profile of stack's sources are known.
+    Waiting,
     Queued,
-    Running { stage: Stage, fraction: f32 },
+    Running {
+        stage: Stage,
+        fraction: f32,
+    },
     Done(Box<Done>),
     Failed(String),
     Cancelled,
@@ -50,6 +56,8 @@ pub struct Output {
     pub id: usize,
     /// Session whose sources `frames` index.
     pub session: u64,
+    /// Number among the outputs of its stack.
+    pub number: usize,
     pub settings: StackSettings,
     pub files: Vec<PathBuf>,
     /// Keys of the sources, in stack order.
@@ -59,10 +67,13 @@ pub struct Output {
     pub cancel: Cancel,
     /// Shown while the render runs.
     pub assembly: Option<crate::assembly::Assembly>,
-    /// Strokes from a project, painted once the render and its sources are ready.
-    pub restore: Option<Vec<crate::retouch::StrokeRecord>>,
-    /// Transforms from a project, used by the render instead of aligning.
+    /// Strokes to paint once render and its sources are ready.
+    pub restore: Option<Vec<StrokeRecord>>,
+    /// Transforms of the finished render or from a project, used instead of aligning when the
+    /// output renders again. Empty without alignment. `None` until the first render finishes.
     pub transforms: Option<Vec<Transform>>,
+    /// Set once render finished.
+    pub thumb: Option<TextureHandle>,
 }
 
 impl Done {
@@ -166,16 +177,61 @@ impl Output {
     }
 
     pub fn is_active(&self) -> bool {
-        matches!(self.state, OutputState::Queued | OutputState::Running { .. })
+        matches!(self.state, OutputState::Waiting | OutputState::Queued | OutputState::Running { .. })
     }
 
+    /// Whether its settings, transforms and strokes render it again.
+    pub fn reproducible(&self) -> bool {
+        self.transforms.is_some()
+    }
+
+    /// Stack and output number, e.g. "2.1".
+    pub fn label(&self) -> String {
+        format!("{}.{}", self.session, self.number)
+    }
+
+    /// The label with a star while the rendered output is neither exported nor in a saved project.
     pub fn title(&self) -> String {
-        format!("{}{}", self.id, if self.saved || self.done().is_none() { "" } else { "*" })
+        format!("{}{}", self.label(), if !self.saved && self.thumb.is_some() { "*" } else { "" })
+    }
+
+    /// Strokes waiting to be painted, then the painted ones.
+    pub fn strokes(&self) -> Vec<StrokeRecord> {
+        let mut v = self.restore.clone().unwrap_or_default();
+        if let Some(d) = self.done() {
+            v.extend(d.edits.records());
+        }
+        v
     }
 
     /// Retouching without project file: not exported or saved since the last stroke.
     pub fn unsaved_retouch(&self) -> bool {
-        !self.saved && self.done().is_some_and(|d| d.edits.is_edited())
+        !self.saved && (self.restore.as_ref().is_some_and(|r| !r.is_empty()) || self.done().is_some_and(|d| d.edits.is_edited()))
+    }
+
+    /// Cancel the render. An output that renders again goes back to unloaded.
+    pub fn cancel_render(&mut self) {
+        self.cancel.cancel();
+        if matches!(self.state, OutputState::Waiting) {
+            self.state = if self.reproducible() { OutputState::Unloaded } else { OutputState::Cancelled };
+        }
+    }
+
+    /// Take out the finished render and keep what renders it again: transforms, strokes and
+    /// thumbnail. Renders in progress go on.
+    pub fn unload(&mut self) -> Option<OutputState> {
+        self.assembly = None;
+        match self.state {
+            OutputState::Done(_) => {
+                self.restore = Some(self.strokes()).filter(|s| !s.is_empty());
+                Some(std::mem::replace(&mut self.state, OutputState::Unloaded))
+            }
+            OutputState::Waiting => {
+                self.state = OutputState::Unloaded;
+                None
+            }
+            _ => None,
+        }
     }
 }
 
@@ -187,10 +243,14 @@ pub enum Shown {
 
 pub enum Action {
     Show(Shown),
+    /// Make a stack active and show its live preview.
+    ShowStack(u64),
     Save(usize),
     Remove(usize),
     Cancel(usize),
-    RemoveAll,
+    /// Remove all outputs of a stack.
+    RemoveAll(u64),
+    CloseStack(u64),
 }
 
 /// Text of a warning; `files` are the stacked frames.
@@ -218,12 +278,13 @@ fn card(ui: &mut Ui, selected: bool) -> (Rect, Response) {
     (rect, response)
 }
 
-fn paint_thumb(ui: &Ui, rect: Rect, tex: &TextureHandle) {
+/// Thumbnail of a card, dimmed for what is not in memory.
+fn paint_thumb(ui: &Ui, rect: Rect, tex: &TextureHandle, dim: bool) {
     let area = Rect::from_min_max(rect.min + vec2(6.0, 6.0), pos2(rect.max.x - 6.0, rect.max.y - 24.0));
     let size = tex.resolution_vec2();
     let s = (area.width() / size.x).min(area.height() / size.y);
     let r = Rect::from_center_size(area.center(), size * s);
-    ui.painter().image(tex.id(), r, FULL_UV, Color32::WHITE);
+    ui.painter().image(tex.id(), r, FULL_UV, if dim { Color32::from_gray(150) } else { Color32::WHITE });
 }
 
 fn warning_badge(ui: &Ui, rect: Rect) {
@@ -243,112 +304,149 @@ fn paint_caption(ui: &Ui, rect: Rect, left: &str, right: &str, color: Color32) {
     ui.painter().text(pos2(rect.max.x - 9.0, y), Align2::RIGHT_CENTER, right, font, theme::TEXT_DIM);
 }
 
-pub struct LiveCard<'a> {
+/// The card of a stack, before its outputs: the live preview of the active stack, the last one of
+/// the others.
+pub struct StackCard<'a> {
+    pub id: u64,
+    pub active: bool,
     pub thumb: Option<&'a TextureHandle>,
     pub busy: bool,
     pub label: String,
+    /// Folder & sources (first lines of the tooltip).
+    pub about: String,
     pub warnings: Vec<String>,
 }
 
-pub fn strip(ui: &mut Ui, outputs: &[Output], shown: Shown, live: Option<LiveCard>) -> Option<Action> {
+fn stack_card(ui: &mut Ui, st: &StackCard, shown: Shown, action: &mut Option<Action>) {
+    let (rect, response) = card(ui, st.active && shown == Shown::Live);
+    if let Some(t) = st.thumb {
+        paint_thumb(ui, rect, t, !st.active);
+    }
+    let dot = match (st.active, st.busy) {
+        (false, _) => theme::TEXT_DIM,
+        (true, true) => theme::WARN,
+        (true, false) => theme::SUCCESS,
+    };
+    let y = rect.max.y - 13.0;
+    ui.painter().circle_filled(pos2(rect.min.x + 12.0, y), 3.5, dot);
+    ui.painter().text(pos2(rect.min.x + 20.0, y), Align2::LEFT_CENTER, format!("{} Live", st.id), FontId::proportional(12.0), theme::TEXT);
+    ui.painter().text(pos2(rect.max.x - 9.0, y), Align2::RIGHT_CENTER, &st.label, FontId::proportional(12.0), theme::TEXT_DIM);
+    let mut tooltip = format!("Stack {}  |  {}\n", st.id, st.about);
+    tooltip += if st.active {
+        "Live preview at reduced size. Follows every change of the settings."
+    } else {
+        "Not in memory. Selecting it loads the sources and settings again."
+    };
+    for w in &st.warnings {
+        tooltip += &format!("\n{w}");
+    }
+    if !st.warnings.is_empty() {
+        warning_badge(ui, rect);
+    }
+    let response = response.on_hover_text(tooltip);
+    if response.clicked() {
+        *action = Some(Action::ShowStack(st.id));
+    }
+    response.context_menu(|ui| {
+        if ui.button(icons::with_label(Icon::X, "Close Stack")).clicked() {
+            *action = Some(Action::CloseStack(st.id));
+        }
+    });
+}
+
+fn output_card(ui: &mut Ui, o: &Output, shown: Shown, action: &mut Option<Action>) {
+    let (rect, response) = card(ui, shown == Shown::Output(o.id));
+    let folder = o.files.first().and_then(|f| f.parent()?.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut tooltip = format!("Output {}  |  {}\n{folder}  |  {} frames", o.label(), o.settings.label(), o.frames.len());
+    match &o.state {
+        OutputState::Done(d) => {
+            if let Some(t) = &o.thumb {
+                paint_thumb(ui, rect, t, false);
+            }
+            tooltip += &format!("\nRendered in {:.1} s", d.elapsed.as_secs_f64());
+            if !d.result.warnings.is_empty() {
+                warning_badge(ui, rect);
+                for w in &d.result.warnings {
+                    tooltip += &format!("\n{}", warning_text(w, &o.files));
+                }
+            }
+        }
+        OutputState::Unloaded => {
+            if let Some(t) = &o.thumb {
+                paint_thumb(ui, rect, t, true);
+            }
+            tooltip += "\nNot in memory. Renders again when selected.";
+        }
+        OutputState::Waiting | OutputState::Queued | OutputState::Running { .. } => {
+            let f = match o.state {
+                OutputState::Running { fraction, .. } => fraction,
+                _ => 0.0,
+            };
+            let bar = Rect::from_min_max(pos2(rect.min.x + 10.0, rect.center().y - 4.0), pos2(rect.max.x - 10.0, rect.center().y + 2.0));
+            ui.painter().rect_filled(bar, 3.0, theme::CANVAS);
+            let fill = Rect::from_min_max(bar.min, pos2(bar.min.x + bar.width() * f, bar.max.y));
+            ui.painter().rect_filled(fill, 3.0, theme::accent());
+            let text = if matches!(o.state, OutputState::Running { .. }) { format!("{:.0} %", f * 100.0) } else { "Queued".to_string() };
+            ui.painter().text(
+                pos2(rect.center().x, rect.center().y - 18.0),
+                Align2::CENTER_CENTER,
+                text,
+                FontId::proportional(12.0),
+                theme::TEXT_DIM,
+            );
+            ui.ctx().request_repaint();
+        }
+        OutputState::Failed(e) => {
+            ui.painter().text(
+                rect.center() - vec2(0.0, 10.0),
+                Align2::CENTER_CENTER,
+                icons::glyph(Icon::TriangleAlert),
+                FontId::proportional(20.0),
+                theme::ERROR,
+            );
+            tooltip += &format!("\nFailed: {e}");
+        }
+        OutputState::Cancelled => {
+            ui.painter().text(rect.center() - vec2(0.0, 10.0), Align2::CENTER_CENTER, "Canceled", FontId::proportional(12.0), theme::TEXT_DIM);
+        }
+    }
+    paint_caption(ui, rect, &o.title(), &o.settings.label(), theme::TEXT);
+    let response = response.on_hover_text(tooltip);
+    if response.clicked() {
+        *action = Some(Action::Show(Shown::Output(o.id)));
+    }
+    response.context_menu(|ui| {
+        if o.is_active() && ui.button(icons::with_label(Icon::CircleStop, "Cancel")).clicked() {
+            *action = Some(Action::Cancel(o.id));
+        }
+        if o.done().is_some() && ui.button(icons::with_label(Icon::Save, "Save…")).clicked() {
+            *action = Some(Action::Save(o.id));
+        }
+        if ui.button(icons::with_label(Icon::Trash2, "Remove")).clicked() {
+            *action = Some(Action::Remove(o.id));
+        }
+        ui.separator();
+        if ui.button("Remove All Outputs").clicked() {
+            *action = Some(Action::RemoveAll(o.session));
+        }
+    });
+}
+
+/// Each stack's card followed by its outputs, stacks in the order they were opened.
+pub fn strip(ui: &mut Ui, stacks: &[StackCard], outputs: &[Output], shown: Shown) -> Option<Action> {
     let mut action = None;
     egui::ScrollArea::horizontal().auto_shrink([false, true]).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            if let Some(live) = live {
-                let (rect, response) = card(ui, shown == Shown::Live);
-                if let Some(t) = live.thumb {
-                    paint_thumb(ui, rect, t);
+            for (i, st) in stacks.iter().enumerate() {
+                if i > 0 {
+                    let (line, _) = ui.allocate_exact_size(vec2(1.0, CARD.y), Sense::hover());
+                    ui.painter().rect_filled(line.shrink2(vec2(0.0, 10.0)), 0.0, theme::DIVIDER);
                 }
-                let dot = if live.busy { theme::WARN } else { theme::SUCCESS };
-                ui.painter().circle_filled(pos2(rect.min.x + 12.0, rect.max.y - 13.0), 3.5, dot);
-                let y = rect.max.y - 13.0;
-                ui.painter().text(pos2(rect.min.x + 20.0, y), Align2::LEFT_CENTER, "Live", FontId::proportional(12.0), theme::TEXT);
-                ui.painter().text(pos2(rect.max.x - 9.0, y), Align2::RIGHT_CENTER, &live.label, FontId::proportional(12.0), theme::TEXT_DIM);
-                let mut tooltip = String::from("Live preview at reduced size. Follows every change of the settings.");
-                for w in &live.warnings {
-                    tooltip += &format!("\n{w}");
+                stack_card(ui, st, shown, &mut action);
+                for o in outputs.iter().filter(|o| o.session == st.id) {
+                    output_card(ui, o, shown, &mut action);
                 }
-                if !live.warnings.is_empty() {
-                    warning_badge(ui, rect);
-                }
-                if response.on_hover_text(tooltip).clicked() {
-                    action = Some(Action::Show(Shown::Live));
-                }
-            }
-            for o in outputs {
-                let (rect, response) = card(ui, shown == Shown::Output(o.id));
-                let mut tooltip = format!("Output {}  |  {}", o.id, o.settings.label());
-                match &o.state {
-                    OutputState::Done(d) => {
-                        paint_thumb(ui, rect, &d.thumb);
-                        tooltip += &format!("\nRendered in {:.1} s", d.elapsed.as_secs_f64());
-                        if !d.result.warnings.is_empty() {
-                            warning_badge(ui, rect);
-                            for w in &d.result.warnings {
-                                tooltip += &format!("\n{}", warning_text(w, &o.files));
-                            }
-                        }
-                    }
-                    OutputState::Queued | OutputState::Running { .. } => {
-                        let f = match o.state {
-                            OutputState::Running { fraction, .. } => fraction,
-                            _ => 0.0,
-                        };
-                        let bar = Rect::from_min_max(pos2(rect.min.x + 10.0, rect.center().y - 4.0), pos2(rect.max.x - 10.0, rect.center().y + 2.0));
-                        ui.painter().rect_filled(bar, 3.0, theme::CANVAS);
-                        let fill = Rect::from_min_max(bar.min, pos2(bar.min.x + bar.width() * f, bar.max.y));
-                        ui.painter().rect_filled(fill, 3.0, theme::accent());
-                        let text = if matches!(o.state, OutputState::Queued) { "Queued".to_string() } else { format!("{:.0} %", f * 100.0) };
-                        ui.painter().text(
-                            pos2(rect.center().x, rect.center().y - 18.0),
-                            Align2::CENTER_CENTER,
-                            text,
-                            FontId::proportional(12.0),
-                            theme::TEXT_DIM,
-                        );
-                        ui.ctx().request_repaint();
-                    }
-                    OutputState::Failed(e) => {
-                        ui.painter().text(
-                            rect.center() - vec2(0.0, 10.0),
-                            Align2::CENTER_CENTER,
-                            icons::glyph(Icon::TriangleAlert),
-                            FontId::proportional(20.0),
-                            theme::ERROR,
-                        );
-                        tooltip += &format!("\nFailed: {e}");
-                    }
-                    OutputState::Cancelled => {
-                        ui.painter().text(
-                            rect.center() - vec2(0.0, 10.0),
-                            Align2::CENTER_CENTER,
-                            "Canceled",
-                            FontId::proportional(12.0),
-                            theme::TEXT_DIM,
-                        );
-                    }
-                }
-                paint_caption(ui, rect, &o.title(), &o.settings.label(), theme::TEXT);
-                let response = response.on_hover_text(tooltip);
-                if response.clicked() {
-                    action = Some(Action::Show(Shown::Output(o.id)));
-                }
-                response.context_menu(|ui| {
-                    if o.is_active() && ui.button(icons::with_label(Icon::CircleStop, "Cancel")).clicked() {
-                        action = Some(Action::Cancel(o.id));
-                    }
-                    if o.done().is_some() && ui.button(icons::with_label(Icon::Save, "Save…")).clicked() {
-                        action = Some(Action::Save(o.id));
-                    }
-                    if ui.button(icons::with_label(Icon::Trash2, "Remove")).clicked() {
-                        action = Some(Action::Remove(o.id));
-                    }
-                    ui.separator();
-                    if ui.button("Remove All Outputs").clicked() {
-                        action = Some(Action::RemoveAll);
-                    }
-                });
             }
         });
     });
