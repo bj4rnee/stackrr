@@ -24,6 +24,8 @@ mod shortcuts;
 mod theme;
 mod view3d;
 mod viewer;
+#[cfg(windows)]
+mod windows_events;
 
 pub use app::{App, Mode};
 #[cfg(target_os = "macos")]

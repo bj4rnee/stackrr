@@ -122,6 +122,8 @@ impl App {
         theme::install(&cc.egui_ctx);
         #[cfg(windows)]
         theme::set_window_background(cc); // set background on win to avoid resize flicker
+        #[cfg(windows)]
+        crate::windows_events::listen(cc);
         // ⌘+, ⌘- and ⌘0 zoom the image. egui would also scale the whole interface with them.
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let mut prefs: Prefs = cc.storage.and_then(|s| eframe::get_value(s, eframe::APP_KEY)).unwrap_or_default();
@@ -1311,6 +1313,17 @@ impl App {
         }
     }
 
+    /// What quitting now would lose.
+    fn unsaved(&self) -> Option<&'static str> {
+        if !self.saving.is_empty() {
+            Some("Still saving")
+        } else if self.outputs.iter().any(Output::unsaved_retouch) {
+            Some("Unsaved retouching")
+        } else {
+            None
+        }
+    }
+
     /// Asks before quitting while files are being saved, which quitting would leave incomplete, or
     /// while outputs have retouching no file holds, which quitting would lose.
     fn confirm_quit(&mut self, ctx: &egui::Context) {
@@ -1476,7 +1489,28 @@ impl eframe::App for App {
             }
         }
         #[cfg(target_os = "macos")]
-        crate::apple_events::set_unsaved(!self.saving.is_empty() || self.outputs.iter().any(Output::unsaved_retouch));
+        crate::apple_events::set_unsaved(self.unsaved().is_some());
+        #[cfg(windows)]
+        crate::windows_events::set_unsaved(self.unsaved());
+    }
+
+    /// Also runs while the window is minimized, when `ui` doesn't. A close then has to bring the
+    /// window back for the quit question or eframe closes without asking.
+    #[cfg(not(target_os = "macos"))]
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        #[cfg(windows)]
+        let session_end = crate::windows_events::take_quit();
+        #[cfg(not(windows))]
+        let session_end = false;
+        let close = ctx.input(|i| i.viewport().close_requested()) && self.quit != Some(true);
+        if (close || session_end) && self.unsaved().is_some() {
+            if close {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
+            self.quit = Some(false);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
