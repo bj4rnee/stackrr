@@ -98,7 +98,7 @@ impl Stack {
                     .par_iter()
                     .map(|f| {
                         let p = load(f).map_err(|e| e.context(f.display().to_string()));
-                        progress.report(Stage::Analyse, 0.8 * (done.fetch_add(1, Ordering::Relaxed) + 1) as f32 / files.len() as f32);
+                        progress.report(Stage::Analyze, 0.8 * (done.fetch_add(1, Ordering::Relaxed) + 1) as f32 / files.len() as f32);
                         p
                     })
                     .collect()

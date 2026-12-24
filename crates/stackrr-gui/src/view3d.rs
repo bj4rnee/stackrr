@@ -1,6 +1,6 @@
-//! 3D tab: stack's relief as a textured surface to turn with mouse. Option to display as red-cyan
-//! anaglyph. The relief is rendered from preview frames (`stackrr_core::relief`), the texture from
-//! the shown result. Can be saved as PNG, drawn offscreen for larger size. Relief as GLB model.
+//! 3D tab: the stack's relief as a textured surface to turn with the mouse, also as red-cyan
+//! anaglyph. The relief comes from the preview frames (`stackrr_core::relief`), the texture from
+//! the shown result. Saves the view as PNG, drawn offscreen and the relief as GLB model.
 
 use crate::app::App;
 use crate::dialogs::{Purpose, Request};
@@ -197,7 +197,7 @@ impl View3d {
 }
 
 fn background() -> [f64; 4] {
-    theme::CANVAS.to_normalized_gamma_f32().map(|c| c as f64)
+    theme::canvas().to_normalized_gamma_f32().map(|c| c as f64)
 }
 
 /// Sources, alignment and preview frames of what is shown, or why it cannot be measured.
@@ -467,7 +467,7 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
         }
         _ => String::new(),
     };
-    ui.label(RichText::new(status).size(12.0).color(theme::TEXT_DIM));
+    ui.label(RichText::new(status).size(12.0).color(theme::text_dim()));
     ui.add_space(8.0);
     crate::panels::slider_row(ui, "Depth", &mut v.depth, 0.0..=100.0, 1.0, "Height of the relief in % of the image width");
     crate::panels::slider_row(ui, "Shading", &mut v.shading, 0.0..=100.0, 1.0, "Light strength from the upper left");

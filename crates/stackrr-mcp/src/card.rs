@@ -199,7 +199,7 @@ fn exiftool_dump(program: &std::ffi::OsStr, path: &std::path::Path, limit: std::
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if t0.elapsed() < limit && !p.is_cancelled() => std::thread::sleep(std::time::Duration::from_millis(20)),
+            Ok(None) if t0.elapsed() < limit && !p.is_canceled() => std::thread::sleep(std::time::Duration::from_millis(20)),
             Ok(None) => {
                 // the reader thread ends when the pipe closes
                 let _ = child.kill();
@@ -267,7 +267,7 @@ pub fn check_groups(card: &Card, groups: &[usize], p: &Reporter) -> Result<Value
             ]))
         })();
         rows.push(row.unwrap_or_else(|e| json!([group_id(g), Value::Null, Value::Null, format!("failed: {e:#}"), "", {}, Value::Null])));
-        if stackrr_core::Progress::is_cancelled(p) {
+        if stackrr_core::Progress::is_canceled(p) {
             bail!("canceled");
         }
     }

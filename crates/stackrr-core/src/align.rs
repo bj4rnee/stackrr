@@ -1,6 +1,6 @@
 //! Frame alignment and warping.
 //!
-//! Every frame's reduced grey image is matched against its predecessor with a coarse-to-fine
+//! Every frame's reduced gray image is matched against its predecessor with a coarse-to-fine
 //! grid search over shift, scale and rotation on a 2×2 box pyramid. The cost of a candidate is
 //! the standard deviation of `cur - ref∘T` over a sparse sample grid, so a constant brightness
 //! offset does not matter; a brightness ratio is measured separately. The arithmetic is plain
@@ -265,7 +265,7 @@ pub struct SearchWork {
     pub refine: u64,
 }
 
-/// Picture part of a frame, in pixels of the frame or a scaled copy (detection grey, pyramid
+/// Picture part of a frame, in pixels of the frame or a scaled copy (detection gray, pyramid
 /// level). Samples outside count as outside the frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Bounds {
@@ -303,7 +303,7 @@ pub struct Aligner {
     /// Largest brightness deviation, reported only from 0.15 on.
     pub max_brightness_deviation: f32,
     mag_hist: [f32; 2],
-    /// First frame whose magnification breaks the trend of its neighbours.
+    /// First frame whose magnification breaks the trend of its neighbors.
     pub abnormal_magnification: Option<usize>,
     /// Area covered by all frames so far, canvas coordinates at detection scale.
     pub valid: Rect,
@@ -331,18 +331,18 @@ impl Aligner {
         }
     }
 
-    /// Detect the next frame's transform from its reduced grey image. Returns the accumulated
+    /// Detect the next frame's transform from its reduced gray image. Returns the accumulated
     /// transform at detection scale.
-    pub fn add_frame(&mut self, grey: &Plane16) -> Transform {
+    pub fn add_frame(&mut self, gray: &Plane16) -> Transform {
         if self.cfg.limits.is_none() {
             let p = Transform::zero();
             self.results.push(p);
             self.relative.push(p);
             return p;
         }
-        let (w, h) = (grey.w, grey.h);
+        let (w, h) = (gray.w, gray.h);
         if self.ref_pyr.is_empty() {
-            self.ref_pyr = vec![grey.clone()];
+            self.ref_pyr = vec![gray.clone()];
             self.acc = Transform::identity_at(w as f32 * 0.5, h as f32 * 0.5);
             self.check_magnification(self.acc.mag[0]);
             self.update_valid(w, h);
@@ -354,7 +354,7 @@ impl Aligner {
             let n = estimate_levels(self.ref_pyr[0].w, self.ref_pyr[0].h, 2.0, 32, 0);
             extend_pyramid(&mut self.ref_pyr, n);
         }
-        let mut cur_pyr = vec![grey.clone()];
+        let mut cur_pyr = vec![gray.clone()];
         extend_pyramid(&mut cur_pyr, self.ref_pyr.len());
 
         let rf = &self.cfg.rect;

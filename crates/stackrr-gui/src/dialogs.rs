@@ -113,7 +113,7 @@ impl Dialogs {
         self.pending = Some((r.purpose, rx));
     }
 
-    /// The chosen paths of a finished dialog; `None` while open or when cancelled.
+    /// The chosen paths of a finished dialog, `None` while open or when canceled.
     pub fn poll(&mut self) -> Option<(Purpose, Vec<PathBuf>)> {
         let (purpose, rx) = self.pending.as_ref()?;
         let purpose = *purpose;

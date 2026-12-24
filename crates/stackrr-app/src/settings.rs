@@ -16,7 +16,7 @@ pub struct StackSettings {
     pub limits: Limits,
     pub auto_crop: bool,
     pub hot_pixels: bool,
-    /// Merge raws as half-resolution colour planes instead of demosaiced frames.
+    /// Merge raws as half-resolution color planes instead of demosaiced frames.
     pub raw_planes: bool,
     /// Methods C and D: coarse tones from the frame where nearby edges are sharp.
     pub halo_reduction: bool,

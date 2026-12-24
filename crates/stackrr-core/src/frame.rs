@@ -1,6 +1,6 @@
 use crate::align::Rect;
 use crate::error::Result;
-use crate::focus::{detection_scale, grey, grey_reduced};
+use crate::focus::{detection_scale, gray, gray_reduced};
 use crate::image::{Image, Plane16};
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -10,12 +10,12 @@ use std::sync::{Arc, Mutex};
 /// A decoded source frame.
 #[derive(Clone, Debug)]
 pub struct Frame {
-    /// Colour in `[0, 1]`, or the four CFA planes of a raw frame.
+    /// Color in `[0, 1]`, or the four CFA planes of a raw frame.
     pub image: Image,
     /// Bit depth of the source file (8, 16, or 32 for float).
     pub bits: u8,
-    /// Precomputed grey image for alignment and the focus measure, with its scale relative to
-    /// `image`. Without it the grey image is derived from `image` at half size.
+    /// Precomputed gray image for alignment and the focus measure, with its scale relative to
+    /// `image`. Without it the gray image is derived from `image` at half size.
     pub detect: Option<(Plane16, f32)>,
     /// Sample phase per channel in pixels, for channels on shifted lattices (CFA planes).
     pub phases: Option<Vec<[f32; 2]>>,
@@ -28,13 +28,13 @@ impl Frame {
     }
 }
 
-/// How sample values relate to linear light; decides how a brightness factor is applied.
+/// How sample values relate to linear light, which decides how a brightness factor applies.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Encoding {
     /// The factor multiplies the stored values.
     Plain,
-    /// `z = ((x + p)/(1 + p))^(1/γ)` with linear `x`; a factor `b` measured on gamma-encoded grey
-    /// becomes `x * b^γ` in linear light.
+    /// `z = ((x + pedestal)/(1 + pedestal))^(1/gamma)` with linear `x`. A factor `b` measured on
+    /// gamma-encoded gray becomes `x * b^gamma` in linear light.
     PedestalGamma { pedestal: f32, gamma: f32 },
 }
 
@@ -105,22 +105,22 @@ pub struct Analysis {
     pub h: usize,
     /// Channels of the frame's image.
     pub c: usize,
-    /// Grey image for alignment and the focus measure, and its scale relative to the frame.
-    pub grey: Plane16,
+    /// Gray image for alignment and the focus measure, and its scale relative to the frame.
+    pub gray: Plane16,
     pub scale: f32,
 }
 
 impl Analysis {
     pub fn of(mut frame: Frame) -> Self {
-        let (grey, scale) = detection(&mut frame);
-        Self { w: frame.image.w, h: frame.image.h, c: frame.image.c, grey, scale }
+        let (gray, scale) = detection(&mut frame);
+        Self { w: frame.image.w, h: frame.image.h, c: frame.image.c, gray, scale }
     }
 }
 
-/// The frame's grey detection image and its scale: `detect` if the source made one, else derived
+/// The frame's gray detection image and its scale: `detect` if the source made one, else derived
 /// from the image at half size.
 pub fn detection(frame: &mut Frame) -> (Plane16, f32) {
-    frame.detect.take().unwrap_or_else(|| (grey_reduced(&grey(&frame.image, frame.bits)), detection_scale(frame.image.w)))
+    frame.detect.take().unwrap_or_else(|| (gray_reduced(&gray(&frame.image, frame.bits)), detection_scale(frame.image.w)))
 }
 
 /// A frame request: the whole frame or only its analysis data.
@@ -140,7 +140,7 @@ pub trait FrameSource: Sync {
 
     fn load(&self, index: usize) -> Result<Frame>;
 
-    /// Only the analysis data of a frame. Sources that make the grey image cheaper than the whole
+    /// Only the analysis data of a frame. Sources that make the gray image cheaper than the whole
     /// frame override this.
     fn load_analysis(&self, index: usize) -> Result<Analysis> {
         self.load(index).map(Analysis::of)

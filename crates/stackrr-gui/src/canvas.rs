@@ -48,7 +48,7 @@ fn empty_state(app: &mut App, ui: &mut Ui, rect: Rect) {
     let hovering = ui.input(|i| !i.raw.hovered_files.is_empty());
     let drops = drops_work();
     let zone = Rect::from_center_size(rect.center(), vec2(440.0, 260.0).min(rect.size() - vec2(40.0, 40.0)));
-    let stroke = Stroke::new(1.5, if hovering { theme::accent() } else { theme::BORDER });
+    let stroke = Stroke::new(1.5, if hovering { theme::accent() } else { theme::outline() });
     ui.painter().rect(
         zone,
         16.0,
@@ -58,10 +58,10 @@ fn empty_state(app: &mut App, ui: &mut Ui, rect: Rect) {
     );
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(zone.shrink(24.0)).layout(egui::Layout::top_down(egui::Align::Center)));
     child.add_space(18.0);
-    child.label(icons::rich(Icon::Layers, 40.0).color(theme::TEXT_DIM));
+    child.label(icons::rich(Icon::Layers, 40.0).color(theme::text_dim()));
     child.add_space(10.0);
-    child.label(RichText::new(if drops { "Drop a folder or images here" } else { "Open a folder or images" }).size(18.0).color(theme::TEXT));
-    child.label(RichText::new("JPEG, PNG, TIFF, HEIC or camera raws of one focus stack").color(theme::TEXT_DIM));
+    child.label(RichText::new(if drops { "Drop a folder or images here" } else { "Open a folder or images" }).size(18.0).color(theme::text()));
+    child.label(RichText::new("JPEG, PNG, TIFF, HEIC or camera raws of one focus stack").color(theme::text_dim()));
     child.add_space(14.0);
     child.horizontal(|ui| {
         let w = 2.0 * 140.0 + ui.spacing().item_spacing.x;
@@ -75,7 +75,7 @@ fn empty_state(app: &mut App, ui: &mut Ui, rect: Rect) {
     });
     // if !drops {
     //     child.add_space(10.0);
-    //     child.label(RichText::new("Drag & drop needs X11 on Wayland: start stackrr with env -u WAYLAND_DISPLAY").size(11.0).color(theme::TEXT_DIM));
+    //     child.label(RichText::new("Drag & drop needs X11 on Wayland: start stackrr with env -u WAYLAND_DISPLAY").size(11.0).color(theme::text_dim()));
     // }
 }
 
@@ -86,22 +86,22 @@ pub fn centered_note(ui: &Ui, pane: Rect, text: &str, spinner: bool) {
         let c = pane.center() - vec2(0.0, 18.0);
         for k in 0..8 {
             let a = t * 6.0 + k as f32 * std::f32::consts::TAU / 8.0;
-            let alpha = ((k as f32 + 1.0) / 8.0 * 200.0) as u8;
-            p.circle_filled(c + vec2(a.cos(), a.sin()) * 10.0, 2.2, Color32::from_white_alpha(alpha));
+            let alpha = (k as f32 + 1.0) / 8.0 * 0.8;
+            p.circle_filled(c + vec2(a.cos(), a.sin()) * 10.0, 2.2, theme::text().gamma_multiply(alpha));
         }
         ui.ctx().request_repaint();
     }
     // long errors wrap inside the pane
-    let mut job = egui::text::LayoutJob::simple(text.to_owned(), FontId::proportional(13.0), theme::TEXT_DIM, (pane.width() - 48.0).max(120.0));
+    let mut job = egui::text::LayoutJob::simple(text.to_owned(), FontId::proportional(13.0), theme::text_dim(), (pane.width() - 48.0).max(120.0));
     job.halign = egui::Align::Center;
     let galley = p.layout_job(job);
     let at = pane.center() + vec2(0.0, 6.0 - galley.size().y / 2.0);
-    p.galley(at, galley, theme::TEXT_DIM);
+    p.galley(at, galley, theme::text_dim());
 }
 
 pub fn show(app: &mut App, ui: &mut Ui) {
     let full = ui.max_rect();
-    ui.painter().rect_filled(full, 0.0, theme::CANVAS);
+    ui.painter().rect_filled(full, 0.0, theme::canvas());
     if app.session.is_none() {
         empty_state(app, ui, full);
         return;
@@ -163,7 +163,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     }
     paint_output(app, ui, out_pane);
     if let Some(d) = divider {
-        ui.painter().rect_filled(d, 0.0, theme::DIVIDER);
+        ui.painter().rect_filled(d, 0.0, theme::divider());
     }
 
     if retouchable {
@@ -363,7 +363,7 @@ fn paint_output(app: &mut App, ui: &mut Ui, pane: Rect) {
                 }
                 OutputState::Unloaded => centered_note(ui, pane, "Canceled. Select the output to render it again.", false),
                 OutputState::Failed(e) => centered_note(ui, pane, &format!("Failed: {e}"), false),
-                OutputState::Cancelled => centered_note(ui, pane, "Canceled", false),
+                OutputState::Canceled => centered_note(ui, pane, "Canceled", false),
             }
         }
     }

@@ -43,7 +43,7 @@ impl Method {
     }
 }
 
-/// Corrections of the reference stacker behaviour, all on by default. [`Fixes::reference`]
+/// Corrections of the reference stacker behavior, all on by default. [`Fixes::reference`]
 /// turns them off to reproduce the reference stacker exactly, for regression checks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Fixes {

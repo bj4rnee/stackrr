@@ -2,7 +2,7 @@
 
 pub mod align;
 pub mod blur;
-pub mod colour;
+pub mod color;
 pub mod depth;
 pub mod detail;
 pub mod energy;

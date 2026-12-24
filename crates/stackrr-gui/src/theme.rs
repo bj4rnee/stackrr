@@ -1,81 +1,345 @@
-use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Stroke, TextStyle, Visuals, vec2};
-use std::sync::{Arc, OnceLock};
+//! Colors, fonts + widget style. Light or dark follows the system on macOS and Windows.
+//! `STACKRR_THEME=light|dark|system` overrides. Linux has no common way to tell -> dark theme used.
 
-pub const CANVAS: Color32 = Color32::from_rgb(22, 22, 25);
-pub const PANEL: Color32 = Color32::from_rgb(31, 31, 35);
-pub const SURFACE: Color32 = Color32::from_rgb(41, 41, 46);
-pub const SURFACE_HOVER: Color32 = Color32::from_rgb(52, 52, 58);
-pub const SURFACE_ACTIVE: Color32 = Color32::from_rgb(62, 62, 70);
-pub const BORDER: Color32 = Color32::from_rgb(48, 48, 54);
-pub const DIVIDER: Color32 = Color32::from_rgb(72, 72, 80);
-pub const TEXT: Color32 = Color32::from_rgb(228, 228, 232);
-pub const TEXT_DIM: Color32 = Color32::from_rgb(146, 146, 156);
-pub const WARN: Color32 = Color32::from_rgb(242, 178, 64);
-pub const ERROR: Color32 = Color32::from_rgb(238, 92, 86);
-pub const SUCCESS: Color32 = Color32::from_rgb(92, 196, 120);
+use eframe::egui::{
+    self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Stroke, TextStyle, Theme, ThemePreference, Visuals, vec2,
+};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+/// Colors of theme.
+struct Palette {
+    light: bool,
+    /// Behind images, under segmented controls and in text fields.
+    canvas: Color32,
+    panel: Color32,
+    /// Buttons and cards.
+    surface: Color32,
+    surface_hover: Color32,
+    surface_active: Color32,
+    /// Slider rails and handles.
+    rail: Color32,
+    /// Unfilled part of progress bars.
+    track: Color32,
+    /// Outline of an unchecked box.
+    check: Color32,
+    border: Color32,
+    /// Outlines on the canvas.
+    outline: Color32,
+    divider: Color32,
+    text: Color32,
+    text_dim: Color32,
+    /// Button text at rest.
+    text_button: Color32,
+    warn: Color32,
+    error: Color32,
+    success: Color32,
+    /// Fill of buttons that lose work at rest, hovered and pressed, then their text.
+    danger: [Color32; 4],
+    /// Captions over images: background, then text.
+    caption: [Color32; 2],
+    /// Accent share of selected rows, mixed into `canvas` (dark) or `panel` (light).
+    soft: f32,
+}
+
+const DARK: Palette = Palette {
+    light: false,
+    canvas: Color32::from_rgb(22, 22, 25),
+    panel: Color32::from_rgb(31, 31, 35),
+    surface: Color32::from_rgb(41, 41, 46),
+    surface_hover: Color32::from_rgb(52, 52, 58),
+    surface_active: Color32::from_rgb(62, 62, 70),
+    rail: Color32::from_rgb(41, 41, 46),
+    track: Color32::from_rgb(22, 22, 25),
+    check: Color32::from_rgb(62, 62, 70),
+    border: Color32::from_rgb(48, 48, 54),
+    outline: Color32::from_rgb(48, 48, 54),
+    divider: Color32::from_rgb(72, 72, 80),
+    text: Color32::from_rgb(228, 228, 232),
+    text_dim: Color32::from_rgb(146, 146, 156),
+    text_button: Color32::from_rgb(208, 208, 214),
+    warn: Color32::from_rgb(242, 178, 64),
+    error: Color32::from_rgb(238, 92, 86),
+    success: Color32::from_rgb(92, 196, 120),
+    danger: [Color32::from_rgb(78, 36, 38), Color32::from_rgb(100, 44, 46), Color32::from_rgb(120, 52, 54), Color32::from_rgb(255, 190, 184)],
+    caption: [Color32::from_black_alpha(150), Color32::from_rgb(228, 228, 232)],
+    soft: 0.3,
+};
+
+const LIGHT: Palette = Palette {
+    light: true,
+    canvas: Color32::from_rgb(226, 226, 230),
+    panel: Color32::from_rgb(246, 246, 248),
+    surface: Color32::from_rgb(233, 233, 237),
+    surface_hover: Color32::from_rgb(223, 223, 228),
+    surface_active: Color32::from_rgb(206, 206, 213),
+    rail: Color32::from_rgb(214, 214, 220),
+    track: Color32::from_rgb(206, 206, 213),
+    check: Color32::from_rgb(158, 158, 167),
+    border: Color32::from_rgb(222, 222, 227),
+    outline: Color32::from_rgb(196, 196, 204),
+    divider: Color32::from_rgb(200, 200, 207),
+    text: Color32::from_rgb(29, 29, 33),
+    text_dim: Color32::from_rgb(106, 106, 116),
+    text_button: Color32::from_rgb(44, 44, 50),
+    warn: Color32::from_rgb(160, 98, 0),
+    error: Color32::from_rgb(196, 43, 28),
+    success: Color32::from_rgb(15, 123, 15),
+    danger: [Color32::from_rgb(252, 228, 227), Color32::from_rgb(248, 213, 211), Color32::from_rgb(242, 198, 195), Color32::from_rgb(176, 36, 28)],
+    // white at 80 %, premultiplied
+    caption: [Color32::from_rgba_premultiplied(205, 205, 205, 205), Color32::from_rgb(29, 29, 33)],
+    soft: 0.2,
+};
+
+/// Whether this frame is drawn light. Set by [`sync`].
+static LIGHT_THEME: AtomicBool = AtomicBool::new(false);
+
+fn palette() -> &'static Palette {
+    if LIGHT_THEME.load(Ordering::Relaxed) { &LIGHT } else { &DARK }
+}
+
+/// Pick the colors of the theme egui draws this frame with. Call first thing in every frame.
+pub fn sync(ctx: &egui::Context) {
+    LIGHT_THEME.store(ctx.theme() == Theme::Light, Ordering::Relaxed);
+}
+
+pub fn canvas() -> Color32 {
+    palette().canvas
+}
+
+pub fn panel() -> Color32 {
+    palette().panel
+}
+
+pub fn surface() -> Color32 {
+    palette().surface
+}
+
+pub fn surface_hover() -> Color32 {
+    palette().surface_hover
+}
+
+pub fn surface_active() -> Color32 {
+    palette().surface_active
+}
+
+pub fn track() -> Color32 {
+    palette().track
+}
+
+pub fn check_outline() -> Color32 {
+    palette().check
+}
+
+pub fn border() -> Color32 {
+    palette().border
+}
+
+pub fn outline() -> Color32 {
+    palette().outline
+}
+
+pub fn divider() -> Color32 {
+    palette().divider
+}
+
+pub fn text() -> Color32 {
+    palette().text
+}
+
+pub fn text_dim() -> Color32 {
+    palette().text_dim
+}
+
+pub fn warn() -> Color32 {
+    palette().warn
+}
+
+pub fn error() -> Color32 {
+    palette().error
+}
+
+pub fn success() -> Color32 {
+    palette().success
+}
+
+/// Background and text of captions over images.
+pub fn caption() -> (Color32, Color32) {
+    let [fill, text] = palette().caption;
+    (fill, text)
+}
 
 pub const RADIUS: u8 = 6;
 
-static ACCENT: OnceLock<Color32> = OnceLock::new();
+/// The accent for dark and for light backgrounds.
+#[derive(Clone, Copy, PartialEq)]
+struct Accent {
+    dark: Color32,
+    light: Color32,
+}
 
-/// The system accent colour on macOS and Windows, blue elsewhere.
+static ACCENT: Mutex<Option<Accent>> = Mutex::new(None);
+
+fn read_accent() -> Accent {
+    system_accent().unwrap_or(Accent { dark: Color32::from_rgb(82, 139, 255), light: Color32::from_rgb(36, 99, 224) })
+}
+
+fn accents() -> Accent {
+    *ACCENT.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(read_accent)
+}
+
+fn accent_of(p: &Palette) -> Color32 {
+    if p.light { accents().light } else { accents().dark }
+}
+
+/// Windows settings changed: pick up a new accent, and set the title bar theme again, which winit
+/// put back to the system's.
+#[cfg(windows)]
+pub fn settings_changed(ctx: &egui::Context) {
+    let accent = read_accent();
+    if ACCENT.lock().unwrap_or_else(|e| e.into_inner()).replace(accent) != Some(accent) {
+        ctx.set_visuals_of(Theme::Dark, visuals(&DARK));
+        ctx.set_visuals_of(Theme::Light, visuals(&LIGHT));
+    }
+    let window = match ctx.options(|o| o.theme_preference) {
+        ThemePreference::Dark => egui::SystemTheme::Dark,
+        ThemePreference::Light => egui::SystemTheme::Light,
+        ThemePreference::System => return,
+    };
+    ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(window));
+}
+
+/// The system accent color on macOS and Windows, blue elsewhere.
 pub fn accent() -> Color32 {
-    *ACCENT.get_or_init(|| system_accent().unwrap_or(Color32::from_rgb(82, 139, 255)))
+    accent_of(palette())
 }
 
-/// The accent blended into the canvas, for selected items.
+fn soft_of(p: &Palette) -> Color32 {
+    let base = if p.light { p.panel } else { p.canvas };
+    base.lerp_to_gamma(accent_of(p), p.soft)
+}
+
+/// The accent blended into the background, for selected rows.
 pub fn accent_soft() -> Color32 {
-    CANVAS.lerp_to_gamma(accent(), 0.3)
+    soft_of(palette())
 }
 
-/// Text and marks drawn on the accent colour.
-pub fn on_accent() -> Color32 {
-    let [r, g, b, _] = accent().to_array();
+fn on_accent_of(p: &Palette) -> Color32 {
+    let [r, g, b, _] = accent_of(p).to_array();
     let luma = 0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32;
     if luma > 170.0 { Color32::from_rgb(24, 24, 28) } else { Color32::WHITE }
 }
 
-#[cfg(target_os = "macos")]
-fn system_accent() -> Option<Color32> {
-    use objc2_app_kit::{NSColor, NSColorSpace};
-    let c = NSColor::controlAccentColor().colorUsingColorSpace(&NSColorSpace::sRGBColorSpace())?;
-    let channel = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    Some(Color32::from_rgb(channel(c.redComponent()), channel(c.greenComponent()), channel(c.blueComponent())))
+/// Text and marks drawn on the accent color.
+pub fn on_accent() -> Color32 {
+    on_accent_of(palette())
 }
 
-#[cfg(windows)]
-fn system_accent() -> Option<Color32> {
-    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
-    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-    let (key, name) = (wide("Software\\Microsoft\\Windows\\DWM"), wide("AccentColor"));
-    let (mut abgr, mut size) = (0u32, 4u32);
-    // SAFETY: valid NUL-terminated strings and a 4-byte buffer for a REG_DWORD.
-    let status = unsafe {
-        RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), (&raw mut abgr).cast(), &mut size)
-    };
-    (status == 0).then(|| Color32::from_rgb(abgr as u8, (abgr >> 8) as u8, (abgr >> 16) as u8))
+/// Text of a button that is one of a group or a toggle.
+pub fn choice_text(selected: bool) -> Color32 {
+    let p = palette();
+    match selected {
+        false => p.text_dim,
+        true if p.light => on_accent_of(p),
+        true => p.text,
+    }
 }
 
-/// painted in growing window before next frame. This function helps with black strips on resize.
-#[cfg(windows)]
-pub fn set_window_background(window: &impl raw_window_handle::HasWindowHandle) {
-    use raw_window_handle::RawWindowHandle;
-    use windows_sys::Win32::Graphics::Gdi::CreateSolidBrush;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GCLP_HBRBACKGROUND, SetClassLongPtrW};
-    let Ok(RawWindowHandle::Win32(h)) = window.window_handle().map(|h| h.as_raw()) else { return };
-    let rgb = PANEL.r() as u32 | (PANEL.g() as u32) << 8 | (PANEL.b() as u32) << 16;
-    // SAFETY: live window of this process. The brush is set for process lifetime
-    unsafe {
-        let brush = CreateSolidBrush(rgb);
-        if !brush.is_null() {
-            SetClassLongPtrW(h.hwnd.get() as _, GCLP_HBRBACKGROUND, brush as isize);
+/// `STACKRR_THEME`, else the system's theme on macOS and Windows and dark elsewhere.
+fn preference() -> ThemePreference {
+    let system = if cfg!(any(target_os = "macos", windows)) { ThemePreference::System } else { ThemePreference::Dark };
+    let Ok(value) = std::env::var("STACKRR_THEME") else { return system };
+    match value.trim().to_ascii_lowercase().as_str() {
+        "dark" => ThemePreference::Dark,
+        "light" => ThemePreference::Light,
+        "" | "system" => system,
+        _ => {
+            eprintln!("stackrr: STACKRR_THEME={value} is not dark, light or system. Ignored.");
+            system
         }
     }
 }
 
+/// `controlAccentColor` as it resolves in the dark and in the light appearance.
+#[cfg(target_os = "macos")]
+fn system_accent() -> Option<Accent> {
+    use objc2_app_kit::{NSAppearance, NSAppearanceName, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSColor, NSColorSpace};
+    use std::cell::Cell;
+    let channel = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let resolve = |name: &NSAppearanceName| {
+        let appearance = NSAppearance::appearanceNamed(name)?;
+        let color = Cell::new(None);
+        appearance.performAsCurrentDrawingAppearance(&block2::StackBlock::new(|| {
+            let c = NSColor::controlAccentColor().colorUsingColorSpace(&NSColorSpace::sRGBColorSpace());
+            color.set(c.map(|c| Color32::from_rgb(channel(c.redComponent()), channel(c.greenComponent()), channel(c.blueComponent()))));
+        }));
+        color.get()
+    };
+    // SAFETY: AppKit's constant appearance names.
+    let (dark, light) = unsafe { (NSAppearanceNameDarkAqua, NSAppearanceNameAqua) };
+    Some(Accent { dark: resolve(dark)?, light: resolve(light)? })
+}
+
+/// The accent color, and on light backgrounds the darker shade Windows itself uses there.
+#[cfg(windows)]
+fn system_accent() -> Option<Accent> {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RegGetValueW};
+    let read = |key: &str, name: &str, kind: u32, buf: &mut [u8]| {
+        let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        let (key, name, mut size) = (wide(key), wide(name), buf.len() as u32);
+        // SAFETY: NUL-terminated strings and a buffer of `size` bytes.
+        let status =
+            unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), kind, std::ptr::null_mut(), buf.as_mut_ptr().cast(), &mut size) };
+        status == 0
+    };
+    // 0xAABBGGRR
+    let mut rgba = [0u8; 4];
+    if !read("Software\\Microsoft\\Windows\\DWM", "AccentColor", RRF_RT_REG_DWORD, &mut rgba) {
+        return None;
+    }
+    let dark = Color32::from_rgb(rgba[0], rgba[1], rgba[2]);
+    // RGBA shades from light 3 to dark 3. Light theme buttons use dark 1.
+    let mut shades = [0u8; 32];
+    let light = if read("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent", "AccentPalette", RRF_RT_REG_BINARY, &mut shades) {
+        Color32::from_rgb(shades[16], shades[17], shades[18])
+    } else {
+        dark.lerp_to_gamma(Color32::BLACK, 0.2)
+    };
+    Some(Accent { dark, light })
+}
+
 #[cfg(not(any(target_os = "macos", windows)))]
-fn system_accent() -> Option<Color32> {
+fn system_accent() -> Option<Accent> {
     None
+}
+
+/// What Windows paints in a growing window before the next frame: the panel color instead of
+/// black strips. Cheap when the theme didn't change.
+#[cfg(windows)]
+pub fn set_window_background(window: &impl raw_window_handle::HasWindowHandle) {
+    use raw_window_handle::RawWindowHandle;
+    use std::sync::atomic::AtomicU32;
+    use windows_sys::Win32::Graphics::Gdi::{CreateSolidBrush, DeleteObject};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GCLP_HBRBACKGROUND, SetClassLongPtrW};
+    static PAINTED: AtomicU32 = AtomicU32::new(u32::MAX);
+    let [r, g, b, _] = panel().to_array();
+    let rgb = r as u32 | (g as u32) << 8 | (b as u32) << 16;
+    if PAINTED.load(Ordering::Relaxed) == rgb {
+        return;
+    }
+    let Ok(RawWindowHandle::Win32(h)) = window.window_handle().map(|h| h.as_raw()) else { return };
+    // SAFETY: live window of this process. The class gives up the old brush, so it is ours to free.
+    unsafe {
+        let brush = CreateSolidBrush(rgb);
+        if brush.is_null() {
+            return;
+        }
+        let old = SetClassLongPtrW(h.hwnd.get() as _, GCLP_HBRBACKGROUND, brush as isize);
+        if old != 0 {
+            DeleteObject(old as _);
+        }
+    }
+    PAINTED.store(rgb, Ordering::Relaxed);
 }
 
 const UI_FONTS: &[&str] = &[
@@ -133,46 +397,61 @@ fn font_definitions() -> FontDefinitions {
     fonts
 }
 
-pub fn install(ctx: &egui::Context) {
-    ctx.set_fonts(font_definitions());
-
-    let mut v = Visuals::dark();
+fn visuals(p: &Palette) -> Visuals {
+    let mut v = if p.light { Visuals::light() } else { Visuals::dark() };
     let r = CornerRadius::same(RADIUS);
-    v.panel_fill = PANEL;
-    v.window_fill = PANEL;
-    v.window_stroke = Stroke::new(1.0, BORDER);
+    v.panel_fill = p.panel;
+    v.window_fill = p.panel;
+    v.window_stroke = Stroke::new(1.0, p.border);
     v.window_corner_radius = CornerRadius::same(10);
     v.menu_corner_radius = CornerRadius::same(8);
-    v.extreme_bg_color = CANVAS;
-    v.faint_bg_color = SURFACE;
+    v.extreme_bg_color = p.canvas;
+    v.faint_bg_color = p.surface;
     v.override_text_color = None;
-    v.selection.bg_fill = accent_soft();
-    v.selection.stroke = Stroke::new(1.0, accent());
-    v.hyperlink_color = accent();
-    v.warn_fg_color = WARN;
-    v.error_fg_color = ERROR;
+    // Selected buttons and slider fills. A tint looks switched off on light backgrounds.
+    let (fill, mark) = if p.light { (accent_of(p), on_accent_of(p)) } else { (soft_of(p), accent_of(p)) };
+    v.selection.bg_fill = fill;
+    v.selection.stroke = Stroke::new(1.0, mark);
+    v.hyperlink_color = accent_of(p);
+    v.warn_fg_color = p.warn;
+    v.error_fg_color = p.error;
     v.slider_trailing_fill = true;
     v.indent_has_left_vline = false;
     v.collapsing_header_frame = false;
 
     let w = &mut v.widgets;
-    w.noninteractive.bg_fill = PANEL;
-    w.noninteractive.weak_bg_fill = PANEL;
-    w.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
-    w.noninteractive.fg_stroke = Stroke::new(1.0, TEXT_DIM);
+    w.noninteractive.bg_fill = p.panel;
+    w.noninteractive.weak_bg_fill = p.panel;
+    w.noninteractive.bg_stroke = Stroke::new(1.0, p.border);
+    w.noninteractive.fg_stroke = Stroke::new(1.0, p.text_dim);
     w.noninteractive.corner_radius = r;
-    for (wv, fill) in [(&mut w.inactive, SURFACE), (&mut w.hovered, SURFACE_HOVER), (&mut w.active, SURFACE_ACTIVE), (&mut w.open, SURFACE_HOVER)] {
+    for (wv, fill) in
+        [(&mut w.inactive, p.surface), (&mut w.hovered, p.surface_hover), (&mut w.active, p.surface_active), (&mut w.open, p.surface_hover)]
+    {
         wv.bg_fill = fill;
         wv.weak_bg_fill = fill;
         wv.bg_stroke = Stroke::NONE;
-        wv.fg_stroke = Stroke::new(1.0, TEXT);
+        wv.fg_stroke = Stroke::new(1.0, p.text);
         wv.corner_radius = r;
         wv.expansion = 0.0;
     }
-    w.inactive.fg_stroke = Stroke::new(1.0, Color32::from_rgb(208, 208, 214));
-    ctx.set_visuals(v);
+    w.inactive.fg_stroke = Stroke::new(1.0, p.text_button);
+    w.inactive.bg_fill = p.rail;
+    v
+}
 
-    ctx.global_style_mut(|s| {
+pub fn install(ctx: &egui::Context) {
+    ctx.set_fonts(font_definitions());
+    // egui keeps the title bar (and the app appearance on macOS) in step with this
+    ctx.options_mut(|o| {
+        o.theme_preference = preference();
+        o.fallback_theme = Theme::Dark;
+        o.sync_window_theme = true;
+    });
+    ctx.set_visuals_of(Theme::Dark, visuals(&DARK));
+    ctx.set_visuals_of(Theme::Light, visuals(&LIGHT));
+
+    ctx.all_styles_mut(|s| {
         s.spacing.item_spacing = vec2(8.0, 6.0);
         s.spacing.button_padding = vec2(10.0, 5.0);
         s.spacing.interact_size = vec2(24.0, 26.0);
@@ -187,18 +466,15 @@ pub fn install(ctx: &egui::Context) {
     });
 }
 
-/// button for a choice that loses work: muted red fill with light red text.
+/// button for a choice that loses work: muted red fill with red text.
 pub fn danger_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    let [rest, hovered, pressed, label] = palette().danger;
     ui.scope(|ui| {
         let w = &mut ui.visuals_mut().widgets;
-        for (wv, fill) in [
-            (&mut w.inactive, Color32::from_rgb(78, 36, 38)),
-            (&mut w.hovered, Color32::from_rgb(100, 44, 46)),
-            (&mut w.active, Color32::from_rgb(120, 52, 54)),
-        ] {
+        for (wv, fill) in [(&mut w.inactive, rest), (&mut w.hovered, hovered), (&mut w.active, pressed)] {
             wv.bg_fill = fill;
             wv.weak_bg_fill = fill;
-            wv.fg_stroke = Stroke::new(1.0, Color32::from_rgb(255, 190, 184));
+            wv.fg_stroke = Stroke::new(1.0, label);
         }
         ui.button(text)
     })

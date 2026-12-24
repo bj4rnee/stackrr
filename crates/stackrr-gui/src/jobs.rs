@@ -19,7 +19,7 @@ impl Cancel {
         self.0.store(true, Ordering::Relaxed);
     }
 
-    pub fn is_cancelled(&self) -> bool {
+    pub fn is_canceled(&self) -> bool {
         self.0.load(Ordering::Relaxed)
     }
 }
@@ -173,14 +173,14 @@ impl Progress for RenderProgress {
         }
     }
 
-    fn is_cancelled(&self) -> bool {
-        self.cancel.is_cancelled()
+    fn is_canceled(&self) -> bool {
+        self.cancel.is_canceled()
     }
 }
 
 impl Progress for Cancel {
-    fn is_cancelled(&self) -> bool {
-        Cancel::is_cancelled(self)
+    fn is_canceled(&self) -> bool {
+        Cancel::is_canceled(self)
     }
 }
 
@@ -237,7 +237,7 @@ impl Jobs {
                 (None, None) => Look::default(),
             };
             files.par_iter().enumerate().for_each(|(key, path)| {
-                if cancel.is_cancelled() {
+                if cancel.is_canceled() {
                     return;
                 }
                 let result = load_source(path, preview_side, &look).map(Box::new).map_err(|e| format!("{e:#}"));
@@ -262,7 +262,7 @@ impl Jobs {
             let named = frames.len() == files.len();
             let result = stack(&ArcSource(frames), &params, &cancel);
             let result = match result {
-                Err(stackrr_core::Error::Cancelled) => return,
+                Err(stackrr_core::Error::Canceled) => return,
                 Err(stackrr_core::Error::SizeMismatch { frame, expected, found }) if named => {
                     let name = files[frame].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     Err(format!("{name} is {}\u{d7}{}, the first frame {}\u{d7}{}", found.0, found.1, expected.0, expected.1))
@@ -294,7 +294,7 @@ impl Jobs {
             let t0 = Instant::now();
             let preview_w = frames.first().map_or(1, |f| f.image.w);
             let result = match stackrr_core::relief::relief(&ArcSource(frames), &params, &cancel) {
-                Err(stackrr_core::Error::Cancelled) => return,
+                Err(stackrr_core::Error::Canceled) => return,
                 Err(e) => Err(e.to_string()),
                 Ok(r) => Ok(Box::new(crate::view3d::Mesh::new(id, &r, preview_w))),
             };
@@ -306,7 +306,7 @@ impl Jobs {
         let _ = self.renders.send(job);
     }
 
-    /// Warp a source frame onto an output: colour frames into its pixels, raws into its CFA
+    /// Warp a source frame onto an output: color frames into its pixels, raws into its CFA
     /// planes (`raw`).
     #[allow(clippy::too_many_arguments)]
     pub fn align_source(
@@ -349,7 +349,7 @@ impl Jobs {
         });
     }
 
-    /// Run save `id` of `name` in the background; `output` is marked saved when it succeeds.
+    /// Run save `id` of `name` in the background. `output` is marked saved when it succeeds.
     pub fn save(
         &self,
         id: usize,

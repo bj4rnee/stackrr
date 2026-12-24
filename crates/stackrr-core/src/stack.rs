@@ -1,8 +1,8 @@
 //! The stacking methods.
 //!
-//! Per frame: grey `(R+G+B)/3`, reduced to half size, alignment against the previous frame, and
+//! Per frame: gray `(R+G+B)/3`, reduced to half size, alignment against the previous frame, and
 //! the full-resolution frame warped with the accumulated transform. Focus measures are computed
-//! on the unaligned reduced grey frame and transformed afterwards.
+//! on the unaligned reduced gray frame and transformed afterward.
 
 use crate::align::{self, AlignConfig, Aligner, Bounds, Limits, Rect, Transform};
 use crate::blur::blur;
@@ -34,7 +34,7 @@ pub struct StackOutput {
 pub enum Warning {
     /// Brightness changed by this fraction or more across the stack.
     BrightnessDeviation(f32),
-    /// The magnification of this frame breaks the trend of its neighbours; the frames may be out
+    /// The magnification of this frame breaks the trend of its neighbors; the frames may be out
     /// of focus order.
     AbnormalMagnification(usize),
     /// Method C weights that exceeded 65535 and wrapped.
@@ -83,15 +83,15 @@ pub fn align_frames(src: &dyn FrameSource, p: &Params, progress: &dyn Progress) 
     for k in 0..n {
         check(progress)?;
         let an = src.load_analysis(k)?;
-        reg.register(&an.grey, an.scale, (an.w, an.h), p, k)?;
-        progress.report(Stage::Analyse, (k + 1) as f32 / n as f32);
+        reg.register(&an.gray, an.scale, (an.w, an.h), p, k)?;
+        progress.report(Stage::Analyze, (k + 1) as f32 / n as f32);
     }
     Ok(Alignment { transforms: reg.transforms(), crop: reg.crop(), warnings: reg.warnings() })
 }
 
 struct Prepared {
     frame: Frame,
-    grey: Plane16,
+    gray: Plane16,
     full: Transform,
 }
 
@@ -111,18 +111,18 @@ impl Registration {
     }
 
     fn prepare(&mut self, mut frame: Frame, p: &Params, k: usize) -> Result<Prepared> {
-        let (grey, scale) = detection(&mut frame);
-        let (_, full) = self.register(&grey, scale, (frame.image.w, frame.image.h), p, k)?;
-        Ok(Prepared { frame, grey, full })
+        let (gray, scale) = detection(&mut frame);
+        let (_, full) = self.register(&gray, scale, (frame.image.w, frame.image.h), p, k)?;
+        Ok(Prepared { frame, gray, full })
     }
 
     /// Frame `k`'s transform at detection scale and at full resolution.
-    fn register(&mut self, grey: &Plane16, scale: f32, (w, h): (usize, usize), p: &Params, k: usize) -> Result<(Transform, Transform)> {
+    fn register(&mut self, gray: &Plane16, scale: f32, (w, h): (usize, usize), p: &Params, k: usize) -> Result<(Transform, Transform)> {
         if k == 0 {
             self.dims = (w, h);
             self.scale = scale;
             if let Some(a) = &mut self.aligner {
-                a.area = self.area.map(|r| Bounds::of(Some(r), scale, grey.w, grey.h));
+                a.area = self.area.map(|r| Bounds::of(Some(r), scale, gray.w, gray.h));
             }
         } else if (w, h) != self.dims {
             return Err(Error::SizeMismatch { frame: k, expected: self.dims, found: (w, h) });
@@ -131,12 +131,12 @@ impl Registration {
             let full = *t.get(k).ok_or(Error::MissingTransform(k))?;
             let reduced = full.scaled(self.scale);
             if let Some(a) = &mut self.aligner {
-                a.add_known(reduced, grey.w, grey.h);
+                a.add_known(reduced, gray.w, gray.h);
             }
             return Ok((reduced, full));
         }
         let reduced = match &mut self.aligner {
-            Some(a) => a.add_frame(grey),
+            Some(a) => a.add_frame(gray),
             None => Transform::zero(),
         };
         Ok((reduced, reduced.scaled(1.0f32 / self.scale)))
@@ -288,7 +288,7 @@ fn pyramid_select(src: &dyn FrameSource, p: &Params, progress: &dyn Progress) ->
 
         let lap = pyramid::laplacian_nd(aligned_frame(&pr, p.fixes.exact_8bit, p.warp_kernel), levels, Kernel::Gauss666, Kernel::Gauss666);
         let wpyr = if is_a {
-            let o = contrast_map(&pr.grey, p.radius, p.radius);
+            let o = contrast_map(&pr.gray, p.radius, p.radius);
             let o = resize_to_u16(&o, w, h, Kernel::Triangle);
             let o = align::warp_plane(&o, &pr.full, true, Bounds::of(reg.area, 1.0, w, h));
             pyramid::gaussian_u16(o, levels, Kernel::Gauss666)
@@ -445,7 +445,7 @@ fn energy_select(src: &dyn FrameSource, p: &Params, progress: &dyn Progress) -> 
         check(progress)?;
         let pr = reg.prepare(src.load(k)?, p, k)?;
         let (w, h) = reg.dims;
-        // In pixel units: top-level entropy bins truncated grey values.
+        // In pixel units: top-level entropy bins truncated gray values.
         max = if pr.frame.bits == 8 { 255.0 } else { 65535.0 };
         let mut img = aligned_frame(&pr, p.fixes.exact_8bit, p.warp_kernel);
         img.data.par_iter_mut().for_each(|v| *v *= max);
@@ -644,14 +644,14 @@ fn depth_stack(src: &dyn FrameSource, p: &Params, pyramid_merge: bool, progress:
     for k in 0..n {
         check(progress)?;
         let an = src.load_analysis(k)?;
-        let (reduced, full) = reg.register(&an.grey, an.scale, (an.w, an.h), p, k)?;
+        let (reduced, full) = reg.register(&an.gray, an.scale, (an.w, an.h), p, k)?;
         nc = an.c;
-        let o = contrast_map(&an.grey, p.radius, p.radius);
+        let o = contrast_map(&an.gray, p.radius, p.radius);
         let o = align::resample_contrast(&o, &reduced, Bounds::of(reg.area, an.scale, o.w, o.h));
         let a = accum.get_or_insert_with(|| DepthAccum::new(o.w, o.h, n));
         a.add(&o, k as u32 * step);
         fulls.push(full);
-        progress.report(Stage::Analyse, (k + 1) as f32 / n as f32 * pass1);
+        progress.report(Stage::Analyze, (k + 1) as f32 / n as f32 * pass1);
     }
     let dims = reg.dims;
     let a = accum.expect("non-empty stack");

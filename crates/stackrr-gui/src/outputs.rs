@@ -49,7 +49,7 @@ pub enum OutputState {
     },
     Done(Box<Done>),
     Failed(String),
-    Cancelled,
+    Canceled,
 }
 
 pub struct Output {
@@ -147,7 +147,7 @@ impl Done {
 
 pub fn stage_label(stage: Stage) -> &'static str {
     match stage {
-        Stage::Analyse => "Analyzing",
+        Stage::Analyze => "Analyzing",
         Stage::Merge => "Merging",
         Stage::Finish => "Finishing",
     }
@@ -213,7 +213,7 @@ impl Output {
     pub fn cancel_render(&mut self) {
         self.cancel.cancel();
         if matches!(self.state, OutputState::Waiting) {
-            self.state = if self.reproducible() { OutputState::Unloaded } else { OutputState::Cancelled };
+            self.state = if self.reproducible() { OutputState::Unloaded } else { OutputState::Canceled };
         }
     }
 
@@ -253,7 +253,7 @@ pub enum Action {
     CloseStack(u64),
 }
 
-/// Text of a warning; `files` are the stacked frames.
+/// Text of a warning about the stacked frames `files`.
 pub fn warning_text(w: &Warning, files: &[PathBuf]) -> String {
     match w {
         Warning::BrightnessDeviation(d) => format!("Brightness varies by {:.0} % across the stack", d * 100.0),
@@ -270,7 +270,7 @@ const CARD: egui::Vec2 = vec2(124.0, 96.0);
 
 fn card(ui: &mut Ui, selected: bool) -> (Rect, Response) {
     let (rect, response) = ui.allocate_exact_size(CARD, Sense::click());
-    let fill = if response.hovered() { theme::SURFACE_HOVER } else { theme::SURFACE };
+    let fill = if response.hovered() { theme::surface_hover() } else { theme::surface() };
     ui.painter().rect_filled(rect, 8.0, fill);
     if selected {
         ui.painter().rect_stroke(rect, 8.0, Stroke::new(2.0, theme::accent()), StrokeKind::Inside);
@@ -293,7 +293,7 @@ fn warning_badge(ui: &Ui, rect: Rect) {
         Align2::CENTER_CENTER,
         icons::glyph(Icon::TriangleAlert),
         FontId::proportional(14.0),
-        theme::WARN,
+        theme::warn(),
     );
 }
 
@@ -301,7 +301,7 @@ fn paint_caption(ui: &Ui, rect: Rect, left: &str, right: &str, color: Color32) {
     let y = rect.max.y - 13.0;
     let font = FontId::proportional(12.0);
     ui.painter().text(pos2(rect.min.x + 9.0, y), Align2::LEFT_CENTER, left, font.clone(), color);
-    ui.painter().text(pos2(rect.max.x - 9.0, y), Align2::RIGHT_CENTER, right, font, theme::TEXT_DIM);
+    ui.painter().text(pos2(rect.max.x - 9.0, y), Align2::RIGHT_CENTER, right, font, theme::text_dim());
 }
 
 /// The card of a stack, before its outputs: the live preview of the active stack, the last one of
@@ -323,14 +323,14 @@ fn stack_card(ui: &mut Ui, st: &StackCard, shown: Shown, action: &mut Option<Act
         paint_thumb(ui, rect, t, !st.active);
     }
     let dot = match (st.active, st.busy) {
-        (false, _) => theme::TEXT_DIM,
-        (true, true) => theme::WARN,
-        (true, false) => theme::SUCCESS,
+        (false, _) => theme::text_dim(),
+        (true, true) => theme::warn(),
+        (true, false) => theme::success(),
     };
     let y = rect.max.y - 13.0;
     ui.painter().circle_filled(pos2(rect.min.x + 12.0, y), 3.5, dot);
-    ui.painter().text(pos2(rect.min.x + 20.0, y), Align2::LEFT_CENTER, format!("{} Live", st.id), FontId::proportional(12.0), theme::TEXT);
-    ui.painter().text(pos2(rect.max.x - 9.0, y), Align2::RIGHT_CENTER, &st.label, FontId::proportional(12.0), theme::TEXT_DIM);
+    ui.painter().text(pos2(rect.min.x + 20.0, y), Align2::LEFT_CENTER, format!("{} Live", st.id), FontId::proportional(12.0), theme::text());
+    ui.painter().text(pos2(rect.max.x - 9.0, y), Align2::RIGHT_CENTER, &st.label, FontId::proportional(12.0), theme::text_dim());
     let mut tooltip = format!("Stack {}  |  {}\n", st.id, st.about);
     tooltip += if st.active {
         "Live preview at reduced size. Follows every change of the settings."
@@ -383,7 +383,7 @@ fn output_card(ui: &mut Ui, o: &Output, shown: Shown, action: &mut Option<Action
                 _ => 0.0,
             };
             let bar = Rect::from_min_max(pos2(rect.min.x + 10.0, rect.center().y - 4.0), pos2(rect.max.x - 10.0, rect.center().y + 2.0));
-            ui.painter().rect_filled(bar, 3.0, theme::CANVAS);
+            ui.painter().rect_filled(bar, 3.0, theme::track());
             let fill = Rect::from_min_max(bar.min, pos2(bar.min.x + bar.width() * f, bar.max.y));
             ui.painter().rect_filled(fill, 3.0, theme::accent());
             let text = if matches!(o.state, OutputState::Running { .. }) { format!("{:.0} %", f * 100.0) } else { "Queued".to_string() };
@@ -392,7 +392,7 @@ fn output_card(ui: &mut Ui, o: &Output, shown: Shown, action: &mut Option<Action
                 Align2::CENTER_CENTER,
                 text,
                 FontId::proportional(12.0),
-                theme::TEXT_DIM,
+                theme::text_dim(),
             );
             ui.ctx().request_repaint();
         }
@@ -402,15 +402,15 @@ fn output_card(ui: &mut Ui, o: &Output, shown: Shown, action: &mut Option<Action
                 Align2::CENTER_CENTER,
                 icons::glyph(Icon::TriangleAlert),
                 FontId::proportional(20.0),
-                theme::ERROR,
+                theme::error(),
             );
             tooltip += &format!("\nFailed: {e}");
         }
-        OutputState::Cancelled => {
-            ui.painter().text(rect.center() - vec2(0.0, 10.0), Align2::CENTER_CENTER, "Canceled", FontId::proportional(12.0), theme::TEXT_DIM);
+        OutputState::Canceled => {
+            ui.painter().text(rect.center() - vec2(0.0, 10.0), Align2::CENTER_CENTER, "Canceled", FontId::proportional(12.0), theme::text_dim());
         }
     }
-    paint_caption(ui, rect, &o.title(), &o.settings.label(), theme::TEXT);
+    paint_caption(ui, rect, &o.title(), &o.settings.label(), theme::text());
     let response = response.on_hover_text(tooltip);
     if response.clicked() {
         *action = Some(Action::Show(Shown::Output(o.id)));
@@ -441,7 +441,7 @@ pub fn strip(ui: &mut Ui, stacks: &[StackCard], outputs: &[Output], shown: Shown
             for (i, st) in stacks.iter().enumerate() {
                 if i > 0 {
                     let (line, _) = ui.allocate_exact_size(vec2(1.0, CARD.y), Sense::hover());
-                    ui.painter().rect_filled(line.shrink2(vec2(0.0, 10.0)), 0.0, theme::DIVIDER);
+                    ui.painter().rect_filled(line.shrink2(vec2(0.0, 10.0)), 0.0, theme::divider());
                 }
                 stack_card(ui, st, shown, &mut action);
                 for o in outputs.iter().filter(|o| o.session == st.id) {

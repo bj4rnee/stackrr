@@ -61,7 +61,7 @@ impl Reporter {
 impl Progress for Reporter {
     fn report(&self, stage: Stage, fraction: f32) {
         let what = match stage {
-            Stage::Analyse => "reading frames",
+            Stage::Analyze => "reading frames",
             Stage::Merge => "merging",
             Stage::Finish => "finishing",
         };
@@ -71,7 +71,7 @@ impl Progress for Reporter {
         self.step(from + (to - from) * fraction, &message);
     }
 
-    fn is_cancelled(&self) -> bool {
+    fn is_canceled(&self) -> bool {
         self.cancel.load(Ordering::Relaxed)
     }
 }
@@ -126,7 +126,7 @@ mod tests {
         // a part that restarts from 0 and a thread that reports late
         for f in [0.4, 0.9, 0.1, 0.5, 1.0] {
             std::thread::sleep(RATE);
-            r.report(Stage::Analyse, f);
+            r.report(Stage::Analyze, f);
         }
         r.task("Stacking", 0.5, 1.0);
         drop(r);

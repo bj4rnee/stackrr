@@ -47,7 +47,7 @@ pub fn color_image16(img: &Image16, transform: &DisplayTransform) -> ColorImage 
     color_image(&img.to_unit(), transform)
 }
 
-/// Depth codes as a perceptual colour ramp from near (warm) to far (cool).
+/// Depth codes as a perceptual color ramp from near (warm) to far (cool).
 pub fn depth_image(d: &Plane16) -> ColorImage {
     let pixels = d.data.par_iter().map(|&v| ramp(v as f32 / 65535.0)).collect();
     ColorImage::new([d.w, d.h], pixels)
@@ -83,7 +83,7 @@ pub fn source_map(d: &Plane16, code: u16, step: f32, tint: Color32) -> ColorImag
     ColorImage::new([d.w, d.h], pixels)
 }
 
-/// The image and its 2×2 box reductions down to `min_side`.
+/// The image and its 2x2 box reductions down to `min_side`.
 pub fn levels(base: ColorImage, min_side: usize) -> Vec<ColorImage> {
     let mut v = vec![base];
     loop {
@@ -102,7 +102,7 @@ pub fn level_at_most(levels: &[ColorImage], side: usize) -> &ColorImage {
     levels.iter().find(|l| l.resolution()[0].max(l.resolution()[1]) <= side).unwrap_or(&levels[levels.len() - 1])
 }
 
-/// Rounded mean of four premultiplied colours.
+/// Rounded mean of four premultiplied colors.
 pub fn average4(q: [Color32; 4]) -> Color32 {
     let avg = |f: fn(&Color32) -> u8| ((q.iter().map(|c| f(c) as u32).sum::<u32>() + 2) / 4) as u8;
     Color32::from_rgba_premultiplied(avg(Color32::r), avg(Color32::g), avg(Color32::b), avg(Color32::a))
@@ -132,7 +132,7 @@ fn lanczos3(x: f32) -> f32 {
     3.0 * px.sin() * (px / 3.0).sin() / (px * px)
 }
 
-/// Lanczos-3 taps per output pixel: output pixel `i` is centred at source position
+/// Lanczos-3 taps per output pixel: output pixel `i` is centered at source position
 /// `origin + (i + 0.5) / scale`.
 fn taps(n_src: usize, out: std::ops::Range<usize>, scale: f32, origin: f32) -> Vec<(usize, Vec<f32>)> {
     let f = scale.min(1.0);
@@ -151,7 +151,7 @@ fn taps(n_src: usize, out: std::ops::Range<usize>, scale: f32, origin: f32) -> V
     .collect()
 }
 
-/// Lanczos-3 resample of the output pixels `xs` × `ys`, output pixel `(i, j)` being centred at
+/// Lanczos-3 resample of the output pixels `xs` × `ys`, output pixel `(i, j)` being centered at
 /// source position `origin + (i + 0.5, j + 0.5) / scale`.
 pub fn resample(src: &ColorImage, scale: f32, origin: [f32; 2], xs: std::ops::Range<usize>, ys: std::ops::Range<usize>) -> ColorImage {
     let [sw, sh] = src.resolution();

@@ -1,5 +1,5 @@
-//! Integer colour model of the retouching colour tolerance: RGB to YUV to a brightness, hue and
-//! saturation triple, and a weighted difference between two such colours.
+//! Integer color model of the retouching color tolerance: RGB to YUV to a brightness, hue and
+//! saturation triple, and a weighted difference between two such colors.
 
 use std::sync::OnceLock;
 
@@ -39,7 +39,7 @@ fn tables() -> &'static Tables {
     })
 }
 
-/// Brightness (luma), hue and saturation relative to brightness of a 16-bit RGB colour.
+/// Brightness (luma), hue and saturation relative to brightness of a 16-bit RGB color.
 pub fn hsb(r: i32, g: i32, b: i32) -> [i32; 3] {
     let t = tables();
     let y = (r.wrapping_mul(1225) + g.wrapping_mul(2404) + b.wrapping_mul(467)) >> 12;
@@ -52,7 +52,7 @@ pub fn hsb(r: i32, g: i32, b: i32) -> [i32; 3] {
     [y, h, (s << 13) / y.max(1)]
 }
 
-/// Weighted distance of two [`hsb`] colours. Hue counts only for saturated colours, hue and
+/// Weighted distance of two [`hsb`] colors. Hue counts only for saturated colors, hue and
 /// saturation less for dark ones.
 pub fn hsb_difference(a: [i32; 3], b: [i32; 3]) -> i32 {
     const BRIGHTNESS: i32 = 113;
@@ -77,7 +77,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn grey_has_no_saturation_and_equal_colours_no_difference() {
+    fn gray_has_no_saturation_and_equal_colors_no_difference() {
         let g = hsb(30000, 30000, 30000);
         assert_eq!(g[0], 30000);
         assert!(g[2] < 100, "{g:?}");

@@ -24,6 +24,6 @@ pub fn small_button(ui: &mut Ui, icon: Icon, tooltip: &str) -> Response {
 }
 
 pub fn toggle(ui: &mut Ui, selected: bool, icon: Icon, tooltip: &str) -> Response {
-    let text = rich(icon, 16.0).color(if selected { theme::TEXT } else { theme::TEXT_DIM });
+    let text = rich(icon, 16.0).color(theme::choice_text(selected));
     ui.add(Button::selectable(selected, text).min_size(vec2(30.0, 28.0))).on_hover_text(tooltip)
 }

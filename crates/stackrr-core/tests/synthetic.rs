@@ -143,13 +143,13 @@ fn corrections_change_method_c() {
 fn cancellation_stops_the_stack() {
     struct Cancel;
     impl stackrr_core::Progress for Cancel {
-        fn is_cancelled(&self) -> bool {
+        fn is_canceled(&self) -> bool {
             true
         }
     }
     let (_, f) = frames();
     let r = stack(&MemSource(f), &Params::default(), &Cancel);
-    assert!(matches!(r, Err(stackrr_core::Error::Cancelled)));
+    assert!(matches!(r, Err(stackrr_core::Error::Canceled)));
 }
 
 /// Frame `k` moved by `(k, k / 2)` pixels.

@@ -48,7 +48,7 @@ struct FitKey {
     offset: Vec2,
 }
 
-/// The visible part of a layer resampled to screen pixels: output pixel `i` is centred at
+/// The visible part of a layer resampled to screen pixels: output pixel `i` is centered at
 /// `origin + (i + 0.5) / scale` in pixels of `level`.
 struct Fitted {
     key: FitKey,
@@ -224,8 +224,8 @@ impl Layer {
 }
 
 impl Layer {
-    /// Paint the screen-resolution image if it is ready for this view; otherwise prepare it once
-    /// the view has settled. `level` is the level it is resampled from.
+    /// Paint the screen-resolution image if it is ready for this view, else prepare it once the view
+    /// has settled. `level` is the level it is resampled from.
     fn paint_fitted(&mut self, ui: &Ui, painter: &Painter, view: &View, pane: Rect, tint: Color32, level: usize) -> bool {
         let ppp = ui.pixels_per_point();
         let key = FitKey { zoom: view.zoom, center: view.center, pane, ppp, offset: self.offset };
@@ -377,7 +377,7 @@ pub fn interact(ui: &mut Ui, pane: Rect, id: egui::Id, view: &mut View, content:
 }
 
 /// Whether the scrolling in progress is from mouse wheel (zooms), rather than
-/// touchpad (pans). Only macOS reports the source. elsewhere vertical steps
+/// touchpad (pans). Only macOS reports the source. Elsewhere vertical steps
 /// count as wheel, unless trackpad scrolled just before.
 pub fn wheel_scroll(ui: &Ui) -> bool {
     let (source, time, events) = ui.input(|i| {
@@ -435,13 +435,14 @@ impl WheelGuess {
 /// Small caption in the corner of a pane.
 pub fn caption(painter: &Painter, pane: Rect, text: &str, right: bool) {
     let font = egui::FontId::proportional(12.0);
-    let galley = painter.layout_no_wrap(text.to_owned(), font, theme::TEXT);
+    let (fill, color) = theme::caption();
+    let galley = painter.layout_no_wrap(text.to_owned(), font, color);
     let pad = vec2(8.0, 4.0);
     let size = galley.size() + pad * 2.0;
     let min = if right { pos2(pane.max.x - size.x - 8.0, pane.min.y + 8.0) } else { pane.min + vec2(8.0, 8.0) };
     let r = Rect::from_min_size(min, size);
-    painter.rect_filled(r, 5.0, Color32::from_black_alpha(150));
-    painter.galley(r.min + pad, galley, theme::TEXT);
+    painter.rect_filled(r, 5.0, fill);
+    painter.galley(r.min + pad, galley, color);
 }
 
 #[cfg(test)]

@@ -186,7 +186,7 @@ pub fn scan(root: &Path, o: &Options, progress: &dyn Progress) -> Result<Card> {
                 let v = thumbs::visual(&m).ok();
                 (m, v)
             });
-            progress.report(Stage::Analyse, (done.fetch_add(1, Ordering::Relaxed) + 1) as f32 / n);
+            progress.report(Stage::Analyze, (done.fetch_add(1, Ordering::Relaxed) + 1) as f32 / n);
             (f, r)
         })
         .collect();

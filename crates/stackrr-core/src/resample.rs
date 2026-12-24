@@ -3,7 +3,7 @@
 //! Output pixel `i` samples source position `origin + (i + 0.5)/scale - 0.5`. Kernels are
 //! stretched by `1/min(scale, 1)` when shrinking, tabulated with 64 samples over their support
 //! and linearly interpolated. Taps outside the source are dropped and the remaining weights
-//! renormalised; with no tap left the nearest source pixel is used.
+//! renormalized. With no tap left the nearest source pixel is used.
 
 use crate::image::{Image, Image16, Plane16};
 use rayon::prelude::*;
@@ -28,7 +28,7 @@ impl Kernel {
         }
     }
 
-    /// Kernel value, not normalised.
+    /// Kernel value, not normalized.
     fn eval(self, x: f32) -> f32 {
         let x = x.abs();
         match self {
@@ -65,7 +65,7 @@ impl Kernel {
         }
     }
 
-    /// Tabulated kernel weight at distance `x`, not normalised.
+    /// Tabulated kernel weight at distance `x`, not normalized.
     pub fn weight(self, x: f32) -> f32 {
         Kernel::lookup(&self.table(), self.support(), x)
     }
@@ -290,7 +290,7 @@ mod tests {
     }
 
     #[test]
-    fn downsample_centres_between_pixel_pairs() {
+    fn downsample_centers_between_pixel_pairs() {
         let w = 64;
         let src = Image { w, h: 1, c: 1, data: (0..w).map(|x| x as f32).collect() };
         let d = resize(&src, 32, 1, 0.5, 1.0, Kernel::Gauss666);

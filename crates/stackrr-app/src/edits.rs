@@ -29,7 +29,7 @@ pub struct Brush {
     pub size: i32,
     pub hardness: i32,
     pub brightness: i32,
-    /// 0 to 100. 100 disables colour selection.
+    /// 0 to 100. 100 disables color selection.
     pub tolerance: i32,
     /// Copy: frame's structure in result's tone.
     pub keep_tone: bool,
@@ -123,7 +123,7 @@ struct Active {
     stroker: Stroker,
     snapshot: Image16,
     snapshot_depth: Option<Plane16>,
-    /// RGB for the colour tolerance when the image is not RGB itself.
+    /// RGB for the color tolerance when the image is not RGB itself.
     reference: Option<Image16>,
     bounds: Option<Bounds>,
     /// What a detail stroke paints toward.
@@ -181,7 +181,7 @@ impl Edits {
         self.active.is_some()
     }
 
-    /// Start a stroke; `reference` replaces the image as colour reference.
+    /// Start a stroke: `reference` replaces the image as color reference.
     pub fn begin(&mut self, tool: Tool, frame: Option<usize>, offset: (i32, i32), reference: Option<Image16>) {
         self.active = Some(Active {
             stroke: Stroke { tool, frame, offset, points: Vec::new(), before: None, after: None },
@@ -199,12 +199,12 @@ impl Edits {
         self.strokes.iter().map(|s| StrokeRecord { tool: s.tool, frame: s.frame, offset: s.offset, points: s.points.clone() }).collect()
     }
 
-    /// Paint recorded strokes; `code` gives a frame's depth code, `reference` the colour
+    /// Paint recorded strokes: `code` gives a frame's depth code, `reference` the color
     /// reference of an image that is not RGB.
     pub fn replay(&mut self, records: &[StrokeRecord], code: impl Fn(usize) -> u16, reference: impl Fn(&Image16) -> Option<Image16>) {
         for r in records {
-            let colour = r.points.iter().any(|p| p.inv_tolerance != 0).then(|| reference(&self.current)).flatten();
-            self.begin(r.tool, r.frame, r.offset, colour);
+            let color = r.points.iter().any(|p| p.inv_tolerance != 0).then(|| reference(&self.current)).flatten();
+            self.begin(r.tool, r.frame, r.offset, color);
             for p in &r.points {
                 self.add_point(*p, r.frame.map(&code).unwrap_or(0));
             }
@@ -217,7 +217,7 @@ impl Edits {
         self.strokes.iter().filter_map(|s| s.after.as_ref()).map(|p| (p.bounds.x0, p.bounds.y0, p.bounds.x1, p.bounds.y1)).collect()
     }
 
-    /// Apply one point of the active stroke; returns the dirty rectangle.
+    /// Apply one point of the active stroke and return the dirty rectangle.
     pub fn add_point(&mut self, p: Point, frame_code: u16) -> Option<(usize, usize, usize, usize)> {
         let a = self.active.as_mut()?;
         let reference = Some(a.reference.as_ref().unwrap_or(&a.snapshot));
@@ -255,7 +255,7 @@ impl Edits {
         self.redo.clear();
     }
 
-    /// Undo the last stroke; returns the dirty rectangle.
+    /// Undo the last stroke and return the dirty rectangle.
     pub fn undo(&mut self) -> Option<(usize, usize, usize, usize)> {
         let s = self.strokes.pop()?;
         let p = s.before.as_ref()?;

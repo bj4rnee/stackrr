@@ -1,14 +1,14 @@
-//! Grey conversion and the contrast map used as focus measure.
+//! Gray conversion and the contrast map used as focus measure.
 
 use crate::blur::blur;
 use crate::image::{Image, Plane16};
 use crate::resample::{Kernel, resize_u16};
 use rayon::prelude::*;
 
-/// 16-bit grey image `(R + G + B) / 3` in the integer form of the source bit depth. `bits` is the
+/// 16-bit gray image `(R + G + B) / 3` in the integer form of the source bit depth. `bits` is the
 /// source bit depth: 8-bit sources use `Σ * 85`, 16-bit sources `(Σ * 85) >> 8` (which is
 /// `Σ/3 * 255/256`).
-pub fn grey(frame: &Image, bits: u8) -> Plane16 {
+pub fn gray(frame: &Image, bits: u8) -> Plane16 {
     assert!(frame.c >= 3);
     let c = frame.c;
     let mut out = Plane16::new(frame.w, frame.h);
@@ -29,17 +29,17 @@ pub fn grey(frame: &Image, bits: u8) -> Plane16 {
     out
 }
 
-/// Scale of the grey image used for alignment and the focus measure: 0.5, at most 6000 px wide.
+/// Scale of the gray image used for alignment and the focus measure: 0.5, at most 6000 px wide.
 pub fn detection_scale(w: usize) -> f32 {
     let s = 0.5f32;
     if w as f32 * s > 6000.0 { 6000.0 / w as f32 } else { s }
 }
 
-pub fn grey_reduced(grey: &Plane16) -> Plane16 {
-    let s = detection_scale(grey.w);
-    let w2 = (grey.w as f32 * s + 0.01) as usize;
-    let h2 = (grey.h as f32 * s + 0.01) as usize;
-    resize_u16(grey, w2, h2, s, s, Kernel::Cubic)
+pub fn gray_reduced(gray: &Plane16) -> Plane16 {
+    let s = detection_scale(gray.w);
+    let w2 = (gray.w as f32 * s + 0.01) as usize;
+    let h2 = (gray.h as f32 * s + 0.01) as usize;
+    resize_u16(gray, w2, h2, s, s, Kernel::Cubic)
 }
 
 /// `min(65535, 110 * |s - b| / (100 * max(s, b)/65535 + 10))` in integer arithmetic.
@@ -56,15 +56,15 @@ pub fn texture(src: &Plane16, blurred: &Plane16) -> Plane16 {
     out
 }
 
-/// Contrast map of a reduced grey frame: texture against a blur of `0.0375 * radius %`, then blurred
+/// Contrast map of a reduced gray frame: texture against a blur of `0.0375 * radius %`, then blurred
 /// by `0.15 * radius %` of the larger side.
-pub fn contrast_map(grey_reduced: &Plane16, radius: f64, radius2: f64) -> Plane16 {
+pub fn contrast_map(gray_reduced: &Plane16, radius: f64, radius2: f64) -> Plane16 {
     let c = f32::from_bits(0x3d99_999a) as f64;
     let r1 = radius * c;
     let r2 = radius2 * c;
-    let mut blurred = grey_reduced.clone();
+    let mut blurred = gray_reduced.clone();
     blur(&mut blurred, (r1 * 0.5) as f32 as f64, (r2 * 0.5) as f32 as f64);
-    let mut t = texture(grey_reduced, &blurred);
+    let mut t = texture(gray_reduced, &blurred);
     blur(&mut t, (r1 + r1) as f32 as f64, (r2 + r2) as f32 as f64);
     t
 }

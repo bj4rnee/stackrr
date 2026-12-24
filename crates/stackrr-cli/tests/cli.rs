@@ -20,7 +20,7 @@ fn noise(x: usize, y: usize) -> f32 {
     ((h ^ (h >> 12)) % 1000) as f32 / 1000.0 * 0.06 - 0.03
 }
 
-/// Frame `k`: a fine checkerboard in band `k`, flat grey everywhere else, plus the shared noise.
+/// Frame `k`: a fine checkerboard in band `k`, flat gray everywhere else, plus the shared noise.
 fn frame(k: usize) -> Image {
     let mut img = Image::new(W, H, 3);
     for y in 0..H {
@@ -32,7 +32,7 @@ fn frame(k: usize) -> Image {
     img
 }
 
-/// Mean distance from grey in band `k` of the green channel.
+/// Mean distance from gray in band `k` of the green channel.
 fn contrast(img: &Image, k: usize) -> f32 {
     let mut sum = 0.0;
     for y in 0..img.h {

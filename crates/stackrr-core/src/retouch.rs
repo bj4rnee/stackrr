@@ -1,7 +1,7 @@
 //! Brush engine: capsule dabs between consecutive points, an S-curve hardness profile, an
-//! optional colour mask, and integer (Q10) blending.
+//! optional color mask, and integer (Q10) blending.
 
-use crate::colour::{hsb, hsb_difference};
+use crate::color::{hsb, hsb_difference};
 use crate::detail::DetailTarget;
 use crate::image::{Image16, Plane16};
 use crate::tone::ToneTarget;
@@ -14,9 +14,9 @@ pub struct Point {
     /// The dab is the segment from the previous point to this one.
     pub segment: bool,
     pub radius: i32,
-    /// -100 to 100; 100 paints white.
+    /// -100 to 100. 100 paints white.
     pub brightness: i32,
-    /// 100 minus the colour tolerance; 0 disables the colour mask.
+    /// 100 minus the color tolerance. 0 disables the color mask.
     pub inv_tolerance: i32,
     /// 0 to 100.
     pub hardness: i32,
@@ -30,7 +30,7 @@ pub struct Point {
     pub preview: bool,
 }
 
-/// Radial opacity profile `f(d/R)`, tabulated at `d²/R² = i/63`.
+/// Radial opacity profile `f(d/R)`, tabulated at `d^2/R^2 = i/63`.
 #[derive(Clone, Debug)]
 pub struct Profile {
     pub hardness: i32,
@@ -177,7 +177,7 @@ impl Dab {
         if a0 >= 1 { ((a - a0) << 10) / (1024 - a0) } else { a }
     }
 
-    /// Inside the capsule of radius `rad` (used for sampling the main colour).
+    /// Inside the capsule of radius `rad` (used for sampling the main color).
     fn contains(&self, x: i32, y: i32, rad: f32) -> bool {
         let (mut u, v) = self.local(x, y);
         if v >= rad {
@@ -214,23 +214,23 @@ impl Dab {
     }
 }
 
-/// Colour selection of one dab: Q10 weights over the dab's box.
-pub struct ColourMask {
+/// Color selection of one dab: Q10 weights over the dab's box.
+pub struct ColorMask {
     x0: i32,
     y0: i32,
     w: usize,
     data: Vec<u16>,
 }
 
-impl ColourMask {
+impl ColorMask {
     #[inline]
     fn get(&self, x: i32, y: i32) -> i32 {
         self.data[(y - self.y0) as usize * self.w + (x - self.x0) as usize] as i32
     }
 }
 
-/// Pixels of `reference` whose colour is close to the mean colour around the dab centre.
-pub fn colour_mask(reference: &Image16, dab: &Dab, p: &Point) -> ColourMask {
+/// Pixels of `reference` whose color is close to the mean color around the dab center.
+pub fn color_mask(reference: &Image16, dab: &Dab, p: &Point) -> ColorMask {
     let (x0, y0, x1, y1) = dab.bbox;
     let w = (x1 - x0).max(0) as usize;
     let mut data = vec![0u16; w * (y1 - y0).max(0) as usize];
@@ -272,7 +272,7 @@ pub fn colour_mask(reference: &Image16, dab: &Dab, p: &Point) -> ColourMask {
             data[(y - y0) as usize * w + (x - x0) as usize] = m as u16;
         }
     }
-    ColourMask { x0, y0, w, data }
+    ColorMask { x0, y0, w, data }
 }
 
 /// Replays the dabs of a stroke: keeps the previous point and the hardness profile.
@@ -292,8 +292,8 @@ impl Stroker {
         Dab::new(p, self.prev.as_ref().unwrap_or(p), w, h).bbox
     }
 
-    /// Call `f(x, y, a)` for every pixel of the next dab with Q10 opacity `a > 0`; returns the
-    /// dab's box. With a colour tolerance the mask is computed on `reference`, and dabs then add
+    /// Call `f(x, y, a)` for every pixel of the next dab with Q10 opacity `a > 0` and return the
+    /// dab's box. With a color tolerance the mask is computed on `reference`, and dabs then add
     /// up instead of taking the stroke maximum.
     pub fn dab(&mut self, p: &Point, w: usize, h: usize, reference: Option<&Image16>, mut f: impl FnMut(i32, i32, i32)) -> (i32, i32, i32, i32) {
         if self.profile.as_ref().map(|q| q.hardness) != Some(p.hardness) {
@@ -301,7 +301,7 @@ impl Stroker {
         }
         let prof = self.profile.as_ref().unwrap();
         let dab = Dab::new(p, self.prev.as_ref().unwrap_or(p), w, h);
-        let mask = reference.filter(|_| p.inv_tolerance != 0).map(|r| colour_mask(r, &dab, p));
+        let mask = reference.filter(|_| p.inv_tolerance != 0).map(|r| color_mask(r, &dab, p));
         let (x0, y0, x1, y1) = dab.bbox;
         for y in y0..y1 {
             for x in x0..x1 {
@@ -347,7 +347,7 @@ fn blend_depth(d: u16, s: u16, a: i32) -> u16 {
     (((1024 - a) as u32 * d as u32 + a as u32 * s as u32) >> 10) as u16
 }
 
-/// Q10 gain of the brightness setting: `1 + 10 * (b/100)²` for `b ≥ 0`, `(100 + b)/100` below.
+/// Q10 gain of the brightness setting: `1 + 10 * (b/100)^2` for `b >= 0`, `(100 + b)/100` below.
 pub fn brightness_gain_q10(b: i32) -> i32 {
     let g = if b >= 0 {
         let t = (b as f64).abs() / 100.0;
@@ -358,10 +358,9 @@ pub fn brightness_gain_q10(b: i32) -> i32 {
     (g * 1024.0) as i32
 }
 
-/// One copy-from-source dab: `src` is the aligned source frame; the depth map, if given, is
-/// blended toward the frame's depth code. Black source pixels (outside the frame) are never copied.
-/// `tone` is target of a keep-tone point, prepared for this dab's box. `reference` is an
-/// RGB image for the colour tolerance.
+/// One copy-from-source dab from the aligned frame `src`. Blends the depth map toward the frame's
+/// depth code and skips black source pixels (outside the frame). `tone` is the target of a
+/// keep-tone point, prepared for this dab's box. `reference` is an RGB image for the color tolerance.
 pub fn copy_from_source_dab(
     stroker: &mut Stroker,
     dst: &mut Image16,
@@ -462,8 +461,8 @@ pub fn erase_dab(
     })
 }
 
-/// One clone dab: paint `src` shifted by `offset`; source positions outside the image are skipped
-/// and the depth map is left alone.
+/// One clone dab: paint `src` shifted by `offset`. Skips positions outside the image and leaves
+/// the depth map alone.
 pub fn clone_dab(
     stroker: &mut Stroker,
     dst: &mut Image16,
@@ -550,7 +549,7 @@ mod tests {
     }
 
     #[test]
-    fn colour_tolerance_protects_other_colours() {
+    fn color_tolerance_protects_other_colors() {
         let (w, h) = (100, 60);
         let mut reference = Image16::new(w, h, 3);
         for y in 0..h {
@@ -572,7 +571,7 @@ mod tests {
             preview: false,
         };
         let d = Dab::new(&p, &p, w, h);
-        let m = colour_mask(&reference, &d, &p);
+        let m = color_mask(&reference, &d, &p);
         assert_eq!(m.get(40, 30), 1024);
         assert_eq!(m.get(45, 30), 1024);
         assert_eq!(m.get(55, 30), 0);

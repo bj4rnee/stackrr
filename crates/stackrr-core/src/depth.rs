@@ -5,7 +5,7 @@ use crate::image::{Image, Image16, Plane16};
 use crate::params::Method;
 use rayon::prelude::*;
 
-/// Distance in depth codes between neighbouring frames, `65535 / (n - 1)` truncated.
+/// Distance in depth codes between neighboring frames, `65535 / (n - 1)` truncated.
 pub fn depth_step(n_frames: usize) -> u32 {
     65535 / (n_frames.max(2) as u32 - 1)
 }

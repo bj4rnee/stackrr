@@ -27,7 +27,7 @@ impl Shortcuts {
             .with_minimize_button(false)
             .with_maximize_button(false);
         let (close, size) = ctx.show_viewport_immediate(ViewportId::from_hash_of("shortcuts"), window, |ui, _| {
-            let frame = Frame::new().fill(theme::PANEL).inner_margin(MARGIN);
+            let frame = Frame::new().fill(theme::panel()).inner_margin(MARGIN);
             let shown = egui::CentralPanel::default().frame(frame).show(ui, |ui| {
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                 ui.scope(list).response.rect.size()
@@ -113,12 +113,12 @@ fn list(ui: &mut Ui) {
                 let top = if i == 0 { 0.0 } else { 10.0 };
                 ui.vertical(|ui| {
                     ui.add_space(top);
-                    ui.label(RichText::new(title.to_uppercase()).size(11.0).strong().color(theme::TEXT_DIM));
+                    ui.label(RichText::new(title.to_uppercase()).size(11.0).strong().color(theme::text_dim()));
                 });
                 ui.end_row();
                 for (keys, what) in rows {
-                    ui.label(RichText::new(keys).color(theme::TEXT));
-                    ui.label(RichText::new(*what).color(theme::TEXT_DIM));
+                    ui.label(RichText::new(keys).color(theme::text()));
+                    ui.label(RichText::new(*what).color(theme::text_dim()));
                     ui.end_row();
                 }
             }

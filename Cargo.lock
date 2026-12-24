@@ -4256,6 +4256,7 @@ name = "stackrr-gui"
 version = "0.6.9"
 dependencies = [
  "anyhow",
+ "block2 0.6.2",
  "bytemuck",
  "eframe",
  "image",

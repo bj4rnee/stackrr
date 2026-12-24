@@ -9,16 +9,16 @@ use rawler::rawimage::{BlackLevel, RawPhotometricInterpretation, WhiteLevel};
 use rayon::prelude::*;
 use stackrr_core::{Image, Image16};
 
-/// Planes position of each colour.
+/// Planes position of each color.
 fn positions(codec: &CfaCodec) -> [usize; 3] {
-    std::array::from_fn(|c| codec.color.iter().position(|&k| k == c).expect("colour in pattern"))
+    std::array::from_fn(|c| codec.color.iter().position(|&k| k == c).expect("color in pattern"))
 }
 
 fn to_unit(v: f32) -> u16 {
     (v * 65535.0).round().clamp(0.0, 65535.0) as u16
 }
 
-/// A LinearRaw image with the geometry, crop and colour tags of the stacked mosaic `cfa`: camera
+/// A LinearRaw image with the geometry, crop and color tags of the stacked mosaic `cfa`: camera
 /// RGB without white balance, black-subtracted, white at 65535 (darktable ignores the black level
 /// of LinearRaw DNGs). Values below black clip.
 fn linear_like(cfa: &RawImage, data: Vec<u16>) -> RawImage {

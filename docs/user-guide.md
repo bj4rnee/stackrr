@@ -196,7 +196,7 @@ Switch to **Export** (⌘3), pick a format and click **Save** (⌘S).
 
 | Format | Good for |
 | ------ | -------- |
-| **TIFF 16-bit** | Further editing. Keeps the full precision of 16-bit sources |
+| **TIFF 16-bit** | Further editing. Keeps full precision of 16-bit sources |
 | **TIFF 8-bit** | Lossless files for editors that prefer 8 bit |
 | **PNG 16-bit** | Lossless 16 bit |
 | **JPEG** | Sharing. Quality 95 |

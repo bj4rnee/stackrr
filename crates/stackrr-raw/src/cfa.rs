@@ -1,6 +1,6 @@
 //! Stacking in the CFA domain. Frames are either demosaiced, aligned and merged at full
 //! resolution and sampled back into the mosaic, or split into their four 2×2 sample planes at half
-//! resolution, aligned on a quad-binned grey proxy with every plane warped at its own sample phase.
+//! resolution, aligned on a quad-binned gray proxy with every plane warped at its own sample phase.
 //! Either way the result is a mosaic of the sensor's layout.
 
 use crate::decode::{RawFile, decode, pixels_u16};
@@ -35,7 +35,7 @@ const MIN_PEDESTAL: f32 = 2e-3;
 /// multipliers `≤ 1`, lifted by a pedestal so noise below black survives, gamma-encoded.
 #[derive(Clone, Debug)]
 pub struct CfaCodec {
-    /// Colour (0 = R, 1 = G, 2 = B) of the 2×2 positions, index `py * 2 + px`.
+    /// Color (0 = R, 1 = G, 2 = B) of the 2×2 positions, index `py * 2 + px`.
     pub color: [usize; 4],
     pub black: [f32; 4],
     pub white: f32,
@@ -78,7 +78,7 @@ impl CfaCodec {
         Ok(Self { color, black, white, mult, pedestal, gamma: 2.2, merge: RawMerge::default() })
     }
 
-    /// Black-subtracted, white-balanced linear value; 1 is white of the strongest channel.
+    /// Black-subtracted, white-balanced linear value. 1 is white of the strongest channel.
     #[inline]
     pub fn linear(&self, v: f32, pos: usize) -> f32 {
         (v - self.black[pos]) / (self.white - self.black[pos]) * self.mult[pos]
@@ -105,7 +105,7 @@ impl CfaCodec {
         z.max(0.0).powf(self.gamma) * (1.0 + self.pedestal) - self.pedestal
     }
 
-    /// Sample phase of each position relative to the quad centre, in plane pixels (±¼).
+    /// Sample phase of each position relative to the quad center, in plane pixels (±¼).
     pub fn phases() -> Vec<[f32; 2]> {
         (0..4).map(|pos| [((pos % 2) as f32 - 0.5) * 0.5, ((pos / 2) as f32 - 0.5) * 0.5]).collect()
     }
@@ -138,13 +138,13 @@ fn depth_below_black(px: &[u16], w: usize, black: [f32; 4], white: f32, mult: [f
 
 /// Frames sampled for defect detection, spread over the stack.
 const DEFECT_FRAMES: usize = 5;
-/// How far a defect stands out from the nearest of its four same-colour neighbours in every
-/// sampled frame: as a fraction of the raw range and of that neighbour's level.
+/// How far a defect stands out from the nearest of its four same-color neighbors in every
+/// sampled frame: as a fraction of the raw range and of that neighbor's level.
 const DEFECT_LEVEL: f32 = 0.005;
 const DEFECT_RATIO: f32 = 0.2;
 
-/// Hot and dead pixels of a stack's sensor: samples brighter or darker than all four same-colour
-/// neighbours in each of up to five frames spread over the stack. Scene detail moves and blurs
+/// Hot and dead pixels of a stack's sensor: samples brighter or darker than all four same-color
+/// neighbors in each of up to five frames spread over the stack. Scene detail moves and blurs
 /// between the frames of a focus stack, sensor defects stay. Left in, they are aligned to a
 /// different place in each frame and merged into streaks.
 #[derive(Clone, Debug, Default)]
@@ -187,7 +187,7 @@ impl Defects {
         self.at.is_empty()
     }
 
-    /// Replaces each defect by the mean of the middle two of its four same-colour neighbours.
+    /// Replaces each defect by the mean of the middle two of its four same-color neighbors.
     pub fn fix(&self, raw: &mut RawImage) -> Result<()> {
         if self.at.is_empty() {
             return Ok(());
@@ -217,7 +217,7 @@ impl Defects {
     }
 }
 
-/// Samples of one frame that stand out from all four same-colour neighbours, as `2 * index` if
+/// Samples of one frame that stand out from all four same-color neighbors, as `2 * index` if
 /// brighter and `2 * index + 1` if darker, in ascending order.
 fn defect_candidates(px: &[u16], w: usize, h: usize, codec: &CfaCodec) -> Vec<usize> {
     if w < 5 || h < 5 {
@@ -246,11 +246,11 @@ fn defect_candidates(px: &[u16], w: usize, h: usize, codec: &CfaCodec) -> Vec<us
         .collect()
 }
 
-/// The grey proxy for alignment and the focus measure at half resolution: mean of the balanced
+/// The gray proxy for alignment and the focus measure at half resolution: mean of the balanced
 /// quad, gamma 1/2.2.
-fn quad_grey(px: &[u16], rw: usize, w: usize, h: usize, codec: &CfaCodec) -> Plane16 {
-    let mut grey = Plane16::new(w, h);
-    grey.data.par_chunks_mut(w).enumerate().for_each(|(y, grow)| {
+fn quad_gray(px: &[u16], rw: usize, w: usize, h: usize, codec: &CfaCodec) -> Plane16 {
+    let mut gray = Plane16::new(w, h);
+    gray.data.par_chunks_mut(w).enumerate().for_each(|(y, grow)| {
         for (x, g) in grow.iter_mut().enumerate() {
             let mut gsum = [0.0f32; 3];
             let mut gcnt = [0u32; 3];
@@ -266,13 +266,13 @@ fn quad_grey(px: &[u16], rw: usize, w: usize, h: usize, codec: &CfaCodec) -> Pla
             *g = (v * 65535.0 + 0.5) as u16;
         }
     });
-    grey
+    gray
 }
 
-/// Grey proxy for the demosaiced merge, from the mosaic without demosaicing: every sample's own
-/// balanced, encoded value, reduced like the grey of a demosaiced frame. Aligns and measures focus
-/// as well as the grey of the RCD frame, and lets the depth-map analysis skip demosaicing.
-fn mosaic_grey(px: &[u16], w: usize, h: usize, codec: &CfaCodec) -> (Plane16, f32) {
+/// Gray proxy for the demosaiced merge, from the mosaic without demosaicing: every sample's own
+/// balanced, encoded value, reduced like the gray of a demosaiced frame. Aligns and measures focus
+/// as well as the gray of the RCD frame, and lets the depth-map analysis skip demosaicing.
+fn mosaic_gray(px: &[u16], w: usize, h: usize, codec: &CfaCodec) -> (Plane16, f32) {
     let enc = Tabulated::new(|v| codec.encode_linear(v), 0.02 * (1.0 + codec.pedestal) - codec.pedestal, 4.0, 1 << 17);
     let mut full = Plane16::new(w, h);
     full.data.par_chunks_mut(w).zip(px.par_chunks(w)).enumerate().for_each(|(y, (o, row))| {
@@ -281,10 +281,10 @@ fn mosaic_grey(px: &[u16], w: usize, h: usize, codec: &CfaCodec) -> (Plane16, f3
             *o = (z * 65535.0 + 0.5).clamp(0.0, 65535.0) as u16;
         }
     });
-    (stackrr_core::focus::grey_reduced(&full), stackrr_core::focus::detection_scale(w))
+    (stackrr_core::focus::gray_reduced(&full), stackrr_core::focus::detection_scale(w))
 }
 
-/// The four encoded half-resolution planes (channel `py * 2 + px`) with the quad grey for
+/// The four encoded half-resolution planes (channel `py * 2 + px`) with the quad gray for
 /// detection.
 pub fn cfa_frame(raw: &RawImage, codec: &CfaCodec) -> Result<Frame> {
     Ok(cfa_frame_of(pixels_u16(raw)?, raw.width, raw.height, codec))
@@ -303,14 +303,14 @@ fn cfa_frame_of(px: &[u16], rw: usize, rh: usize, codec: &CfaCodec) -> Frame {
         }
     });
     let mut f = Frame::new(planes, 16);
-    f.detect = Some((quad_grey(px, rw, w, h, codec), 1.0));
+    f.detect = Some((quad_gray(px, rw, w, h, codec), 1.0));
     f.phases = Some(CfaCodec::phases());
     f.encoding = codec.encoding();
     f
 }
 
 /// The balanced mosaic demosaiced (RCD) at full resolution and encoded like the planes. Every
-/// sample keeps its value in its own colour.
+/// sample keeps its value in its own color.
 pub fn rgb_frame(raw: &RawImage, codec: &CfaCodec) -> Result<Frame> {
     Ok(rgb_frame_of(pixels_u16(raw)?, raw.width, raw.height, codec))
 }
@@ -329,12 +329,12 @@ fn rgb_frame_of(px: &[u16], w: usize, h: usize, codec: &CfaCodec) -> Frame {
     let enc = Tabulated::new(|v| codec.encode_linear(v), 0.02 * (1.0 + codec.pedestal) - codec.pedestal, 4.0, 1 << 17);
     data.par_iter_mut().for_each(|v| *v = enc.get(*v));
     let mut f = Frame::new(Image { w, h, c: 3, data }, 16);
-    f.detect = Some(mosaic_grey(px, w, h, codec));
+    f.detect = Some(mosaic_gray(px, w, h, codec));
     f.encoding = codec.encoding();
     f
 }
 
-/// The encoded planes of a full-resolution encoded RGB image: every sample site takes its colour.
+/// The encoded planes of a full-resolution encoded RGB image: every sample site takes its color.
 pub fn rgb_planes(img: &Image, codec: &CfaCodec) -> Image {
     let (w, h) = (img.w / 2, img.h / 2);
     let mut planes = Image::new(w, h, 4);
@@ -542,18 +542,18 @@ impl FrameSource for CfaSource {
         self.merge_frame(i).and_then(frame).map_err(Error::source)
     }
 
-    /// The quad grey straight from the mosaic, without demosaicing.
+    /// The quad gray straight from the mosaic, without demosaicing.
     fn load_analysis(&self, i: usize) -> stackrr_core::Result<Analysis> {
         let analysis = |raw: RawImage| -> Result<Analysis> {
             let px = pixels_u16(&raw)?;
             Ok(match self.codec.merge {
                 RawMerge::Demosaiced => {
-                    let (grey, scale) = mosaic_grey(px, raw.width, raw.height, &self.codec);
-                    Analysis { w: raw.width, h: raw.height, c: 3, grey, scale }
+                    let (gray, scale) = mosaic_gray(px, raw.width, raw.height, &self.codec);
+                    Analysis { w: raw.width, h: raw.height, c: 3, gray, scale }
                 }
                 RawMerge::Planes => {
-                    let grey = quad_grey(px, raw.width, raw.width / 2, raw.height / 2, &self.codec);
-                    Analysis { w: raw.width / 2, h: raw.height / 2, c: 4, grey, scale: 1.0 }
+                    let gray = quad_gray(px, raw.width, raw.width / 2, raw.height / 2, &self.codec);
+                    Analysis { w: raw.width / 2, h: raw.height / 2, c: 4, gray, scale: 1.0 }
                 }
             })
         };

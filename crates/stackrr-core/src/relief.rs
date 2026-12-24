@@ -312,14 +312,14 @@ fn register(src: &dyn FrameSource, p: &Params, progress: &dyn Progress) -> Resul
                 full
             }
             (None, Some(a)) => {
-                let (grey, s) = detection(&mut f);
+                let (gray, s) = detection(&mut f);
                 scale = s;
-                a.add_frame(&grey).scaled(1.0 / s)
+                a.add_frame(&gray).scaled(1.0 / s)
             }
             (None, None) => Transform::zero(),
         };
         out.push(t);
-        progress.report(Stage::Analyse, 0.3 * (k + 1) as f32 / n as f32);
+        progress.report(Stage::Analyze, 0.3 * (k + 1) as f32 / n as f32);
     }
     let area = aligner.and_then(|a| a.valid_rect_full(scale)).unwrap_or(Rect::full(dims.0, dims.1));
     Ok((out, area, dims))
@@ -346,8 +346,8 @@ pub fn relief(src: &dyn FrameSource, p: &Params, progress: &dyn Progress) -> Res
         let f = src.load(k)?;
         let warped = align::warp(&luma(&f.image), &transforms[k], Kernel::Cubic);
         let full = Map { w: warped.w, h: warped.h, d: warped.data };
-        let grey = if half { full.halve() } else { full }.crop(x0, y0, w, h);
-        let smooth = grey.box_mean(1);
+        let gray = if half { full.halve() } else { full }.crop(x0, y0, w, h);
+        let smooth = gray.box_mean(1);
         let mut lap = Map::new(w, h);
         lap.d.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
             let y = y as isize;
@@ -362,7 +362,7 @@ pub fn relief(src: &dyn FrameSource, p: &Params, progress: &dyn Progress) -> Res
             let next = levels.last().unwrap().reduce();
             levels.push(next);
         }
-        Ok((levels, grey))
+        Ok((levels, gray))
     };
 
     let mut peaks: Vec<Peaks> = Vec::new();
@@ -372,15 +372,15 @@ pub fn relief(src: &dyn FrameSource, p: &Params, progress: &dyn Progress) -> Res
         check(progress)?;
         let end = (start + batch).min(n);
         let measured: Vec<(Vec<Map>, Map)> = (start..end).into_par_iter().map(measure).collect::<Result<_>>()?;
-        for (k, (levels, grey)) in (start..end).zip(measured) {
+        for (k, (levels, gray)) in (start..end).zip(measured) {
             if peaks.is_empty() {
                 peaks = levels.iter().map(|l| Peaks::new(l.w, l.h)).collect();
             }
             for (j, (pk, l)) in peaks.iter_mut().zip(&levels).enumerate() {
-                pk.add(l, k as u32, (j == 0).then_some((&mut guide, &grey)));
+                pk.add(l, k as u32, (j == 0).then_some((&mut guide, &gray)));
             }
         }
-        progress.report(Stage::Analyse, 0.3 + 0.65 * end as f32 / n as f32);
+        progress.report(Stage::Analyze, 0.3 + 0.65 * end as f32 / n as f32);
     }
 
     // Coarse to fine: each level keeps its own depth where it is confident. The 3x3 mean after

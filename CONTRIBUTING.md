@@ -62,6 +62,7 @@ The corpus tests in `stackrr-cli/tests/corpus.rs` need a private data set. They 
 
 - Run `cargo fmt` and `cargo test --release` before you push
 - Keep a pull request to one topic
+- American spelling in code, comments and docs, like 'color' and 'gray'
 - For changes to the stacking result, show a before and after crop of a real stack
 
 ### Text in the app

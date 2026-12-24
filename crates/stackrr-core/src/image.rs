@@ -1,7 +1,7 @@
 use crate::align::Rect;
 use rayon::prelude::*;
 
-/// Interleaved `f32` image. Colour values are nominally in `[0, 1]`; Laplacian levels are signed.
+/// Interleaved `f32` image. Color values are nominally in `[0, 1]`, Laplacian levels are signed.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Image {
     pub w: usize,
@@ -68,7 +68,7 @@ impl Image {
     }
 }
 
-/// Single-channel 16-bit image: grey frames, contrast maps, weights and depth maps.
+/// Single-channel 16-bit image: gray frames, contrast maps, weights and depth maps.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Plane16 {
     pub w: usize,
@@ -116,7 +116,7 @@ impl Plane16 {
         t
     }
 
-    /// Values as `f32` in `0..=65535`, not normalised.
+    /// Values as `f32` in `0..=65535`, not normalized.
     pub fn to_f32(&self) -> Image {
         Image { w: self.w, h: self.h, c: 1, data: self.data.par_iter().map(|&v| v as f32).collect() }
     }
@@ -195,7 +195,7 @@ impl Image16 {
         Image { w: self.w, h: self.h, c: self.c, data: self.data.par_iter().map(|&v| v as f32 / max).collect() }
     }
 
-    /// Values as `f32`, not normalised.
+    /// Values as `f32`, not normalized.
     pub fn to_f32(&self) -> Image {
         Image { w: self.w, h: self.h, c: self.c, data: self.data.par_iter().map(|&v| v as f32).collect() }
     }
@@ -250,8 +250,7 @@ impl Orientation {
         if self.swaps_axes() { (h, w) } else { (w, h) }
     }
 
-    /// Stored position of display position `(x, y)` in continuous coordinates; `w`, `h` =
-    /// stored size.
+    /// Stored position of display position `(x, y)` in continuous coordinates, stored size `w` by `h`.
     pub fn stored_point(self, x: f32, y: f32, w: f32, h: f32) -> (f32, f32) {
         match self {
             Self::Normal => (x, y),
@@ -265,13 +264,13 @@ impl Orientation {
         }
     }
 
-    /// Display position of stored position `(x, y)`; `w`, `h` = stored size.
+    /// Display position of stored position `(x, y)`, stored size `w` by `h`.
     pub fn display_point(self, x: f32, y: f32, w: f32, h: f32) -> (f32, f32) {
         let (dw, dh) = if self.swaps_axes() { (h, w) } else { (w, h) };
         self.inverse().stored_point(x, y, dw, dh)
     }
 
-    /// Stored pixel shown at display position `(x, y)`; `w`, `h` = stored size.
+    /// Stored pixel shown at display position `(x, y)`, stored size `w` by `h`.
     #[inline]
     pub fn source(self, x: usize, y: usize, w: usize, h: usize) -> (usize, usize) {
         match self {

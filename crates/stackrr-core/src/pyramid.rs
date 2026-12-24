@@ -4,7 +4,7 @@ use rayon::prelude::*;
 
 pub const SCALE: f32 = 2.0;
 
-/// Offset of the normalised-difference levels: `L = (G - U) / (U + NORM_DIFF_MIN)`.
+/// Offset of the normalized-difference levels: `L = (G - U) / (U + NORM_DIFF_MIN)`.
 pub const NORM_DIFF_MIN: f32 = 0.1;
 
 /// Number of levels until a side drops below `min_size` (or exactly `max_layers` if
@@ -101,7 +101,7 @@ pub fn collapse(mut l: Vec<Image>, kernel: Kernel) -> Image {
     l.swap_remove(0)
 }
 
-/// Normalised differences `L_i = (G_i - U_i) / (U_i + 0.1)` with `U_i = up(G_{i+1})`.
+/// Normalized differences `L_i = (G_i - U_i) / (U_i + 0.1)` with `U_i = up(G_{i+1})`.
 pub fn laplacian_nd(base: Image, n: usize, down: Kernel, up: Kernel) -> Vec<Image> {
     let mut g = gaussian(base, n, down);
     for i in 0..n.saturating_sub(1) {

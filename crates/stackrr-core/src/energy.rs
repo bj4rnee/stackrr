@@ -1,7 +1,7 @@
 //! Method D: Laplacian pyramids fused level by level by local energy, ported from shinestacker's
 //! `PyramidStack` (`src/shinestacker/algorithms/pyramid.py`, Luca Lista, LGPL-3.0,
 //! <https://github.com/lucalista/shinestacker>). Burt–Adelson pyramids with the 5-tap generating
-//! kernel `a = 0.4` and reflected borders. On every Laplacian level the frame whose grey Laplacian
+//! kernel `a = 0.4` and reflected borders. On every Laplacian level the frame whose gray Laplacian
 //! has the largest energy, smoothed by the same kernel, wins; the coarsest (Gaussian) level is the
 //! mean of the frames with the largest local entropy and the largest local variance (5×5).
 
@@ -27,7 +27,7 @@ fn reflect(i: isize, n: usize) -> usize {
     (if i >= n { 2 * n - 2 - i } else { i }).clamp(0, n - 1) as usize
 }
 
-/// One symmetric tap sum in OpenCV's order: centre, then the pairs, fused multiply-adds.
+/// One symmetric tap sum in OpenCV's order: center, then the pairs, fused multiply-adds.
 #[inline]
 fn taps(v: [f32; 5]) -> f32 {
     (v[0] + v[4]).mul_add(KERNEL[0], (v[1] + v[3]).mul_add(KERNEL[1], v[2] * KERNEL[2]))
@@ -146,24 +146,24 @@ pub fn collapse(mut levels: Vec<Image>, max: f32) -> Image {
 }
 
 /// Rec. 601 luma for RGB (OpenCV's `BGR2GRAY`), the channel mean otherwise.
-pub fn grey(img: &Image) -> Vec<f32> {
+pub fn gray(img: &Image) -> Vec<f32> {
     img.data
         .par_chunks(img.c)
         .map(|p| if p.len() == 3 { 0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2] } else { p.iter().sum::<f32>() / p.len() as f32 })
         .collect()
 }
 
-/// Squared grey Laplacian smoothed by the generating kernel.
+/// Squared gray Laplacian smoothed by the generating kernel.
 pub fn energy(level: &Image) -> Vec<f32> {
-    let sq = Image { w: level.w, h: level.h, c: 1, data: grey(level).into_iter().map(|v| v * v).collect() };
+    let sq = Image { w: level.w, h: level.h, c: 1, data: gray(level).into_iter().map(|v| v * v).collect() };
     convolve(&sq, 1.0).data
 }
 
-/// Local entropy `-Σ v ln p(v)` and variance over 5×5 windows of the grey image (pixel units)
+/// Local entropy `-Σ v ln p(v)` and variance over 5×5 windows of the gray image (pixel units)
 /// truncated to integers `0..=max`, `p` the histogram of the whole level.
 pub fn entropy_deviation(img: &Image, max: f32) -> (Vec<f32>, Vec<f32>) {
     let (w, h) = (img.w, img.h);
-    let q: Vec<u32> = grey(img).iter().map(|&v| v.clamp(0.0, max) as u32).collect();
+    let q: Vec<u32> = gray(img).iter().map(|&v| v.clamp(0.0, max) as u32).collect();
     let mut counts = vec![0u32; max as usize + 1];
     q.iter().for_each(|&v| counts[v as usize] += 1);
     let total = q.len() as f32;

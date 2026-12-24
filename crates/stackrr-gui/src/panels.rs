@@ -28,7 +28,7 @@ pub fn side(app: &mut App, ui: &mut Ui) {
         if handle.hovered() || handle.dragged() {
             ui.set_cursor_icon(egui::CursorIcon::ResizeVertical);
         }
-        let color = if handle.hovered() || handle.dragged() { theme::TEXT_DIM } else { theme::BORDER };
+        let color = if handle.hovered() || handle.dragged() { theme::text_dim() } else { theme::border() };
         ui.painter().hline(rect.x_range(), rect.center().y, egui::Stroke::new(1.0, color));
     }
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -45,7 +45,7 @@ pub fn side(app: &mut App, ui: &mut Ui) {
 fn no_sources(app: &mut App, ui: &mut Ui) {
     section(ui, "Sources");
     ui.label(
-        RichText::new("Open a folder of focus bracket images. JPEG, PNG, TIFF, HEIC, Bayer raws and linear DNGs supported.").color(theme::TEXT_DIM),
+        RichText::new("Open a folder of focus bracket images. JPEG, PNG, TIFF, HEIC, Bayer raws and linear DNGs supported.").color(theme::text_dim()),
     );
     ui.add_space(8.0);
     let w = vec2(ui.available_width(), 30.0);
@@ -57,7 +57,7 @@ fn no_sources(app: &mut App, ui: &mut Ui) {
     }
 }
 
-/// Rounded check box drawn in the accent colour.
+/// Rounded check box drawn in the accent color.
 fn check(ui: &mut Ui, checked: &mut bool, enabled: bool, name: &str) -> egui::Response {
     let (rect, mut response) = ui.allocate_exact_size(vec2(18.0, 18.0), if enabled { Sense::click() } else { Sense::hover() });
     if response.clicked() {
@@ -68,11 +68,11 @@ fn check(ui: &mut Ui, checked: &mut bool, enabled: bool, name: &str) -> egui::Re
     let r = rect.shrink(1.0);
     let p = ui.painter();
     if *checked {
-        p.rect_filled(r, 4.0, if enabled { theme::accent() } else { theme::SURFACE_ACTIVE });
+        p.rect_filled(r, 4.0, if enabled { theme::accent() } else { theme::surface_active() });
         let pts = vec![r.left_center() + vec2(3.5, 0.5), r.center_bottom() + vec2(-1.5, -4.0), r.right_top() + vec2(-3.5, 4.5)];
         p.line(pts, egui::Stroke::new(1.8, theme::on_accent()));
     } else {
-        let stroke = if response.hovered() { theme::TEXT_DIM } else { theme::SURFACE_ACTIVE };
+        let stroke = if response.hovered() { theme::text_dim() } else { theme::check_outline() };
         p.rect_stroke(r, 4.0, egui::Stroke::new(1.5, stroke), egui::StrokeKind::Inside);
     }
     response
@@ -87,7 +87,8 @@ fn check_row_tagged(ui: &mut Ui, checked: &mut bool, label: &str, experimental: 
     ui.horizontal(|ui| {
         let enabled = ui.is_enabled();
         let mut r = check(ui, checked, enabled, label);
-        let text = ui.add(egui::Label::new(RichText::new(label).color(if enabled { theme::TEXT } else { theme::TEXT_DIM })).sense(Sense::click()));
+        let text =
+            ui.add(egui::Label::new(RichText::new(label).color(if enabled { theme::text() } else { theme::text_dim() })).sense(Sense::click()));
         if text.clicked() && enabled {
             *checked = !*checked;
             r.mark_changed();
@@ -103,11 +104,11 @@ fn check_row_tagged(ui: &mut Ui, checked: &mut bool, label: &str, experimental: 
 
 /// A small amber tag for features that are still being tried out.
 fn experimental_tag(ui: &mut Ui) {
-    let galley = ui.painter().layout_no_wrap("Experimental".into(), egui::FontId::proportional(10.5), theme::WARN);
+    let galley = ui.painter().layout_no_wrap("Experimental".into(), egui::FontId::proportional(10.5), theme::warn());
     let (rect, _) = ui.allocate_exact_size(galley.size() + vec2(10.0, 4.0), Sense::hover());
     let p = ui.painter();
-    p.rect_filled(rect, 4.0, theme::PANEL.lerp_to_gamma(theme::WARN, 0.14));
-    p.galley(rect.center() - galley.size() / 2.0, galley, theme::WARN);
+    p.rect_filled(rect, 4.0, theme::panel().lerp_to_gamma(theme::warn(), 0.14));
+    p.galley(rect.center() - galley.size() / 2.0, galley, theme::warn());
 }
 
 /// Short notes in small text, one bullet each.
@@ -117,15 +118,15 @@ pub fn notes(ui: &mut Ui, lines: &[&str]) {
             ui.spacing_mut().item_spacing.x = 6.0;
             let row = ui.ctx().fonts_mut(|f| f.row_height(&egui::FontId::proportional(12.0)));
             let (dot, _) = ui.allocate_exact_size(vec2(4.0, row), Sense::hover());
-            ui.painter().circle_filled(dot.center(), 2.0, theme::TEXT_DIM);
-            ui.add(egui::Label::new(RichText::new(*line).size(12.0).color(theme::TEXT_DIM)).wrap());
+            ui.painter().circle_filled(dot.center(), 2.0, theme::text_dim());
+            ui.add(egui::Label::new(RichText::new(*line).size(12.0).color(theme::text_dim())).wrap());
         });
     }
 }
 
 pub fn section(ui: &mut Ui, title: &str) {
     ui.add_space(4.0);
-    ui.label(RichText::new(title.to_uppercase()).size(11.0).strong().color(theme::TEXT_DIM));
+    ui.label(RichText::new(title.to_uppercase()).size(11.0).strong().color(theme::text_dim()));
     ui.add_space(2.0);
 }
 
@@ -137,7 +138,7 @@ fn sources(app: &mut App, ui: &mut Ui) {
     let mut command = None;
     ui.horizontal(|ui| {
         let (enabled, total) = app.session.as_ref().map(|s| (s.sources.iter().filter(|x| x.enabled).count(), s.sources.len())).unwrap_or_default();
-        ui.label(RichText::new(format!("SOURCES  {enabled}/{total}")).size(11.0).strong().color(theme::TEXT_DIM));
+        ui.label(RichText::new(format!("SOURCES  {enabled}/{total}")).size(11.0).strong().color(theme::text_dim()));
         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
             let menu = icons::small_button(ui, Icon::Ellipsis, "Check or uncheck");
             egui::Popup::menu(&menu).show(|ui| {
@@ -176,7 +177,7 @@ fn sources(app: &mut App, ui: &mut Ui) {
             let fill = if i == selected {
                 theme::accent_soft()
             } else if response.hovered() {
-                theme::SURFACE
+                theme::surface()
             } else {
                 Color32::TRANSPARENT
             };
@@ -195,11 +196,11 @@ fn sources(app: &mut App, ui: &mut Ui) {
                     painter.image(r.thumb.id(), egui::Rect::from_center_size(thumb_rect.center(), size * sc), FULL_UV, Color32::WHITE);
                 }
                 SourceState::Loading => {
-                    painter.rect_filled(thumb_rect, 4.0, theme::SURFACE);
+                    painter.rect_filled(thumb_rect, 4.0, theme::surface());
                 }
                 SourceState::Failed(_) => {
                     let font = egui::FontId::proportional(16.0);
-                    painter.text(thumb_rect.center(), egui::Align2::CENTER_CENTER, icons::glyph(Icon::TriangleAlert), font, theme::ERROR);
+                    painter.text(thumb_rect.center(), egui::Align2::CENTER_CENTER, icons::glyph(Icon::TriangleAlert), font, theme::error());
                 }
             }
             let info = match &src.state {
@@ -208,11 +209,11 @@ fn sources(app: &mut App, ui: &mut Ui) {
                 SourceState::Failed(_) => format!("{}  |  cannot be read", i + 1),
             };
             let x = thumb_rect.max.x + 10.0;
-            let color = if src.enabled { theme::TEXT } else { theme::TEXT_DIM };
+            let color = if src.enabled { theme::text() } else { theme::text_dim() };
             let font = egui::FontId::proportional(13.5);
             let name = middle_ellipsis(&src.name, inner.max.x - x, |s| painter.layout_no_wrap(s.to_owned(), font.clone(), color).size().x);
             painter.text(egui::pos2(x, inner.center().y - 8.0), egui::Align2::LEFT_CENTER, &name, font, color);
-            painter.text(egui::pos2(x, inner.center().y + 9.0), egui::Align2::LEFT_CENTER, info, egui::FontId::proportional(11.0), theme::TEXT_DIM);
+            painter.text(egui::pos2(x, inner.center().y + 9.0), egui::Align2::LEFT_CENTER, info, egui::FontId::proportional(11.0), theme::text_dim());
             let mut tip = Vec::new();
             if name != src.name {
                 tip.push(src.name.as_str());
@@ -284,13 +285,13 @@ fn segmented_icons<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, items: &[(T,
 
 fn segments<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, items: Vec<(T, RichText, &str)>) -> bool {
     let mut changed = false;
-    Frame::new().fill(theme::CANVAS).corner_radius(8.0).inner_margin(Margin::same(3)).show(ui, |ui| {
+    Frame::new().fill(theme::canvas()).corner_radius(8.0).inner_margin(Margin::same(3)).show(ui, |ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
         let w = (ui.available_width() - 2.0 * (items.len() - 1) as f32) / items.len() as f32;
         ui.horizontal(|ui| {
             for (v, text, tip) in items {
                 let sel = *value == v;
-                let text = text.color(if sel { theme::TEXT } else { theme::TEXT_DIM });
+                let text = text.color(theme::choice_text(sel));
                 if ui.add(egui::Button::selectable(sel, text).min_size(vec2(w, 26.0)).corner_radius(6.0)).on_hover_text(tip).clicked() && !sel {
                     *value = v;
                     changed = true;
@@ -312,7 +313,7 @@ pub fn slider_row(ui: &mut Ui, label: &str, value: &mut f64, range: std::ops::Ra
     });
     // after the slider (its value box can make the row taller than a label cell)
     let pos = egui::pos2(row.inner, row.response.rect.center().y);
-    ui.painter().text(pos, egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(13.5), theme::TEXT);
+    ui.painter().text(pos, egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(13.5), theme::text());
 }
 
 fn stack_settings(app: &mut App, ui: &mut Ui) {
@@ -330,7 +331,7 @@ fn stack_settings(app: &mut App, ui: &mut Ui) {
     }
     segmented(ui, &mut st.method, &items);
     ui.add_space(2.0);
-    ui.label(RichText::new(method_info(st.method)).size(12.0).color(theme::TEXT_DIM));
+    ui.label(RichText::new(method_info(st.method)).size(12.0).color(theme::text_dim()));
     ui.add_space(8.0);
     if st.method.uses_radius() {
         slider_row(
@@ -449,7 +450,7 @@ fn stack_settings(app: &mut App, ui: &mut Ui) {
 fn retouch(app: &mut App, ui: &mut Ui) {
     section(ui, "Brush");
     if app.shown_output().and_then(Output::done).is_none() {
-        ui.label(RichText::new("Render the stack and select an output below to retouch it.").color(theme::TEXT_DIM));
+        ui.label(RichText::new("Render the stack and select an output below to retouch it.").color(theme::text_dim()));
         return;
     }
     let alt_click = if ui.ctx().os().is_mac() { "⌥-click" } else { "Alt-click" };
@@ -497,11 +498,11 @@ fn retouch(app: &mut App, ui: &mut Ui) {
     }
     if b.tool.uses_source() {
         ui.label(
-            RichText::new("F9 selects the sharpest frame under the cursor. ↑ and ↓ step through the sources.").size(12.0).color(theme::TEXT_DIM),
+            RichText::new("F9 selects the sharpest frame under the cursor. ↑ and ↓ step through the sources.").size(12.0).color(theme::text_dim()),
         );
     }
     if b.tool == Tool::Clone {
-        ui.label(RichText::new(format!("{alt_click} sets the source. The first stroke fixes the offset.")).size(12.0).color(theme::TEXT_DIM));
+        ui.label(RichText::new(format!("{alt_click} sets the source. The first stroke fixes the offset.")).size(12.0).color(theme::text_dim()));
     }
     ui.add_space(4.0);
     check_row(ui, &mut app.show_source_map, "Source map").on_hover_text("Highlights where the selected source is used in the result");
@@ -537,7 +538,7 @@ fn retouch(app: &mut App, ui: &mut Ui) {
     }
     let Some(d) = app.outputs.iter().find(|o| o.id == id).and_then(Output::done) else { return };
     let n = d.edits.strokes.len();
-    ui.label(RichText::new(format!("{n} stroke{}", if n == 1 { "" } else { "s" })).size(12.0).color(theme::TEXT_DIM));
+    ui.label(RichText::new(format!("{n} stroke{}", if n == 1 { "" } else { "s" })).size(12.0).color(theme::text_dim()));
 }
 
 fn export(app: &mut App, ui: &mut Ui) {
@@ -545,30 +546,32 @@ fn export(app: &mut App, ui: &mut Ui) {
     let id = match app.shown {
         Shown::Output(id) => id,
         Shown::Live => {
-            ui.label(RichText::new("Render the stack and select an output below to save it.").color(theme::TEXT_DIM));
+            ui.label(RichText::new("Render the stack and select an output below to save it.").color(theme::text_dim()));
             return;
         }
     };
     let Some(o) = app.outputs.iter().find(|o| o.id == id) else { return };
     let Some(d) = o.done() else {
-        ui.label(RichText::new("This output is not ready.").color(theme::TEXT_DIM));
+        ui.label(RichText::new("This output is not ready.").color(theme::text_dim()));
         return;
     };
     let raw = d.result.raw.is_some();
-    Frame::new().fill(theme::SURFACE).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(10)).show(ui, |ui| {
+    Frame::new().fill(theme::surface()).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(10)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.label(RichText::new(format!("Output {}  |  {}", o.label(), o.settings.label())).strong());
         ui.label(
             RichText::new(format!("{} × {}  |  {} frames  |  {:.1} s", d.result.image.w, d.result.image.h, o.files.len(), d.elapsed.as_secs_f64()))
                 .size(12.0)
-                .color(theme::TEXT_DIM),
+                .color(theme::text_dim()),
         );
         if d.edits.is_edited() {
             let n = d.edits.strokes.len();
-            ui.label(RichText::new(format!("Retouched with {n} stroke{}", if n == 1 { "" } else { "s" })).size(12.0).color(theme::TEXT_DIM));
+            ui.label(RichText::new(format!("Retouched with {n} stroke{}", if n == 1 { "" } else { "s" })).size(12.0).color(theme::text_dim()));
         }
         for w in &d.result.warnings {
-            ui.label(RichText::new(icons::with_label(Icon::TriangleAlert, &crate::outputs::warning_text(w, &o.files))).size(12.0).color(theme::WARN));
+            ui.label(
+                RichText::new(icons::with_label(Icon::TriangleAlert, &crate::outputs::warning_text(w, &o.files))).size(12.0).color(theme::warn()),
+            );
         }
     });
     ui.add_space(10.0);
@@ -634,7 +637,7 @@ fn export(app: &mut App, ui: &mut Ui) {
         LayerAlpha::Regions => "Each layer shows only where its frame is used in the result.",
         LayerAlpha::Opaque => "The aligned frames as they are.",
     };
-    ui.label(RichText::new(hint).size(12.0).color(theme::TEXT_DIM));
+    ui.label(RichText::new(hint).size(12.0).color(theme::text_dim()));
     if ui
         .add(egui::Button::new(icons::with_label(Icon::Layers, "Save layers…")).min_size(full))
         .on_hover_text("One 16-bit TIFF per frame into a folder, aligned and cropped like the output")
@@ -705,7 +708,7 @@ fn format_notes(format: ExportFormat, raw: bool) -> &'static [&'static str] {
             &["Developed by stackrr with the camera's white balance and tone curve", "No noise reduction or lens corrections"]
         }
         (ExportFormat::Jpeg, true) => &["Developed by stackrr with the camera's white balance and tone curve", "Quality 95, for sharing"],
-        (ExportFormat::Tiff16, false) => &["Keeps the full precision of 16-bit sources", "Color profile and EXIF data of the first frame"],
+        (ExportFormat::Tiff16, false) => &["Keeps full precision of 16-bit sources", "Color profile and EXIF data of the first frame"],
         (ExportFormat::Tiff8 | ExportFormat::Png16, false) => &["Lossless", "Color profile and EXIF data of the first frame"],
         (ExportFormat::Jpeg, false) => &["Quality 95, for sharing", "Color profile and EXIF data of the first frame"],
         (ExportFormat::Png16, true) => &[],

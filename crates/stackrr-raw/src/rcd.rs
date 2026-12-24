@@ -8,7 +8,7 @@ const EPSSQ: f32 = 1e-10;
 /// Pixels from the edge that are interpolated bilinearly instead.
 const BORDER: usize = 10;
 
-/// Demosaic a white-balanced Bayer mosaic with colours `color[(y % 2) * 2 + x % 2]` (0 R, 1 G,
+/// Demosaic a white-balanced Bayer mosaic with colors `color[(y % 2) * 2 + x % 2]` (0 R, 1 G,
 /// 2 B) into interleaved RGB.
 pub fn rcd(mosaic: &[f32], w: usize, h: usize, color: [usize; 4]) -> Vec<f32> {
     let we = w & !1;
@@ -42,7 +42,7 @@ fn keep_native(rgb: &mut [f32], m: &[f32], w: usize, color: [usize; 4]) {
     });
 }
 
-/// Mean of the same-colour samples in each 3×3 neighbourhood, where `at(x, y)`.
+/// Mean of the same-color samples in each 3×3 neighborhood, where `at(x, y)`.
 fn bilinear(m: &[f32], w: usize, h: usize, color: [usize; 4], at: impl Fn(usize, usize) -> bool + Sync) -> Vec<f32> {
     let mut out = vec![0f32; w * h * 3];
     out.par_chunks_mut(w * 3).enumerate().for_each(|(y, row)| {
@@ -68,15 +68,15 @@ fn mix(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t.clamp(0.0, 1.0)
 }
 
-/// The more decisive of a discrimination value and the mean of its diagonal neighbours.
-fn refine(centre: f32, neighbours: f32) -> f32 {
-    if (0.5 - centre).abs() < (0.5 - neighbours).abs() { neighbours } else { centre }
+/// The more decisive of a discrimination value and the mean of its diagonal neighbors.
+fn refine(center: f32, neighbors: f32) -> f32 {
+    if (0.5 - center).abs() < (0.5 - neighbors).abs() { neighbors } else { center }
 }
 
-/// RCD on an even-width mosaic; valid at least 9 pixels from the edge.
+/// RCD on an even-width mosaic, valid at least 9 pixels from the edge.
 fn interior(cfa: &[f32], w: usize, h: usize, color: [usize; 4]) -> [Vec<f32>; 3] {
     let fc = |r: usize, c: usize| color[(r % 2) * 2 + c % 2];
-    // The samples of colour `c`, 0 elsewhere.
+    // The samples of color `c`, 0 elsewhere.
     let native = |c: usize| -> Vec<f32> {
         let mut out = vec![0f32; w * h];
         out.par_chunks_mut(w).zip(cfa.par_chunks(w)).enumerate().for_each(|(row, (o, m))| {
@@ -239,7 +239,7 @@ mod tests {
     use crate::develop::DEVELOP_MARGIN;
 
     #[test]
-    fn flat_grey_stays_flat() {
+    fn flat_gray_stays_flat() {
         let (w, h) = (64, 48);
         let m = vec![0.25f32; w * h];
         let rgb = rcd(&m, w, h, [0, 1, 1, 2]);

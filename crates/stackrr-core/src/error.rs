@@ -7,7 +7,7 @@ pub enum Error {
     #[error("no transform for frame {0}")]
     MissingTransform(usize),
     #[error("canceled")]
-    Cancelled,
+    Canceled,
     #[error(transparent)]
     Source(Box<dyn std::error::Error + Send + Sync>),
 }

@@ -253,7 +253,7 @@ pub fn archive(
             }
         }
         targets.push(dst);
-        if stackrr_core::Progress::is_cancelled(p) {
+        if stackrr_core::Progress::is_canceled(p) {
             bail!("canceled after {copied} copies, they are complete and verified");
         }
     }

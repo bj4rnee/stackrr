@@ -83,7 +83,7 @@ pub fn write_model(path: &Path, n: usize, frame: impl Fn(usize) -> Result<Image>
         let f = frame(k)?;
         let (w, h) = fit_within(f.w, f.h, RELIEF_SIDE);
         let small = resize_to(&f, w, h, Kernel::Lanczos3);
-        Ok(Frame::new(Image { w, h, c: 1, data: stackrr_core::energy::grey(&small) }, 16))
+        Ok(Frame::new(Image { w, h, c: 1, data: stackrr_core::energy::gray(&small) }, 16))
     };
     let frames = pool()?.install(|| (0..n).into_par_iter().map(gray).collect::<Result<Vec<_>>>())?;
     let relief = stackrr_core::relief::relief(&MemSource(frames), &Params { align: None, ..Params::default() }, &())?;

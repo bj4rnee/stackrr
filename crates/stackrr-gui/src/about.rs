@@ -32,7 +32,7 @@ impl About {
             .with_minimize_button(false)
             .with_maximize_button(false);
         let close = ctx.show_viewport_immediate(ViewportId::from_hash_of("about"), window, |ui, _| {
-            let frame = Frame::new().fill(theme::PANEL).inner_margin(20);
+            let frame = Frame::new().fill(theme::panel()).inner_margin(20);
             egui::CentralPanel::default().frame(frame).show(ui, |ui| contents(ui, logo.as_ref()));
             ui.input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape))
         });
@@ -47,11 +47,11 @@ fn contents(ui: &mut Ui, logo: Option<&TextureHandle>) {
         if let Some(t) = logo {
             ui.image((t.id(), vec2(128.0, 128.0)));
         }
-        ui.label(RichText::new("stackrr").strong().size(22.0).color(theme::TEXT));
-        ui.label(RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION"))).color(theme::TEXT_DIM));
+        ui.label(RichText::new("stackrr").strong().size(22.0).color(theme::text()));
+        ui.label(RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION"))).color(theme::text_dim()));
         ui.add_space(10.0);
-        ui.label(RichText::new(format!("Licensed under {}", env!("CARGO_PKG_LICENSE"))).small().color(theme::TEXT_DIM));
-        ui.label(RichText::new("\u{a9} 2026 bj4rnee").small().color(theme::TEXT_DIM));
+        ui.label(RichText::new(format!("Licensed under {}", env!("CARGO_PKG_LICENSE"))).small().color(theme::text_dim()));
+        ui.label(RichText::new("\u{a9} 2026 bj4rnee").small().color(theme::text_dim()));
         let repo = env!("CARGO_PKG_REPOSITORY");
         ui.hyperlink_to(RichText::new(repo.trim_start_matches("https://")).small(), repo);
         ui.add_space(8.0);

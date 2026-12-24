@@ -121,10 +121,8 @@ impl App {
     pub fn new(cc: &eframe::CreationContext, open: Vec<PathBuf>) -> Self {
         theme::install(&cc.egui_ctx);
         #[cfg(windows)]
-        theme::set_window_background(cc); // set background on win to avoid resize flicker
-        #[cfg(windows)]
         crate::windows_events::listen(cc);
-        // ⌘+, ⌘- and ⌘0 zoom the image. egui would also scale the whole interface with them.
+        // Cmd+Plus, Cmd+Minus and Cmd+0 zoom the image. egui would also scale the interface.
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let mut prefs: Prefs = cc.storage.and_then(|s| eframe::get_value(s, eframe::APP_KEY)).unwrap_or_default();
         prefs.migrate();
@@ -270,7 +268,7 @@ impl App {
         self.reset_live();
     }
 
-    /// Forget the live preview. canceled when still runningand a late result is dropped.
+    /// Forget the live preview. Cancels a running one and drops its late result.
     fn reset_live(&mut self) {
         if let Some((_, c)) = self.live.running.take() {
             c.cancel();
@@ -384,7 +382,7 @@ impl App {
     }
 
     /// Queue renders of active stack's waiting outputs once its sources are known.
-    /// Outputs of checked frames also wait for their live preview (because render animation).
+    /// Outputs of checked frames also wait for the live preview, which the render animation needs.
     fn submit_waiting(&mut self) {
         let Some(s) = self.session.as_ref().filter(|s| s.loaded_once) else { return };
         let live = self.prefs.live && self.live.error.is_none();
@@ -606,8 +604,8 @@ impl App {
                             source_map: None,
                         }))
                     }
-                    Err(_) if o.cancel.is_cancelled() && o.reproducible() => OutputState::Unloaded,
-                    Err(_) if o.cancel.is_cancelled() => OutputState::Cancelled,
+                    Err(_) if o.cancel.is_canceled() && o.reproducible() => OutputState::Unloaded,
+                    Err(_) if o.cancel.is_canceled() => OutputState::Canceled,
                     Err(e) => OutputState::Failed(e),
                 };
                 self.restore_strokes(id);
@@ -911,7 +909,7 @@ impl App {
             return;
         }
         let (prev, next, depth) = ui.input_mut(|i| {
-            // Without ⌘ or Ctrl: ⌘D is not D.
+            // Without Cmd or Ctrl: Cmd+D is not D.
             let mut plain = |k| i.consume_key(egui::Modifiers::NONE, k);
             (plain(Key::PageUp) | plain(Key::ArrowUp), plain(Key::PageDown) | plain(Key::ArrowDown), plain(Key::D))
         });
@@ -938,7 +936,7 @@ impl App {
                 let column = entries
                     .iter()
                     .filter_map(|e| if let Entry::Item(c) = e { Some(keys(*c)) } else { None })
-                    .map(|k| ui.fonts_mut(|f| f.layout_no_wrap(k, font.clone(), theme::TEXT).size()))
+                    .map(|k| ui.fonts_mut(|f| f.layout_no_wrap(k, font.clone(), theme::text()).size()))
                     .fold(egui::Vec2::ZERO, egui::Vec2::max);
                 for e in entries.iter() {
                     let Entry::Item(c) = e else {
@@ -947,9 +945,9 @@ impl App {
                     };
                     let (enabled, checked) = self.command_state(*c);
                     let mut label = egui::text::LayoutJob::default();
-                    let mark = if checked { theme::TEXT } else { egui::Color32::TRANSPARENT };
+                    let mark = if checked { theme::text() } else { egui::Color32::TRANSPARENT };
                     label.append(&icons::glyph(Icon::Check), 0.0, egui::TextFormat::simple(font.clone(), mark));
-                    label.append(c.label(), 8.0, egui::TextFormat::simple(font.clone(), theme::TEXT));
+                    label.append(c.label(), 8.0, egui::TextFormat::simple(font.clone(), theme::text()));
                     let shortcut = RichText::new(keys(*c)).atom_size(column).atom_align(egui::Align2::LEFT_CENTER);
                     if ui.add_enabled(enabled, egui::Button::new(label).shortcut_text(shortcut)).clicked() {
                         chosen = Some(*c);
@@ -997,7 +995,7 @@ impl App {
             if ui.cursor().min.x < x {
                 ui.add_space(x - ui.cursor().min.x);
             }
-            Frame::new().fill(theme::CANVAS).corner_radius(8.0).inner_margin(Margin::same(3)).show(ui, |ui| {
+            Frame::new().fill(theme::canvas()).corner_radius(8.0).inner_margin(Margin::same(3)).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 for (c, icon) in [
                     (Command::Stack, Icon::Layers),
@@ -1006,7 +1004,7 @@ impl App {
                     (Command::View3d, Icon::Rotate3d),
                 ] {
                     let selected = self.command_state(c).1;
-                    let text = RichText::new(icons::with_label(icon, c.label())).color(if selected { theme::TEXT } else { theme::TEXT_DIM });
+                    let text = RichText::new(icons::with_label(icon, c.label())).color(theme::choice_text(selected));
                     let b = egui::Button::selectable(selected, text).min_size(vec2(94.0, 26.0)).corner_radius(6.0);
                     if ui.add(b).on_hover_text(Self::tip(&ctx, c.label(), c)).clicked() {
                         self.run(&ctx, c);
@@ -1025,7 +1023,7 @@ impl App {
                     crate::panels::check_row(ui, &mut self.prefs.live, "Live preview");
                     crate::panels::check_row(ui, &mut self.prefs.show_legacy, "Show Method B legacy");
                     ui.separator();
-                    ui.label(RichText::new(format!("stackrr {}", env!("CARGO_PKG_VERSION"))).size(12.0).color(theme::TEXT_DIM));
+                    ui.label(RichText::new(format!("stackrr {}", env!("CARGO_PKG_VERSION"))).size(12.0).color(theme::text_dim()));
                 });
                 // Panes and the depth map have no effect on the 3D view.
                 if self.mode == Mode::View3d {
@@ -1049,14 +1047,14 @@ impl App {
         ui.horizontal_centered(|ui| {
             ui.add_space(4.0);
             let info = self.status_text();
-            ui.label(RichText::new(info).size(12.0).color(theme::TEXT_DIM));
+            ui.label(RichText::new(info).size(12.0).color(theme::text_dim()));
             if let Some(s) = self.saving.first() {
                 ui.add_space(12.0);
-                ui.add(egui::Spinner::new().size(12.0).color(theme::TEXT));
+                ui.add(egui::Spinner::new().size(12.0).color(theme::text()));
                 let more = if self.saving.len() > 1 { format!(" and {} more", self.saving.len() - 1) } else { String::new() };
-                ui.label(RichText::new(format!("Saving {}{more}", s.name)).size(12.0).color(theme::TEXT));
+                ui.label(RichText::new(format!("Saving {}{more}", s.name)).size(12.0).color(theme::text()));
                 if let Some(f) = s.progress() {
-                    ui.label(RichText::new(format!("{:>3.0} %", f * 100.0)).size(12.0).monospace().color(theme::TEXT));
+                    ui.label(RichText::new(format!("{:>3.0} %", f * 100.0)).size(12.0).monospace().color(theme::text()));
                 }
                 ui.ctx().request_repaint_after(Duration::from_millis(250));
             }
@@ -1064,7 +1062,7 @@ impl App {
                 && st.at.elapsed() < Duration::from_secs(8)
             {
                 ui.add_space(12.0);
-                let color = if st.error { theme::ERROR } else { theme::SUCCESS };
+                let color = if st.error { theme::error() } else { theme::success() };
                 ui.label(RichText::new(&st.text).size(12.0).color(color));
                 ui.ctx().request_repaint_after(Duration::from_secs(1));
             }
@@ -1086,7 +1084,7 @@ impl App {
                 }
                 // Fixed widths, so nothing moves while the numbers change.
                 let pct = self.view.zoom * ui.pixels_per_point() * 100.0;
-                ui.label(RichText::new(format!("{pct:>4.0} %")).size(12.0).monospace().color(theme::TEXT));
+                ui.label(RichText::new(format!("{pct:>4.0} %")).size(12.0).monospace().color(theme::text()));
                 if icons::small_button(ui, Icon::ZoomOut, &Self::tip(&ctx, "Zoom out", Command::ZoomOut)).clicked() {
                     self.run(&ctx, Command::ZoomOut);
                 }
@@ -1097,7 +1095,7 @@ impl App {
                     Some(p) => format!("{:>n$.0}, {:>n$.0}", p.x, p.y),
                     None => " ".repeat(2 * n + 2),
                 };
-                ui.label(RichText::new(at).size(12.0).monospace().color(theme::TEXT_DIM));
+                ui.label(RichText::new(at).size(12.0).monospace().color(theme::text_dim()));
             });
         });
     }
@@ -1208,9 +1206,9 @@ impl App {
         let Some((title, text)) = &self.alert else { return };
         let modal = egui::Modal::new(egui::Id::unique("alert")).show(ctx, |ui| {
             ui.set_width(380.0);
-            ui.label(RichText::new(title).size(15.0).strong().color(theme::TEXT));
+            ui.label(RichText::new(title).size(15.0).strong().color(theme::text()));
             ui.add_space(6.0);
-            ui.label(RichText::new(text).color(theme::TEXT_DIM));
+            ui.label(RichText::new(text).color(theme::text_dim()));
             ui.add_space(12.0);
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| ui.add(egui::Button::new(RichText::new("OK").strong())).clicked()).inner
         });
@@ -1247,8 +1245,8 @@ impl App {
         }
     }
 
-    /// Close stack `id` including outputs. When the active one, stack opened before it
-    /// becomes active, else next one.
+    /// Close stack `id` and its outputs. If it was active, the stack opened before it takes over,
+    /// else the next one.
     fn close_stack(&mut self, id: u64) {
         let ids: Vec<usize> = self.outputs.iter().filter(|o| o.session == id).map(|o| o.id).collect();
         self.remove_outputs(&ids);
@@ -1324,8 +1322,7 @@ impl App {
         }
     }
 
-    /// Asks before quitting while files are being saved, which quitting would leave incomplete, or
-    /// while outputs have retouching no file holds, which quitting would lose.
+    /// Asks before quitting while files are being saved or outputs have unsaved retouching.
     fn confirm_quit(&mut self, ctx: &egui::Context) {
         let asked = ctx.input(|i| i.viewport().close_requested()) && self.quit != Some(true);
         if !asked && self.quit != Some(false) {
@@ -1368,7 +1365,7 @@ impl App {
     }
 }
 
-/// "Output 1.2 has" or "Outputs 1.1, 1.2 and 2.1 have"-Strings from output labels.
+/// "Output 1.2 has" or "Outputs 1.1, 1.2 and 2.1 have" strings from output labels.
 fn outputs_have(labels: &[String]) -> String {
     match labels {
         [] => String::new(),
@@ -1382,9 +1379,9 @@ fn outputs_have(labels: &[String]) -> String {
 fn ask(ctx: &egui::Context, id: &str, title: &str, text: &str, act: &str, keep: &str) -> Option<bool> {
     let modal = egui::Modal::new(egui::Id::unique(id)).show(ctx, |ui| {
         ui.set_width(340.0);
-        ui.label(RichText::new(title).size(15.0).strong().color(theme::TEXT));
+        ui.label(RichText::new(title).size(15.0).strong().color(theme::text()));
         ui.add_space(6.0);
-        ui.label(RichText::new(text).color(theme::TEXT_DIM));
+        ui.label(RichText::new(text).color(theme::text_dim()));
         ui.add_space(12.0);
         // The safe choice on the right, where macOS puts the default button.
         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
@@ -1417,6 +1414,15 @@ fn output_offset(r: &stackrr_app::render::Rendered) -> egui::Vec2 {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        theme::sync(&ctx);
+        #[cfg(windows)]
+        {
+            if crate::windows_events::take_settings_changed() {
+                theme::settings_changed(&ctx);
+            }
+            // avoids flicker while resizing
+            theme::set_window_background(frame);
+        }
         self.text_editing = ctx.text_edit_focused();
         for msg in self.jobs.poll() {
             self.handle(&ctx, msg);
@@ -1457,15 +1463,15 @@ impl eframe::App for App {
         self.confirm_quit(&ctx);
         self.show_alert(&ctx);
 
-        let bar = Frame::new().fill(theme::PANEL).inner_margin(Margin::symmetric(8, 6));
+        let bar = Frame::new().fill(theme::panel()).inner_margin(Margin::symmetric(8, 6));
         egui::Panel::top("top").frame(bar).exact_size(44.0).show(ui, |ui| self.top_bar(ui));
-        let status = Frame::new().fill(theme::PANEL).inner_margin(Margin::symmetric(8, 2));
+        let status = Frame::new().fill(theme::panel()).inner_margin(Margin::symmetric(8, 2));
         egui::Panel::bottom("status").frame(status).exact_size(32.0).show(ui, |ui| self.status_bar(ui));
         if self.session.is_some() || !self.outputs.is_empty() {
-            let strip = Frame::new().fill(theme::PANEL).inner_margin(Margin::symmetric(10, 8));
+            let strip = Frame::new().fill(theme::panel()).inner_margin(Margin::symmetric(10, 8));
             egui::Panel::bottom("outputs").frame(strip).exact_size(118.0).show(ui, |ui| self.outputs_strip(ui));
         }
-        let side = Frame::new().fill(theme::PANEL).inner_margin(Margin::symmetric(12, 10));
+        let side = Frame::new().fill(theme::panel()).inner_margin(Margin::symmetric(12, 10));
         egui::Panel::right("side")
             .frame(side)
             .resizable(true)
@@ -1518,6 +1524,6 @@ impl eframe::App for App {
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        theme::CANVAS.to_normalized_gamma_f32()
+        theme::canvas().to_normalized_gamma_f32()
     }
 }
