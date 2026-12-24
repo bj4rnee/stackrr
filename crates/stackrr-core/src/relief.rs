@@ -247,7 +247,8 @@ impl Peaks {
     /// power keeps the noise out of blurred areas. Areas without any detail get no weight.
     fn depth(&self, n: usize) -> (Map, Map) {
         let best = Map { w: self.w, h: self.h, d: self.best.clone() };
-        let knee = 8.0 * best.percentile(0.1);
+        // Floor for clipped backgrounds, which hold only rounding errors. One bad sample would lift a maximum.
+        let knee = (8.0 * best.percentile(0.1)).max(1e-10 * best.percentile(0.99));
         let out: Vec<(f32, f32)> = (0..self.w * self.h)
             .into_par_iter()
             .map(|i| {
@@ -480,6 +481,16 @@ mod tests {
                 assert!((d - want).abs() < 0.5, "background {flat}, x {x}: {d} vs {want}");
             }
         }
+    }
+
+    #[test]
+    fn clipped_backgrounds_have_no_spikes() {
+        let (n, w, h) = (8, 480, 320);
+        let r = relief(&MemSource(boxed_stack(n, w, h, 0.0, (120, 360), (80, 240))), &Params::default(), &()).unwrap();
+        // running sums leave rounding errors right of the box
+        let step = |x: usize, y: usize| (r.depth[y * r.w + x] - r.depth[(y + 1) * r.w + x]).abs();
+        let worst = (382..r.w - 4).flat_map(|x| (90..230).map(move |y| (x, y))).map(|(x, y)| step(x, y)).fold(0.0, f32::max);
+        assert!(worst < 0.06, "step of {worst} frames");
     }
 
     #[test]
