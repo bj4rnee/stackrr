@@ -9,6 +9,10 @@ use std::path::{Component, Path, PathBuf};
 
 pub const EXTENSION: &str = "stackrr";
 
+/// Project file format this stackrr writes and the newest it opens. Raise when an older stackrr
+/// can't read a new file.
+pub const VERSION: u32 = 1;
+
 /// A session as a file: sources, parameters and every output with its alignment and strokes.
 /// Outputs are rendered again when the project is opened.
 #[derive(Serialize, Deserialize)]
@@ -58,7 +62,7 @@ fn relative_to(path: &Path, base: &Path) -> Option<PathBuf> {
 impl Project {
     /// A project of `sources` in the order given, with `settings` for new outputs.
     pub fn of(sources: Vec<ProjectSource>, settings: StackSettings, outputs: Vec<ProjectOutput>) -> Self {
-        Self { version: 1, stackrr_version: String::new(), sources, order: SortOrder::Name, reversed: false, selected: 0, settings, outputs }
+        Self { version: VERSION, stackrr_version: String::new(), sources, order: SortOrder::Name, reversed: false, selected: 0, settings, outputs }
     }
 
     pub fn save(mut self, path: &Path) -> Result<()> {
@@ -80,6 +84,7 @@ impl Project {
             bail!("{} is {} MB, too large for a stackrr project", path.display(), size >> 20);
         }
         let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        refuse_newer(&text, path)?;
         let mut p: Project = serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
         if p.outputs.iter().flat_map(|o| &o.transforms).any(|t| !t.is_usable()) {
             bail!("{} holds a frame transform with numbers that are not finite or a scale that is not positive", path.display());
@@ -104,6 +109,23 @@ impl Project {
             None => Ok(()),
         }
     }
+}
+
+/// Refuse a project of a newer format. Reads only the version fields, the others may have changed.
+fn refuse_newer(text: &str, path: &Path) -> Result<()> {
+    #[derive(Deserialize)]
+    struct Header {
+        version: u32,
+        #[serde(default)]
+        stackrr_version: String,
+    }
+    // a file without a readable version fails in the full parse, with its reason
+    let Ok(h) = serde_json::from_str::<Header>(text) else { return Ok(()) };
+    if h.version > VERSION {
+        let by = if h.stackrr_version.is_empty() { "a newer stackrr".into() } else { format!("the newer stackrr {}", h.stackrr_version) };
+        bail!("{} was saved by {by}. Update stackrr to open it, this is {}", path.display(), env!("CARGO_PKG_VERSION"));
+    }
+    Ok(())
 }
 
 /// Projects are settings, alignment and strokes: a few MB at most.
@@ -176,7 +198,7 @@ mod tests {
         let file = projects.join("p.stackrr");
         let deep_file = deep.join("p.stackrr");
         let project = |paths: &[&PathBuf]| Project {
-            version: 1,
+            version: VERSION,
             stackrr_version: String::new(),
             sources: paths.iter().map(|p| ProjectSource { path: p.to_path_buf(), enabled: true }).collect(),
             order: SortOrder::Name,
@@ -238,6 +260,23 @@ mod tests {
         assert_eq!(saved, env!("CARGO_PKG_VERSION"));
         assert_eq!(old, "");
         assert!(newer.is_ok(), "{newer:?}");
+    }
+
+    /// A newer format is refused by name, also when its fields no longer parse.
+    #[test]
+    fn newer_formats_are_refused() {
+        let file = std::env::temp_dir().join(format!("stackrr-project-newer-{}.stackrr", std::process::id()));
+        let open = |text: &str| {
+            std::fs::write(&file, text).unwrap();
+            Project::load(&file).err().map(|e| e.to_string()).unwrap_or_default()
+        };
+        let named = open(&format!(r#"{{"version": {}, "stackrr_version": "9.1.0", "sources": "changed"}}"#, VERSION + 1));
+        let unnamed = open(&format!(r#"{{"version": {}}}"#, VERSION + 1));
+        let current = open(&serde_json::to_string(&Project::of(Vec::new(), StackSettings::default(), Vec::new())).unwrap());
+        std::fs::remove_file(&file).unwrap();
+        assert!(named.contains("saved by the newer stackrr 9.1.0. Update stackrr"), "{named}");
+        assert!(unnamed.contains("saved by a newer stackrr. Update stackrr"), "{unnamed}");
+        assert_eq!(current, "");
     }
 
     /// A transform alignment never makes, such as a negative scale, is refused before anything warps by it.

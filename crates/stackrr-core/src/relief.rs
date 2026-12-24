@@ -120,27 +120,28 @@ impl Map {
         o
     }
 
-    /// Mean over a `(2r + 1)²` box, edges clamped.
+    /// Mean over a `(2r + 1)²` box, edges clamped. Running sums are `f64`: in `f32` a flat area
+    /// after bright texture keeps a rounding error, which can be negative.
     fn box_mean(&self, r: usize) -> Map {
         let (w, h, r) = (self.w, self.h, r as isize);
-        let norm = 1.0 / (2 * r + 1) as f32;
+        let norm = 1.0 / (2 * r + 1) as f64;
         let mut t = Map::new(w, h);
         t.d.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
             let y = y as isize;
-            let mut s: f32 = (-r..=r).map(|i| self.at(i, y)).sum();
+            let mut s: f64 = (-r..=r).map(|i| self.at(i, y) as f64).sum();
             for (x, v) in row.iter_mut().enumerate() {
-                *v = s * norm;
-                s += self.at(x as isize + r + 1, y) - self.at(x as isize - r, y);
+                *v = (s * norm) as f32;
+                s += self.at(x as isize + r + 1, y) as f64 - self.at(x as isize - r, y) as f64;
             }
         });
         let t = t.transposed();
         let mut o = Map::new(h, w);
         o.d.par_chunks_mut(h).enumerate().for_each(|(x, col)| {
             let x = x as isize;
-            let mut s: f32 = (-r..=r).map(|i| t.at(i, x)).sum();
+            let mut s: f64 = (-r..=r).map(|i| t.at(i, x) as f64).sum();
             for (y, v) in col.iter_mut().enumerate() {
-                *v = s * norm;
-                s += t.at(y as isize + r + 1, x) - t.at(y as isize - r, x);
+                *v = (s * norm) as f32;
+                s += t.at(y as isize + r + 1, x) as f64 - t.at(y as isize - r, x) as f64;
             }
         });
         o.transposed()
@@ -243,14 +244,14 @@ impl Peaks {
     /// Depth in frames and its weight `confidence^4 * best / (best + knee)`, where confidence is
     /// how far the peak stands above the mean and the knee sits at 8 times the 10th percentile of
     /// the peaks. Noise peaks reach a confidence of 0.3 to 0.5, focus peaks about 0.8: the fourth
-    /// power keeps the noise out of blurred areas.
+    /// power keeps the noise out of blurred areas. Areas without any detail get no weight.
     fn depth(&self, n: usize) -> (Map, Map) {
         let best = Map { w: self.w, h: self.h, d: self.best.clone() };
         let knee = 8.0 * best.percentile(0.1);
         let out: Vec<(f32, f32)> = (0..self.w * self.h)
             .into_par_iter()
             .map(|i| {
-                let (b, k) = (self.best[i], self.frame[i] as usize);
+                let (b, k) = (self.best[i].max(0.0), self.frame[i] as usize);
                 let mut d = k as f32;
                 if k > 0 && k + 1 < n {
                     let eps = 1e-12;
@@ -261,7 +262,7 @@ impl Peaks {
                     }
                 }
                 let mean = self.sum[i] / n as f32;
-                let conf = ((b - mean) / b.max(1e-30)).max(0.0);
+                let conf = ((b - mean) / b.max(1e-30)).clamp(0.0, 1.0);
                 (d, (conf.powi(4) * b / (b + knee).max(1e-30)).min(1.0))
             })
             .collect();
@@ -270,9 +271,12 @@ impl Peaks {
     }
 }
 
+/// Gray of frame. Float files can hold NaN, infinite or huge samples. They count as black.
 fn luma(img: &Image) -> Image {
+    const MAX: f32 = 1e6;
     let c = img.c;
-    let data = img.data.par_chunks(c).map(|p| if c >= 3 { 0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2] } else { p[0] }).collect();
+    let gray = |p: &[f32]| if c >= 3 { 0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2] } else { p[0] };
+    let data = img.data.par_chunks(c).map(gray).map(|v| if v.abs() < MAX { v } else { 0.0 }).collect();
     Image { w: img.w, h: img.h, c: 1, data }
 }
 
@@ -446,6 +450,51 @@ mod tests {
         for (x, &d) in row.iter().enumerate().take(w * 7 / 8).skip(w / 8) {
             let want = x as f32 / (w - 1) as f32 * (n - 1) as f32;
             assert!((d - want).abs() < 0.5, "x {x}: {d} vs {want}");
+        }
+    }
+
+    /// `tilted_stack` inside the box `x0..x1` by `y0..y1`, `flat` around it.
+    fn boxed_stack(n: usize, w: usize, h: usize, flat: f32, (x0, x1): (usize, usize), (y0, y1): (usize, usize)) -> Vec<Frame> {
+        let mut frames = tilted_stack(n, w, h);
+        for f in &mut frames {
+            for (i, px) in f.image.data.chunks_mut(3).enumerate() {
+                if !(x0..x1).contains(&(i % w)) || !(y0..y1).contains(&(i / w)) {
+                    px.fill(flat);
+                }
+            }
+        }
+        frames
+    }
+
+    #[test]
+    fn flat_backgrounds_keep_the_relief_finite() {
+        let (n, w, h) = (8, 320, 240);
+        let p = Params { align: None, ..Params::default() };
+        for flat in [0.0, 1.0] {
+            let r = relief(&MemSource(boxed_stack(n, w, h, flat, (80, 240), (60, 180))), &p, &()).unwrap();
+            let bad = r.depth.iter().filter(|d| !d.is_finite()).count();
+            assert_eq!(bad, 0, "background {flat}");
+            // inside the box the depth still follows the plane
+            for x in 100..220 {
+                let (d, want) = (r.depth[h / 2 * w + x], x as f32 / (w - 1) as f32 * (n - 1) as f32);
+                assert!((d - want).abs() < 0.5, "background {flat}, x {x}: {d} vs {want}");
+            }
+        }
+    }
+
+    #[test]
+    fn bad_samples_stay_local() {
+        let (n, w, h) = (8, 160, 60);
+        let p = Params { align: None, ..Params::default() };
+        let clean = relief(&MemSource(tilted_stack(n, w, h)), &p, &()).unwrap().depth;
+        for bad in [f32::NAN, f32::INFINITY, f32::MIN] {
+            let mut frames = tilted_stack(n, w, h);
+            frames[0].image.data[(30 * w + 80) * 3] = bad;
+            let depth = relief(&MemSource(frames), &p, &()).unwrap().depth;
+            // 40 columns away nothing changes
+            let far = (0..w * h).filter(|i| (i % w).abs_diff(80) > 40);
+            let worst = far.map(|i| (depth[i] - clean[i]).abs()).fold(0.0, |a: f32, b| if b.is_finite() { a.max(b) } else { f32::INFINITY });
+            assert!(depth.iter().all(|d| d.is_finite()) && worst < 0.1, "{bad}: off by {worst}");
         }
     }
 }

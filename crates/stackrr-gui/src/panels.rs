@@ -437,10 +437,7 @@ fn stack_settings(app: &mut App, ui: &mut Ui) {
         }
         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
             let can = app.session.as_ref().is_some_and(|s| s.enabled().len() >= 2 && !s.is_loading());
-            let b = egui::Button::new(RichText::new(icons::with_label(Icon::Play, "Render")).color(theme::on_accent()))
-                .fill(theme::accent())
-                .min_size(vec2(110.0, 30.0));
-            if ui.add_enabled(can, b).clicked() {
+            if theme::accent_button(ui, can, icons::with_label(Icon::Play, "Render"), vec2(110.0, 30.0)).clicked() {
                 app.render();
             }
         });
@@ -599,9 +596,8 @@ fn export(app: &mut App, ui: &mut Ui) {
     ui.add_space(8.0);
     let full = vec2(ui.available_width(), 30.0);
     let ctx = ui.ctx().clone();
-    let save =
-        egui::Button::new(RichText::new(icons::with_label(Icon::Save, "Save…")).color(theme::on_accent())).fill(theme::accent()).min_size(full);
-    if ui.add(save).on_hover_text(App::tip(&ctx, "Save the output", Command::Save)).clicked() {
+    let save = theme::accent_button(ui, true, icons::with_label(Icon::Save, "Save…"), full);
+    if save.on_hover_text(App::tip(&ctx, "Save the output", Command::Save)).clicked() {
         save_dialog(app, id);
     }
     if ui

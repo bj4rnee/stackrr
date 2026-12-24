@@ -424,7 +424,7 @@ impl App {
             saved.push(o.id);
         }
         let project = Project {
-            version: 1,
+            version: stackrr_app::project::VERSION,
             stackrr_version: String::new(),
             sources: s.sources.iter().map(|x| ProjectSource { path: x.path.clone(), enabled: x.enabled }).collect(),
             order: s.order,
@@ -983,10 +983,8 @@ impl App {
                 self.run(&ctx, Command::OpenImages);
             }
             ui.add_space(6.0);
-            let render = egui::Button::new(RichText::new(icons::with_label(Icon::Play, "Render")).color(theme::on_accent()))
-                .fill(theme::accent())
-                .min_size(vec2(84.0, 28.0));
-            if ui.add_enabled(self.can_render(), render).on_hover_text(Self::tip(&ctx, "Stack at full resolution", Command::Render)).clicked() {
+            let render = theme::accent_button(ui, self.can_render(), icons::with_label(Icon::Play, "Render"), vec2(84.0, 28.0));
+            if render.on_hover_text(Self::tip(&ctx, "Stack at full resolution", Command::Render)).clicked() {
                 self.run(&ctx, Command::Render);
             }
 

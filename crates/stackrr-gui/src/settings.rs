@@ -198,7 +198,8 @@ mod tests {
         eframe::set_value(&mut s, eframe::APP_KEY, &p);
         let again = load(&s.0[eframe::APP_KEY]).expect("preferences stored by this version");
         assert_eq!((shown(&again), &again.stack), (shown(&p), &p.stack));
-        // 0.1.0: no version, sort or layer transparency, two stack settings since removed
+        // 0.1.0: no version, sort or layer transparency, two stack settings since removed. The keys are
+        // spelled as 0.1.0 stored them.
         let v010 = concat!(
             "(preview_side:1200,layout:Single,show_legacy:true,live:false,last_dir:None,format:Jpeg,raw_format:Tiff8,sources_height:250.0,",
             "stack:(method:BLegacy,radius:5.0,smoothing:2.0,feathering:0.0,align:true,",

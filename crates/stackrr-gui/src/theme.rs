@@ -80,9 +80,9 @@ const LIGHT: Palette = Palette {
     outline: Color32::from_rgb(196, 196, 204),
     divider: Color32::from_rgb(200, 200, 207),
     text: Color32::from_rgb(29, 29, 33),
-    text_dim: Color32::from_rgb(106, 106, 116),
+    text_dim: Color32::from_rgb(88, 88, 97),
     text_button: Color32::from_rgb(44, 44, 50),
-    warn: Color32::from_rgb(160, 98, 0),
+    warn: Color32::from_rgb(142, 86, 0),
     error: Color32::from_rgb(196, 43, 28),
     success: Color32::from_rgb(15, 123, 15),
     danger: [Color32::from_rgb(252, 228, 227), Color32::from_rgb(248, 213, 211), Color32::from_rgb(242, 198, 195), Color32::from_rgb(176, 36, 28)],
@@ -227,7 +227,9 @@ pub fn accent_soft() -> Color32 {
 fn on_accent_of(p: &Palette) -> Color32 {
     let [r, g, b, _] = accent_of(p).to_array();
     let luma = 0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32;
-    if luma > 170.0 { Color32::from_rgb(24, 24, 28) } else { Color32::WHITE }
+    // light mode fills more with the accent, so text needs more contrast
+    let bright = if p.light { 120.0 } else { 170.0 };
+    if luma > bright { Color32::from_rgb(24, 24, 28) } else { Color32::WHITE }
 }
 
 /// Text and marks drawn on the accent color.
@@ -238,10 +240,11 @@ pub fn on_accent() -> Color32 {
 /// Text of a button that is one of a group or a toggle.
 pub fn choice_text(selected: bool) -> Color32 {
     let p = palette();
-    match selected {
-        false => p.text_dim,
-        true if p.light => on_accent_of(p),
-        true => p.text,
+    match (selected, p.light) {
+        (false, true) => p.text_button,
+        (false, false) => p.text_dim,
+        (true, true) => on_accent_of(p),
+        (true, false) => p.text,
     }
 }
 
@@ -260,7 +263,8 @@ fn preference() -> ThemePreference {
     }
 }
 
-/// `controlAccentColor` as it resolves in the dark and in the light appearance.
+/// `controlAccentColor` as it resolves in dark and in light appearance, a little
+/// darker in light mode (white text stays readable).
 #[cfg(target_os = "macos")]
 fn system_accent() -> Option<Accent> {
     use objc2_app_kit::{NSAppearance, NSAppearanceName, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSColor, NSColorSpace};
@@ -277,7 +281,7 @@ fn system_accent() -> Option<Accent> {
     };
     // SAFETY: AppKit's constant appearance names.
     let (dark, light) = unsafe { (NSAppearanceNameDarkAqua, NSAppearanceNameAqua) };
-    Some(Accent { dark: resolve(dark)?, light: resolve(light)? })
+    Some(Accent { dark: resolve(dark)?, light: resolve(light)?.lerp_to_gamma(Color32::BLACK, 0.12) })
 }
 
 /// The accent color, and on light backgrounds the darker shade Windows itself uses there.
@@ -408,6 +412,8 @@ fn visuals(p: &Palette) -> Visuals {
     v.extreme_bg_color = p.canvas;
     v.faint_bg_color = p.surface;
     v.override_text_color = None;
+    // shortcuts in menus, egui fades too much on light backgrounds
+    v.weak_text_color = p.light.then_some(p.text_dim);
     // Selected buttons and slider fills. A tint looks switched off on light backgrounds.
     let (fill, mark) = if p.light { (accent_of(p), on_accent_of(p)) } else { (soft_of(p), accent_of(p)) };
     v.selection.bg_fill = fill;
@@ -464,6 +470,14 @@ pub fn install(ctx: &egui::Context) {
         s.text_styles.insert(TextStyle::Heading, FontId::proportional(17.0));
         s.text_styles.insert(TextStyle::Monospace, FontId::monospace(12.5));
     });
+}
+
+/// Main button of a view, filled with accent. Disabled in light mode it is gray: white
+/// text on a faded accent is unreadable.
+pub fn accent_button(ui: &mut egui::Ui, enabled: bool, text: String, min_size: egui::Vec2) -> egui::Response {
+    let p = palette();
+    let (fill, color) = if p.light && !enabled { (p.surface_active, p.text_button) } else { (accent_of(p), on_accent_of(p)) };
+    ui.add_enabled(enabled, egui::Button::new(egui::RichText::new(text).color(color)).fill(fill).min_size(min_size))
 }
 
 /// button for a choice that loses work: muted red fill with red text.
