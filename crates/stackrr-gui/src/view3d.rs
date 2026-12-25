@@ -7,6 +7,7 @@ use crate::dialogs::{Purpose, Request};
 use crate::icons::{self, Icon};
 use crate::jobs::Cancel;
 use crate::outputs::{Output, Shown};
+use crate::session::Session;
 use crate::theme;
 use crate::viewer::{self, Layer};
 use eframe::egui::{self, ColorImage, PointerButton, Rect, RichText, Sense, Ui, Vec2, vec2};
@@ -40,6 +41,8 @@ pub struct Key {
     align: Option<Limits>,
     /// Width of the preview frames, which change with preview size.
     width: usize,
+    /// Near and far swapped.
+    swap: bool,
 }
 
 /// A measured relief: its grid mesh, the job that measured it and the width of its preview frames.
@@ -180,7 +183,6 @@ impl View3d {
 
     /// Shader values for both eyes of the current view of `mesh`, turned `rock` degrees more.
     fn uniforms(&self, mesh: &Mesh, uv: [f32; 4], aspect_view: f32, rock: f32) -> [Uniforms; 2] {
-        let swap = mesh.grid.near_first == self.swap;
         let camera = Camera { pitch: self.pitch, zoom: self.zoom, pan: self.pan, relief: self.depth as f32 / 100.0 };
         let eyes = if self.anaglyph { [1.0, -1.0] } else { [0.0, 0.0] };
         eyes.map(|e| {
@@ -188,7 +190,7 @@ impl View3d {
             Uniforms {
                 mvp,
                 light,
-                shape: [mesh.grid.aspect, camera.relief, if swap { 1.0 } else { 0.0 }, self.shading as f32 / 100.0],
+                shape: [mesh.grid.aspect, camera.relief, if mesh.grid.near_first { 0.0 } else { 1.0 }, self.shading as f32 / 100.0],
                 uv,
                 mode: [if self.anaglyph && e > 0.0 { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
             }
@@ -225,7 +227,7 @@ fn wanted(app: &App) -> Result<(Key, Vec<Arc<stackrr_core::Frame>>), &'static st
         None => &app.prefs.stack,
     };
     let width = frames[0].image.w;
-    Ok((Key { session: s.id, keys, align: st.align.then_some(st.limits), width }, frames))
+    Ok((Key { session: s.id, keys, align: st.align.then_some(st.limits), width, swap: app.view3d.swap }, frames))
 }
 
 /// Start measuring the relief of what is shown unless it is measured already. Returns whether
@@ -246,6 +248,8 @@ fn ensure_relief(app: &mut App) -> bool {
     let mut params = app.prefs.stack.params();
     params.align = key.align;
     params.transforms = transforms;
+    let files = |s: &Session| key.keys.iter().filter_map(|&k| Some(s.sources[s.position(k)?].path.clone())).collect();
+    let files = app.session.as_ref().map(files).unwrap_or_default();
     let v = &mut app.view3d;
     if let Some(c) = v.running.take() {
         c.cancel();
@@ -254,9 +258,13 @@ fn ensure_relief(app: &mut App) -> bool {
     let id = v.jobs;
     let cancel = Cancel::default();
     v.running = Some(cancel.clone());
-    v.key = Some(key);
+    // Keep showing the old relief if only `swap` changed.
+    let swap = key.swap;
+    if v.key.replace(key).is_none_or(|old| Some(Key { swap, ..old }) != v.key) {
+        v.mesh = None;
+    }
     v.error = None;
-    app.jobs.relief(id, frames, params, cancel);
+    app.jobs.relief(id, frames, files, params, swap, cancel);
     false
 }
 
@@ -389,7 +397,7 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect) {
         return crate::canvas::centered_note(ui, rect, "The 3D view needs the wgpu renderer.", false);
     };
     let ready = ensure_relief(app);
-    let mesh = app.view3d.mesh.clone().filter(|_| ready);
+    let mesh = app.view3d.mesh.clone().filter(|_| ready || app.view3d.busy());
     let Some(mesh) = mesh else {
         let (text, spin) = match (wanted(app), &app.view3d.error) {
             (Err(why), _) => (why.to_string(), why.starts_with("Loading")),
@@ -472,8 +480,9 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
     crate::panels::slider_row(ui, "Depth", &mut v.depth, 0.0..=100.0, 1.0, "Height of the relief in % of the image width");
     crate::panels::slider_row(ui, "Shading", &mut v.shading, 0.0..=100.0, 1.0, "Light strength from the upper left");
     ui.add_space(4.0);
-    crate::panels::check_row(ui, &mut v.swap, "Swap near and far")
-        .on_hover_text("For a relief that looks inside out. stackrr guesses the near end from the magnification change along the stack.");
+    crate::panels::check_row(ui, &mut v.swap, "Swap near and far").on_hover_text(
+        "For a relief that looks inside out. The near end comes from the focus distance in the files, else from the magnification change.",
+    );
     crate::panels::check_row(ui, &mut v.anaglyph, "Anaglyph").on_hover_text("Red-cyan 3D for glasses with the red filter on the left eye");
     crate::panels::check_row(ui, &mut v.rock, "Rock the view").on_hover_text("Turns the view slowly back and forth");
     ui.add_space(8.0);
@@ -481,21 +490,22 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
     if ui.button("Reset view").on_hover_text(reset).clicked() {
         v.reset_view();
     }
-    let ready = why.is_none() && !v.busy() && v.error.is_none() && v.mesh.is_some() && v.render.is_some();
-    if ready {
+    if why.is_none() && v.error.is_none() && v.mesh.is_some() && v.render.is_some() {
         ui.add_space(10.0);
         crate::panels::section(ui, "Save");
         let full = vec2(ui.available_width(), 30.0);
+        // Disabled while a swap is measured.
+        let ready = !v.busy();
         let mut purpose = None;
         if ui
-            .add(egui::Button::new(icons::with_label(Icon::Image, "Save PNG…")).min_size(full))
+            .add_enabled(ready, egui::Button::new(icons::with_label(Icon::Image, "Save PNG…")).min_size(full))
             .on_hover_text(format!("The view as shown, {SAVE_SIDE} px on the longer side. Red-cyan with Anaglyph on."))
             .clicked()
         {
             purpose = Some((Purpose::SaveView, "png", "PNG"));
         }
         if ui
-            .add(egui::Button::new(icons::with_label(Icon::Box, "Save GLB…")).min_size(full))
+            .add_enabled(ready, egui::Button::new(icons::with_label(Icon::Box, "Save GLB…")).min_size(full))
             .on_hover_text("Relief including image as a 3D model. Opens in Blender and web viewers.")
             .clicked()
         {
@@ -617,7 +627,7 @@ fn capture(
 pub fn save_glb(app: &mut App, path: PathBuf) {
     let Some(snap) = snapshot(app) else { return app.notify("The 3D view is not ready", true) };
     let v = &app.view3d;
-    let (relief, swap) = (v.depth as f32 / 100.0, snap.mesh.grid.near_first == v.swap);
+    let (relief, swap) = (v.depth as f32 / 100.0, !snap.mesh.grid.near_first);
     let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     app.save(None, &path.clone(), move |_| {
         let m = snap.mesh.grid.model(snap.uv, relief, swap);

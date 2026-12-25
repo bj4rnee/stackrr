@@ -71,7 +71,7 @@ enum DngArg {
 
 #[derive(Clone, Copy, ValueEnum, PartialEq)]
 enum NearArg {
-    /// Guessed from the magnification change along the stack
+    /// From focus distance in the files, else guessed from magnification change
     Auto,
     /// The first frame is focused nearest
     First,
@@ -410,7 +410,7 @@ fn export_frames(
     }
     if let Some(path) = &a.glb_out {
         let near_first = match a.glb_near {
-            NearArg::Auto => stackrr_core::relief::near_first(transforms),
+            NearArg::Auto => stackrr_app::card::meta::near_first(files).unwrap_or_else(|| stackrr_core::relief::near_first(transforms)),
             NearArg::First => true,
             NearArg::Last => false,
         };

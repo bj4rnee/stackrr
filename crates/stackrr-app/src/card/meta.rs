@@ -83,6 +83,16 @@ impl FileMeta {
     }
 }
 
+/// Whether first file is focused nearest, by EXIF focus distance. `None` if missing or equal.
+pub fn near_first(files: &[PathBuf]) -> Option<bool> {
+    let distance = |p: &Path| {
+        let m = read(p, false).ok()?;
+        m.vendor.and_then(|v| v.focus_distance_m).or(m.subject_distance_m)
+    };
+    let (first, last) = (distance(files.first()?)?, distance(files.last()?)?);
+    (first != last).then_some(first < last)
+}
+
 /// Names of the tags spilled with `all`, the rest go by number.
 fn tag_name(ifd: &str, tag: u16) -> Option<&'static str> {
     Some(match (ifd, tag) {
@@ -642,6 +652,37 @@ mod tests {
         assert_eq!(m.time.as_deref(), Some("2026:12:09 18:20:00"));
         assert!(m.previews.is_empty());
         assert_eq!(v.unwrap().size, (320, 240));
+    }
+
+    #[test]
+    fn focus_distance_tells_the_near_end() {
+        let dir = std::env::temp_dir().join(format!("stackrr-near-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // TIFF with only a subject distance in EXIF
+        let file = |cm: u32| {
+            let entry = |tag: u16, kind: u16, value: u32| {
+                [&1u16.to_le_bytes()[..], &tag.to_le_bytes(), &kind.to_le_bytes(), &1u32.to_le_bytes(), &value.to_le_bytes(), &[0; 4]].concat()
+            };
+            let (exif, value) = (8 + 18, 8 + 2 * 18);
+            let bytes = [
+                b"II*\0\x08\0\0\0".to_vec(),
+                entry(0x8769, 4, exif),
+                entry(0x9206, 5, value),
+                cm.to_le_bytes().to_vec(),
+                100u32.to_le_bytes().to_vec(),
+            ];
+            let p = dir.join(format!("{cm}.tif"));
+            std::fs::write(&p, bytes.concat()).unwrap();
+            p
+        };
+        let (near, far, none) = (file(20), file(25), dir.join("missing.tif"));
+        let end = |files: &[&PathBuf]| near_first(&files.iter().map(|p| (*p).clone()).collect::<Vec<_>>());
+        assert_eq!(end(&[&near, &none, &far]), Some(true));
+        assert_eq!(end(&[&far, &near]), Some(false));
+        assert_eq!(end(&[&near, &near]), None);
+        assert_eq!(end(&[&near, &none]), None);
+        assert_eq!(end(&[]), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A box whose 64-bit size runs past the end of everything ends the walk.

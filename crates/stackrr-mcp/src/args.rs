@@ -429,7 +429,7 @@ impl AnimationFormatArg {
 #[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum NearArg {
-    /// Guessed from magnification change
+    /// From focus distance in the files, else guessed from magnification change
     #[default]
     Auto,
     /// first frame is focused nearest
@@ -439,7 +439,7 @@ pub enum NearArg {
 }
 
 impl NearArg {
-    /// Whether the first frame is nearest, `None` to guess.
+    /// Whether first frame is nearest, `None` for auto.
     pub fn near_first(self) -> Option<bool> {
         match self {
             Self::Auto => None,

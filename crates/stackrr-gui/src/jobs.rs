@@ -288,12 +288,14 @@ impl Jobs {
         });
     }
 
-    /// Measure the relief of preview frames for the 3D view.
-    pub fn relief(&self, id: u64, frames: Vec<Arc<Frame>>, params: Params, cancel: Cancel) {
+    /// Measure relief of preview frames for the 3D view, `swap` flips near and far.
+    pub fn relief(&self, id: u64, frames: Vec<Arc<Frame>>, files: Vec<PathBuf>, params: Params, swap: bool, cancel: Cancel) {
         self.spawn("relief", move |tx| {
             let t0 = Instant::now();
             let preview_w = frames.first().map_or(1, |f| f.image.w);
-            let result = match stackrr_core::relief::relief(&ArcSource(frames), &params, &cancel) {
+            let near = stackrr_app::card::meta::near_first(&files);
+            let near_first = |t: &[Transform]| near.unwrap_or_else(|| stackrr_core::relief::near_first(t)) != swap;
+            let result = match stackrr_core::relief::relief(&ArcSource(frames), &params, near_first, &cancel) {
                 Err(stackrr_core::Error::Canceled) => return,
                 Err(e) => Err(e.to_string()),
                 Ok(r) => Ok(Box::new(crate::view3d::Mesh::new(id, &r, preview_w))),

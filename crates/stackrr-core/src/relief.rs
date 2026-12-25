@@ -4,8 +4,9 @@
 //! window) is followed through the stack per pixel. Gaussian through the best frame and its
 //! neighbors places the peak between frames. The same happens for the measure averaged over ever
 //! larger areas. Each scale keeps its own peak where the peak is clear and takes the next coarser
-//! scale's depth elsewhere, so blurred areas get the depth their faint detail points to. A guided
-//! filter on the sharpest gray then lines the depth edges up with the image.
+//! scale's depth elsewhere. The coarsest scale uses half-size gray, where faint detail of areas
+//! never in focus still beats noise. Empty areas follow their surroundings, else go to the far end.
+//! A guided filter on the sharpest gray then lines depth edges up with the image.
 //!
 //! The stack's depth map is made for merging: whole frames, feathered. This one is made for
 //! looking at. At preview size it takes about a third of the live preview's time, twice that when
@@ -24,6 +25,9 @@ use rayon::prelude::*;
 /// Longer side of the analysis grid: frames larger than `1.33 *` this are halved.
 const ANALYSIS_SIDE: usize = 900;
 
+/// Halvings from analysis grid to coarsest level (16 px cells).
+const HALVINGS: usize = 4;
+
 pub struct Relief {
     /// Depth in frames, `0.0` at the first frame, row-major `w × h`.
     pub depth: Vec<f32>,
@@ -32,8 +36,7 @@ pub struct Relief {
     pub frames: usize,
     /// Area of the frames the map covers, in frame pixels.
     pub area: Rect,
-    /// The first frame is focused nearest. Guessed from the image scale: it shrinks along a stack
-    /// focused from near to far with most lenses.
+    /// First frame is focused nearest.
     pub near_first: bool,
 }
 
@@ -78,6 +81,21 @@ impl Map {
             let (r0, r1) = (&self.d[2 * y * self.w..], &self.d[(2 * y + 1) * self.w..]);
             for (x, v) in row.iter_mut().enumerate() {
                 *v = 0.25 * (r0[2 * x] + r0[2 * x + 1] + r1[2 * x] + r1[2 * x + 1]);
+            }
+        });
+        o
+    }
+
+    /// Squared Laplacian of 3×3 mean.
+    fn detail(&self) -> Map {
+        let smooth = self.box_mean(1);
+        let mut o = Map::new(self.w, self.h);
+        o.d.par_chunks_mut(self.w).enumerate().for_each(|(y, row)| {
+            let y = y as isize;
+            for (x, v) in row.iter_mut().enumerate() {
+                let x = x as isize;
+                let l = 4.0 * smooth.at(x, y) - smooth.at(x - 1, y) - smooth.at(x + 1, y) - smooth.at(x, y - 1) - smooth.at(x, y + 1);
+                *v = l * l;
             }
         });
         o
@@ -253,15 +271,8 @@ impl Peaks {
             .into_par_iter()
             .map(|i| {
                 let (b, k) = (self.best[i].max(0.0), self.frame[i] as usize);
-                let mut d = k as f32;
-                if k > 0 && k + 1 < n {
-                    let eps = 1e-12;
-                    let (l0, l1, l2) = ((self.before[i] + eps).ln(), (b + eps).ln(), (self.after[i] + eps).ln());
-                    let den = 2.0 * l1 - l0 - l2;
-                    if den > 1e-6 {
-                        d += (0.5 * (l2 - l0) / den).clamp(-0.5, 0.5);
-                    }
-                }
+                let inside = k > 0 && k + 1 < n;
+                let d = k as f32 + if inside { peak_offset(self.before[i], b, self.after[i]) } else { 0.0 };
                 let mean = self.sum[i] / n as f32;
                 let conf = ((b - mean) / b.max(1e-30)).clamp(0.0, 1.0);
                 (d, (conf.powi(4) * b / (b + knee).max(1e-30)).min(1.0))
@@ -270,6 +281,53 @@ impl Peaks {
         let (d, w) = out.into_iter().unzip();
         (Map { w: self.w, h: self.h, d }, Map { w: self.w, h: self.h, d: w })
     }
+}
+
+/// Subframe offset of the focus peak from the best frame, by Gaussian fit through its neighbors.
+fn peak_offset(before: f32, best: f32, after: f32) -> f32 {
+    let eps = 1e-12;
+    let (l0, l1, l2) = ((before + eps).ln(), (best + eps).ln(), (after + eps).ln());
+    let den = 2.0 * l1 - l0 - l2;
+    if den > 1e-6 { (0.5 * (l2 - l0) / den).clamp(-0.5, 0.5) } else { 0.0 }
+}
+
+/// Smooth rise from 0 at `a` to 1 at `b`.
+fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Depth of coarse cells and how much detail they have (`0.0..=1.0`). Empty cells take `back`.
+fn coarse_depth(cells: &[Map], back: &Map) -> (Map, Map) {
+    let (n, w, h) = (cells.len(), cells[0].w, cells[0].h);
+    let back = back.expand(w, h);
+    // Average over a sixth of the stack to suppress frame noise.
+    let r = n / 12;
+    let curve = |i: usize| -> Vec<f32> {
+        let mean = |f: &[Map]| f.iter().map(|c| c.d[i]).sum::<f32>() / f.len() as f32;
+        (0..n).map(|k| mean(&cells[k.saturating_sub(r)..(k + r + 1).min(n)])).collect()
+    };
+    let curves: Vec<Vec<f32>> = (0..w * h).into_par_iter().map(curve).collect();
+    let best = Map { w, h, d: curves.iter().map(|c| c.iter().copied().fold(0.0, f32::max)).collect() };
+    // Ignore rounding errors in clipped areas.
+    let floor = (3e-4 * best.percentile(0.99)).max(1e-30);
+    let cell = |((c, &b), &back): ((&Vec<f32>, &f32), &f32)| {
+        let k = c.iter().position(|&v| v >= b).unwrap_or(0);
+        let d = k as f32 + if k > 0 && k + 1 < n { peak_offset(c[k - 1], b, c[k + 1]) } else { 0.0 };
+        let ratio = (b + floor) / (c.iter().copied().fold(b, f32::min) + floor);
+        // Noise alone varies by about 1.2 along the stack, real detail by more.
+        let known = smoothstep(1.2f32.ln(), 1.5f32.ln(), ratio.ln());
+        (d * known + back * (1.0 - known), known)
+    };
+    let (depth, known) = curves.iter().zip(&best.d).zip(&back.d).map(cell).unzip();
+    let depth = Map { w, h, d: depth };
+    // 5x5 median drops glow around blurred edges, which would get a false depth.
+    let median = |i: usize| {
+        let (x, y) = ((i % w) as isize, (i / w) as isize);
+        let mut v: [f32; 25] = std::array::from_fn(|j| depth.at(x + j as isize % 5 - 2, y + j as isize / 5 - 2));
+        *v.select_nth_unstable_by(12, f32::total_cmp).1
+    };
+    (Map { w, h, d: (0..w * h).map(median).collect() }, Map { w, h, d: known })
 }
 
 /// Gray of frame. Float files can hold NaN, infinite or huge samples. They count as black.
@@ -330,9 +388,9 @@ fn register(src: &dyn FrameSource, p: &Params, progress: &dyn Progress) -> Resul
     Ok((out, area, dims))
 }
 
-/// The relief of a stack of frames, aligned as `p` says (`p.align`, `p.transforms` and the
-/// alignment refinement). Meant for preview-sized frames.
-pub fn relief(src: &dyn FrameSource, p: &Params, progress: &dyn Progress) -> Result<Relief> {
+/// Relief of preview-sized frames, aligned by `p`.
+/// `near_first` picks the near end from the transforms, areas without detail go to the far end.
+pub fn relief(src: &dyn FrameSource, p: &Params, near_first: impl Fn(&[Transform]) -> bool, progress: &dyn Progress) -> Result<Relief> {
     let n = src.len();
     if n == 0 {
         return Err(Error::EmptyStack);
@@ -345,62 +403,69 @@ pub fn relief(src: &dyn FrameSource, p: &Params, progress: &dyn Progress) -> Res
     let (w, h) = (clip(area.x2, fw).saturating_sub(x0).max(1), clip(area.y2, fh).saturating_sub(y0).max(1));
     let side = w.max(h);
     let window = (side as f32 / 225.0).round().max(2.0) as usize;
+    let halvings = (0..HALVINGS).take_while(|i| w.min(h) >> i > 8).count();
 
-    // Focus measure pyramid and analysis gray of frame `k`.
-    let measure = |k: usize| -> Result<(Vec<Map>, Map)> {
+    // Focus pyramid, coarse half-size detail and analysis gray of frame `k`.
+    let measure = |k: usize| -> Result<(Vec<Map>, Map, Map)> {
         let f = src.load(k)?;
         let warped = align::warp(&luma(&f.image), &transforms[k], Kernel::Cubic);
         let full = Map { w: warped.w, h: warped.h, d: warped.data };
         let gray = if half { full.halve() } else { full }.crop(x0, y0, w, h);
-        let smooth = gray.box_mean(1);
-        let mut lap = Map::new(w, h);
-        lap.d.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
-            let y = y as isize;
-            for (x, v) in row.iter_mut().enumerate() {
-                let x = x as isize;
-                let l = 4.0 * smooth.at(x, y) - smooth.at(x - 1, y) - smooth.at(x + 1, y) - smooth.at(x, y - 1) - smooth.at(x, y + 1);
-                *v = l * l;
-            }
-        });
-        let mut levels = vec![lap.box_mean(window)];
-        while levels.last().unwrap().w > 24 && levels.last().unwrap().h > 2 {
+        let mut levels = vec![gray.detail().box_mean(window)];
+        while levels.len() < halvings {
             let next = levels.last().unwrap().reduce();
             levels.push(next);
         }
-        Ok((levels, gray))
+        let small = if halvings > 0 { gray.halve() } else { gray.clone() };
+        let cells = (1..halvings).fold(small.detail(), |m, _| m.reduce());
+        Ok((levels, cells, gray))
     };
 
     let mut peaks: Vec<Peaks> = Vec::new();
+    let mut cells: Vec<Map> = Vec::with_capacity(n);
     let mut guide = vec![0.0f32; w * h];
     let batch = rayon::current_num_threads().clamp(1, 4);
     for start in (0..n).step_by(batch) {
         check(progress)?;
         let end = (start + batch).min(n);
-        let measured: Vec<(Vec<Map>, Map)> = (start..end).into_par_iter().map(measure).collect::<Result<_>>()?;
-        for (k, (levels, gray)) in (start..end).zip(measured) {
+        let measured: Vec<(Vec<Map>, Map, Map)> = (start..end).into_par_iter().map(measure).collect::<Result<_>>()?;
+        for (k, (levels, coarse, gray)) in (start..end).zip(measured) {
             if peaks.is_empty() {
                 peaks = levels.iter().map(|l| Peaks::new(l.w, l.h)).collect();
             }
             for (j, (pk, l)) in peaks.iter_mut().zip(&levels).enumerate() {
                 pk.add(l, k as u32, (j == 0).then_some((&mut guide, &gray)));
             }
+            cells.push(coarse);
         }
         progress.report(Stage::Analyze, 0.3 + 0.65 * end as f32 / n as f32);
     }
 
-    // Coarse to fine: each level keeps its own depth where it is confident. The 3x3 mean after
-    // each expansion hides the creases of the bilinear steps.
-    let mut depth = peaks.last().unwrap().depth(n).0;
-    for pk in peaks.iter().rev().skip(1) {
+    // Coarse to fine, each level keeps its depth where confident. 3x3 mean hides bilinear creases.
+    let near_first = near_first(&transforms);
+    let mut back = Map { w: 1, h: 1, d: vec![if near_first { (n - 1) as f32 } else { 0.0 }] };
+    if halvings > 0 {
+        // Wider cells first, so smooth middles of blurred objects follow their outline.
+        let wide: Vec<Map> = cells.par_iter().map(Map::reduce).collect();
+        back = coarse_depth(&wide, &back).0;
+    }
+    let (mut depth, mut known) = coarse_depth(&cells, &back);
+    for pk in peaks.iter().rev() {
         let (d, wt) = pk.depth(n);
         let up = depth.expand(d.w, d.h).box_mean(1);
-        depth = Map { w: d.w, h: d.h, d: (0..d.d.len()).into_par_iter().map(|i| d.d[i] * wt.d[i] + up.d[i] * (1.0 - wt.d[i])).collect() };
+        known = known.expand(d.w, d.h);
+        let merge = |i: usize| {
+            let (t, k) = (wt.d[i], known.d[i]);
+            // In empty areas weak peaks are noise, clear ones thin objects in focus.
+            let t = t * k + smoothstep(0.05, 0.3, t) * (1.0 - k);
+            d.d[i] * t + up.d[i] * (1.0 - t)
+        };
+        depth = Map { w: d.w, h: d.h, d: (0..d.d.len()).into_par_iter().map(merge).collect() };
     }
     let guide = Map { w, h, d: guide };
     let depth = guided(&guide, &depth, (side as f32 / 150.0).round().max(2.0) as usize, 1e-3);
     progress.report(Stage::Finish, 1.0);
 
-    let near_first = near_first(&transforms);
     let area = Rect { x1: (x0 * s) as i32, y1: (y0 * s) as i32, x2: ((x0 + w) * s) as i32, y2: ((y0 + h) * s) as i32 };
     let depth = depth.d.into_iter().map(|v| v.clamp(0.0, (n - 1) as f32)).collect();
     Ok(Relief { depth, w, h, frames: n, area, near_first })
@@ -444,7 +509,7 @@ mod tests {
     fn tilted_plane_rises_smoothly() {
         let (n, w, h) = (8, 160, 60);
         let p = Params { align: None, ..Params::default() };
-        let r = relief(&MemSource(tilted_stack(n, w, h)), &p, &()).unwrap();
+        let r = relief(&MemSource(tilted_stack(n, w, h)), &p, near_first, &()).unwrap();
         assert_eq!((r.w, r.h, r.frames), (w, h, n));
         let row = &r.depth[h / 2 * w..h / 2 * w + w];
         // Away from the ends the depth follows the plane within half a frame.
@@ -472,7 +537,7 @@ mod tests {
         let (n, w, h) = (8, 320, 240);
         let p = Params { align: None, ..Params::default() };
         for flat in [0.0, 1.0] {
-            let r = relief(&MemSource(boxed_stack(n, w, h, flat, (80, 240), (60, 180))), &p, &()).unwrap();
+            let r = relief(&MemSource(boxed_stack(n, w, h, flat, (80, 240), (60, 180))), &p, near_first, &()).unwrap();
             let bad = r.depth.iter().filter(|d| !d.is_finite()).count();
             assert_eq!(bad, 0, "background {flat}");
             // inside the box the depth still follows the plane
@@ -486,22 +551,87 @@ mod tests {
     #[test]
     fn clipped_backgrounds_have_no_spikes() {
         let (n, w, h) = (8, 480, 320);
-        let r = relief(&MemSource(boxed_stack(n, w, h, 0.0, (120, 360), (80, 240))), &Params::default(), &()).unwrap();
+        let r = relief(&MemSource(boxed_stack(n, w, h, 0.0, (120, 360), (80, 240))), &Params::default(), near_first, &()).unwrap();
         // running sums leave rounding errors right of the box
         let step = |x: usize, y: usize| (r.depth[y * r.w + x] - r.depth[(y + 1) * r.w + x]).abs();
         let worst = (382..r.w - 4).flat_map(|x| (90..230).map(move |y| (x, y))).map(|(x, y)| step(x, y)).fold(0.0, f32::max);
         assert!(worst < 0.06, "step of {worst} frames");
     }
 
+    /// White noise in `-0.5..=0.5`.
+    fn noise(seed: u64, w: usize, h: usize) -> Map {
+        let hash = |i: u64| {
+            let z = i.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            let z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            ((z ^ (z >> 27)) & 0xffff) as f32 / 65535.0 - 0.5
+        };
+        Map { w, h, d: (0..(w * h) as u64).map(|i| hash(i + (seed << 32))).collect() }
+    }
+
+    /// Detail before first or behind last frame goes to that end, pure noise to the far end.
+    #[test]
+    fn unfocused_areas_lie_beyond_their_end() {
+        let (n, w, h) = (12, 960, 320);
+        let texture = noise(0, w, h);
+        // four vertical bands, second in focus at frame 6
+        let depths = [Some(-4.0), Some(6.0), Some(n as f32 + 3.0), None];
+        let frames: Vec<Frame> = (0..n)
+            .map(|k| {
+                let blurred = depths.map(|d: Option<f32>| d.map(|d| texture.box_mean(((d - k as f32).abs() * 1.2) as usize)));
+                // sensor noise, stronger in some frames
+                let grain = noise(k as u64 + 1, w, h);
+                let level = 0.01 * (1.0 + 0.05 * (k * 5 % 3) as f32);
+                let at = |i: usize| 0.5 + blurred[i % w * 4 / w].as_ref().map_or(0.0, |b| b.d[i]) + level * grain.d[i];
+                Frame::new(Image { w, h, c: 1, data: (0..w * h).map(at).collect() }, 16)
+            })
+            .collect();
+        let src = MemSource(frames);
+        let last = (n - 1) as f32;
+        for near_first in [true, false] {
+            let r = relief(&src, &Params { align: None, ..Params::default() }, |_| near_first, &()).unwrap();
+            assert_eq!(r.near_first, near_first);
+            let far = if near_first { last } else { 0.0 };
+            for (band, want) in [0.0, 6.0, last, far].into_iter().enumerate() {
+                // middle third of each band
+                let inside = (0..w * h).filter(|i| (band * 240 + 80..band * 240 + 160).contains(&(i % w)));
+                let worst = inside.map(|i| (r.depth[i] - want).abs()).fold(0.0, f32::max);
+                assert!(worst < 1.0, "band {band}, first frame near {near_first}: off by {worst}");
+            }
+        }
+    }
+
+    /// Smooth block before first frame, with detail only at its outline.
+    #[test]
+    fn blurred_things_keep_their_middle() {
+        let (n, w, h) = (12, 960, 480);
+        let inside = |i: usize| (400..560).contains(&(i % w)) && (160..320).contains(&(i / w));
+        let block = Map { w, h, d: (0..w * h).map(|i| if inside(i) { 0.7 } else { 0.2 }).collect() };
+        let frame = |k: usize| {
+            let (blurred, grain) = (block.box_mean(4 + k).box_mean(4 + k), noise(k as u64 + 1, w, h));
+            Frame::new(Image { w, h, c: 1, data: blurred.d.iter().zip(&grain.d).map(|(b, g)| b + 0.01 * g).collect() }, 16)
+        };
+        let r = relief(&MemSource((0..n).map(frame).collect()), &Params { align: None, ..Params::default() }, |_| true, &()).unwrap();
+        let (middle, background) = (r.depth[240 * w + 480], r.depth[40 * w + 40]);
+        assert!(middle < 4.0 && background > 10.0, "middle at {middle}, background at {background}");
+    }
+
+    #[test]
+    fn tiny_frames_have_a_relief() {
+        for (w, h) in [(1, 1), (1, 40), (9, 6), (300, 17)] {
+            let r = relief(&MemSource(tilted_stack(3, w.max(2), h)), &Params { align: None, ..Params::default() }, near_first, &()).unwrap();
+            assert!(r.depth.len() == w.max(2) * h && r.depth.iter().all(|d| d.is_finite()), "{w}x{h}");
+        }
+    }
+
     #[test]
     fn bad_samples_stay_local() {
         let (n, w, h) = (8, 160, 60);
         let p = Params { align: None, ..Params::default() };
-        let clean = relief(&MemSource(tilted_stack(n, w, h)), &p, &()).unwrap().depth;
+        let clean = relief(&MemSource(tilted_stack(n, w, h)), &p, near_first, &()).unwrap().depth;
         for bad in [f32::NAN, f32::INFINITY, f32::MIN] {
             let mut frames = tilted_stack(n, w, h);
             frames[0].image.data[(30 * w + 80) * 3] = bad;
-            let depth = relief(&MemSource(frames), &p, &()).unwrap().depth;
+            let depth = relief(&MemSource(frames), &p, near_first, &()).unwrap().depth;
             // 40 columns away nothing changes
             let far = (0..w * h).filter(|i| (i % w).abs_diff(80) > 40);
             let worst = far.map(|i| (depth[i] - clean[i]).abs()).fold(0.0, |a: f32, b| if b.is_finite() { a.max(b) } else { f32::INFINITY });

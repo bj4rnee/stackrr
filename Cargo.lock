@@ -4236,6 +4236,7 @@ dependencies = [
  "anyhow",
  "clap",
  "rayon",
+ "stackrr-app",
  "stackrr-core",
  "stackrr-io",
  "stackrr-mcp",

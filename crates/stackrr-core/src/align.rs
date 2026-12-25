@@ -730,7 +730,6 @@ fn refine_layer(cur: &Plane16, refl: &Plane16, bratio: f32, rect: Rect, init: Tr
     let mut best = init;
     let mut best_cost = f64::MAX;
     let mut p = init;
-    let mut damping = 1.0f32;
     for _ in 0..30 {
         let m = p.mapping();
         let dm: [Mapping; 4] = std::array::from_fn(|i| moved(&p, i, unit[i]).mapping());
@@ -771,13 +770,13 @@ fn refine_layer(cur: &Plane16, refl: &Plane16, bratio: f32, rect: Rect, init: Tr
                 }
                 a
             })
-            .reduce(
-                || [0f64; 23],
-                |mut a, b| {
-                    a.iter_mut().zip(b).for_each(|(x, y)| *x += y);
-                    a
-                },
-            );
+            // Sum in row order, thread order would change rounding.
+            .collect::<Vec<_>>()
+            .into_iter()
+            .fold([0f64; 23], |mut a, b| {
+                a.iter_mut().zip(b).for_each(|(x, y)| *x += y);
+                a
+            });
         let n = acc[20];
         if n < 16.0 {
             break;
@@ -788,12 +787,7 @@ fn refine_layer(cur: &Plane16, refl: &Plane16, bratio: f32, rect: Rect, init: Tr
             best_cost = cost;
             best = p;
         } else {
-            p = best;
-            damping *= 0.5;
-            if damping < 0.1 {
-                break;
-            }
-            continue;
+            break;
         }
         // `acc` holds the upper triangle row by row.
         let tri = |u: usize, v: usize| 5 * u - u * (u.max(1) - 1) / 2 + v - u;
@@ -810,7 +804,7 @@ fn refine_layer(cur: &Plane16, refl: &Plane16, bratio: f32, rect: Rect, init: Tr
         let Some(q) = solve5(h, g) else { break };
         let mut next = p;
         for i in 0..4 {
-            next = moved(&next, i, q[i] as f32 * damping * unit[i]);
+            next = moved(&next, i, q[i] as f32 * unit[i]);
         }
         p = next;
         if q[..4].iter().all(|v| v.abs() < 1e-3) {
@@ -1275,6 +1269,34 @@ mod tests {
         let (grid, refined) = (worst(false), worst(true));
         assert!(refined < 0.1, "refined {refined}, grid {grid}");
         assert!(grid < 1.0, "grid {grid}");
+    }
+
+    /// Same result on any thread count.
+    #[test]
+    fn refinement_repeats_on_any_number_of_threads() {
+        let (w, h, c) = (640usize, 480usize, [320.0, 240.0]);
+        let start = Transform { src: c, dst: c, rotation: 0.0, mag: [1.0; 2], brightness: 1.0 };
+        let moved = Transform { dst: [320.9, 239.3], rotation: 0.05, mag: [1.002; 2], ..start }.mapping();
+        let wave = |x: f32, y: f32| 30000.0 + 9000.0 * ((x * 0.9).sin() * (y * 0.8).cos() + (x * 0.31 + y * 0.27).sin());
+        let grain = |i: u64| {
+            let z = i.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            let z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            3000.0 * (((z ^ (z >> 27)) & 0xffff) as f32 / 65535.0 - 0.5)
+        };
+        let (mut a, mut b) = (Plane16::new(w, h), Plane16::new(w, h));
+        for i in 0..w * h {
+            let (x, y) = ((i % w) as f32, (i / w) as f32);
+            let (mx, my) = moved.inverse(x, y);
+            a.data[i] = (wave(x, y) + grain(i as u64 + (43 << 40))) as u16;
+            b.data[i] = (wave(mx, my) + grain(i as u64 + (44 << 40))) as u16;
+        }
+        let refined = || refine_layer(&b, &a, 1.0, Rect::full(w, h), start, [true; 4], &mut 0).unwrap();
+        let on = |threads: usize| rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap().install(refined);
+        let one = on(1);
+        // Repeated, a parallel sum fails only about a third of runs.
+        for threads in [3, 4, 5].repeat(8) {
+            assert_eq!(on(threads), one, "{threads} threads");
+        }
     }
 
     #[test]

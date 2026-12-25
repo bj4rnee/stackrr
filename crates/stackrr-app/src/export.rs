@@ -241,7 +241,7 @@ impl FramesExport {
 
     /// Write the relief with the result on it as a GLB model, `progress` gets the fraction of
     /// frames done. `depth` is the relief's height over the width. `near_first` puts the first
-    /// frame in front, `None` guesses from the alignment.
+    /// frame in front, `None` goes by the focus distance in the files, else by alignment.
     pub fn write_model(self, path: &Path, depth: f32, near_first: Option<bool>, progress: impl Fn(f32) + Sync) -> Result<PathBuf> {
         self.write(Target::Model(path, depth, near_first), progress)
     }
@@ -288,7 +288,9 @@ impl FramesExport {
                 Ok(path.to_path_buf())
             }
             Target::Model(path, depth, near_first) => {
-                let near_first = near_first.unwrap_or_else(|| stackrr_core::relief::near_first(&self.transforms));
+                let near_first = near_first
+                    .or_else(|| crate::card::meta::near_first(&self.files))
+                    .unwrap_or_else(|| stackrr_core::relief::near_first(&self.transforms));
                 stackrr_io::export::write_model(path, n, frame, &result, depth, near_first)?;
                 Ok(path.to_path_buf())
             }

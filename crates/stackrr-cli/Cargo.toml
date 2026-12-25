@@ -17,6 +17,7 @@ path = "src/main.rs"
 stackrr-core.workspace = true
 stackrr-io.workspace = true
 stackrr-raw.workspace = true
+stackrr-app.workspace = true
 stackrr-mcp.workspace = true
 anyhow.workspace = true
 clap.workspace = true

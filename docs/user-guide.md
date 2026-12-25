@@ -240,8 +240,8 @@ is from the camera by finding where it's sharpest along the stack.
 
 - **Depth** sets the height of the relief, in % of the image width
 - **Shading** sets the strength of the light from the upper left
-- **Swap near and far** flips a relief that looks inside out. stackrr guesses the near end from
-  the magnification change along the stack
+- **Swap near and far** flips a relief that looks inside out. stackrr takes the near end from the
+  focus distance in your files or it guesses from magnification changes through the images.
 - **Anaglyph** shows red-cyan 3D for glasses with the red filter on the left eye
 - **Rock the view** turns the view slowly back and forth
 
@@ -290,7 +290,7 @@ Inputs are images or folders, stacked in file name order. The output's extension
 | `--animation-side` | 1080 | Long side of the animation in pixels |
 | `--glb-out <file>` | | Write the relief with result image baken on it as a 3D model, `.glb` |
 | `--glb-depth` | 30 | Height of the model's relief in % of the image width, 0 to 100 |
-| `--glb-near` | `auto` | The end of the stack focused nearest: `first`, `last`, or `auto` to guess it from the magnification change |
+| `--glb-near` | `auto` | The end of the stack focused nearest: `first`, `last`, or `auto` to read it from the focus distance in the files, else guess it from the magnification change |
 | `--threads` | all cores | Worker threads |
 
 `--preset reference` turns off stackrr's corrections and rotation, for regression tests. You

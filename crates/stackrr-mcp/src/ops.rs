@@ -748,7 +748,7 @@ pub struct ExportJob<'a> {
     pub aligned: bool,
     /// Height of a model's relief in % of the width.
     pub model_depth: f64,
-    /// Whether the first frame is nearest in a model, `None` to guess.
+    /// Whether first frame is nearest in a model, `None` for auto.
     pub model_near: Option<bool>,
     pub dir: &'a Path,
     pub name: Option<&'a str>,
