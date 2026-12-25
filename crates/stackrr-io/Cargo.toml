@@ -14,7 +14,7 @@ stackrr-core.workspace = true
 anyhow.workspace = true
 gif = "0.14"
 # HEIC/HEIF of phones. Pure Rust & no unsafe code, but young: pinned, updates must be reviewed
-heifer = { version = "=1.5.0", default-features = false, features = ["heic"] }
+heifer = { version = "=1.9.0", default-features = false, features = ["heic"] }
 image.workspace = true
 imagequant = "4.4"
 kamadak-exif.workspace = true
@@ -27,4 +27,4 @@ serde_json.workspace = true
 tiff = "0.11"
 
 [dev-dependencies]
-heifer = { version = "=1.5.0", default-features = false, features = ["heic", "encoder"] }
+heifer = { version = "=1.9.0", default-features = false, features = ["heic", "encoder"] }

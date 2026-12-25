@@ -472,7 +472,7 @@ pub(crate) fn frame_report(stack: &mut Stack) -> FrameReport {
         bad += (a.unsteady * a.pixels as f32) as f64;
         total += a.pixels;
     }
-    let share = (total > 0).then(|| (bad / total as f64) as f32);
+    let share = (total > 0).then_some((bad / total as f64) as f32);
     let (still, moved) = thresholds(stack.kind);
     let (verdict, says) = match share {
         Some(s) if s < still => ("still", "neighboring frames agree where they are sharp"),

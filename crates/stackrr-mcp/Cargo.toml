@@ -26,7 +26,7 @@ serde_json.workspace = true
 tokio = { version = "1", features = ["rt", "macros", "io-std", "sync", "time"] }
 
 [dev-dependencies]
-heifer = { version = "=1.5.0", default-features = false, features = ["heic", "encoder"] }
+heifer = { version = "=1.9.0", default-features = false, features = ["heic", "encoder"] }
 stackrr-raw = { workspace = true, features = ["testraw"] }
 rmcp = { version = "3.12", default-features = false, features = ["base64", "macros", "server", "client", "transport-io"] }
 tokio = { version = "1", features = ["rt", "macros", "io-std", "sync", "time", "io-util"] }
