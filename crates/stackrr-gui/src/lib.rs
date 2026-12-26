@@ -11,6 +11,7 @@ mod dialogs;
 mod display;
 mod icons;
 mod jobs;
+mod keys;
 mod menu;
 #[cfg(target_os = "macos")]
 mod menubar;

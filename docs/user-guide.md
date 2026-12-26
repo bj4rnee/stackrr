@@ -1,7 +1,7 @@
 # stackrr user guide
 
 Everything you need to go from a folder of focus bracket frames to a finished image. Shortcuts
-are written for macOS. On Windows and Linux, use Ctrl for ⌘ and Alt for ⌥.
+are written for macOS. On Windows and Linux, use <kbd>Ctrl</kbd> for <kbd>⌘</kbd> and <kbd>Alt</kbd> for <kbd>⌥</kbd>.
 
 - [Shooting for stackrr](#shooting-for-stackrr)
 - [Opening a stack](#opening-a-stack)
@@ -34,7 +34,7 @@ careful handheld shooting.
 
 ## Opening a stack
 
-Open a folder with **File > Open Folder** (⌘O), pick single files with **Open Images** (⇧⌘O), or
+Open a folder with **File > Open Folder** (<kbd>⌘O</kbd>), pick single files with **File > Open Images** (<kbd>⇧⌘O</kbd>), or
 drop a folder or files onto the window.
 
 On Linux with Wayland (KDE Plasma, GNOME), drag and drop [doesn't work](https://github.com/rust-windowing/winit/issues/1881). Start it under
@@ -51,10 +51,10 @@ stack.
 The **Sources** list on the right shows every frame. Uncheck a frame to leave it out of the
 stack. The **Selection** menu has more:
 
-- **Check All** (⌘A), **Uncheck All** (⇧⌘A), and checking every second or third frame for a quick
+- **Check All** (<kbd>⌘A</kbd>), **Uncheck All** (<kbd>⇧⌘A</kbd>), and checking every second or third frame for a quick
   test with fewer frames
 - **Sort by Name**, **Sort by Capture Time** and **Reverse Order**
-- **Previous Source** and **Next Source** (↑ and ↓)
+- **Previous Source** and **Next Source** (<kbd>↑</kbd> and <kbd>↓</kbd>)
 
 The canvas shows the selected source next to the result. **View > Source Beside Result**,
 **Source Above Result** and **Result Only** switch the layout. The buttons at the top right do the
@@ -90,7 +90,7 @@ the frame where the edge is sharp. It can reduce glows and dark rims along edges
 between stacks, some get worse, and renders take longer. Compare with and without it.
 
 **B legacy** merges the depth map at full resolution. It's fast but can show artifacts on smooth
-backgrounds. Turn it on under **Settings** (⌘,) with **Show Method B legacy**.
+backgrounds. Turn it on under **Settings** (<kbd>⌘,</kbd>) with **Show Method B legacy**.
 
 **Reset** at the bottom of the panel brings back the default method and settings.
 
@@ -143,12 +143,12 @@ The **live preview** restacks a smaller version of your frames after every chang
 size next to the checkbox. **Small** is 800 px on the long side, **Large** 1800 px and **Huge**
 2600 px. Larger previews show more detail and update slower.
 
-**Render** (⌘R) stacks the frames at full resolution in the background. While it runs, the sharp
-detail of each frame lights up in the order it's found, then the finished result fills in. ⌘.
+**Render** (<kbd>⌘R</kbd>) stacks the frames at full resolution in the background. While it runs, the sharp
+detail of each frame lights up in the order it's found, then the finished result fills in. <kbd>⌘.</kbd>
 cancels a render.
 
 Every render lands in the strip at the bottom of the window. Select
-one to view, retouch or export it. Press **D** to see its depth map.
+one to view, retouch or export it. Press <kbd>D</kbd> to see its depth map.
 
 Opening another folder adds a stack card and keeps the ones before. Each stack keeps its
 sources, checks, settings and renders with their retouching. stackrr keeps only the stack you work on in memory: the others load their
@@ -157,7 +157,7 @@ previews again, and their renders render again with the same alignment and retou
 Cards are numbered by stack, so 2.1 is the first render of stack 2. A star marks a render that is
 neither exported nor saved in a project.
 
-Zoom with ⌘+ and ⌘-, pinch or the scroll wheel. ⌘0 fits the image to the window and ⌥⌘0 shows
+Zoom with <kbd>⌘+</kbd> and <kbd>⌘-</kbd>, pinch or the scroll wheel. <kbd>⌘0</kbd> fits the image to the window and <kbd>⌥⌘0</kbd> shows
 actual pixels. A double-click switches between the two. Scroll or drag with the right mouse
 button to pan.
 
@@ -165,12 +165,12 @@ button to pan.
 
 Even the best method sometimes picks the wrong frame for a spot, typically where a hair crosses a
 blurry background. Retouching fixes that by hand. Select a render in the strip and switch to
-**Retouch** (⌘2). Raw results can be retouched too.
+**Retouch** (<kbd>⌘2</kbd>). Raw results can be retouched too.
 
 | Tool | What it does |
 | ---- | ------------ |
 | **Copy** | Paints from the selected source frame into the result |
-| **Clone** | Copies from another spot of the result. ⌥-click sets the source spot |
+| **Clone** | Copies from another spot of the result. <kbd>⌥</kbd>-click sets the source spot |
 | **Erase** | Brings back the result as rendered |
 | **Detail** | Adds fine detail from the selected source frame where it's sharper. Keeps the result's tones |
 
@@ -184,16 +184,16 @@ blurry background. Retouching fixes that by hand. Select a render in the strip a
 - **Clear glows** (Copy with Keep tone) also takes the frame's tone
   where it is darker than the result. Light halos around subjects can be erased with this option. Between two subjects at different depths, paint with the frame sharp on each side in turn. Keep brushes off the subjects themselves, tolerance helps.
 - **Brightness** brightens or darkens the copied pixels
-- **F9** selects the sharpest frame under the cursor. ↑ and ↓ step through the sources
+- <kbd>F9</kbd> selects the sharpest frame under the cursor. <kbd>↑</kbd> and <kbd>↓</kbd> step through the sources
 - **Source map** highlights where the selected source is used in the result
-- Hold Space and drag to pan
+- Hold <kbd>Space</kbd> and drag to pan
 
-Undo (⌘Z) and redo (⇧⌘Z) work stroke by stroke. **Revert** removes all strokes and can't be
+Undo (<kbd>⌘Z</kbd>) and redo (<kbd>⇧⌘Z</kbd>) work stroke by stroke. **Revert** removes all strokes and can't be
 undone.
 
 ## Export
 
-Switch to **Export** (⌘3), pick a format and click **Save** (⌘S).
+Switch to **Export** (<kbd>⌘3</kbd>), pick a format and click **Save** (<kbd>⌘S</kbd>).
 
 | Format | Good for |
 | ------ | -------- |
@@ -228,15 +228,15 @@ result.
 
 ## Projects
 
-**File > Save Project** (⌥⌘S) saves the stack you work on as a `.stackrr` file: including references to its
-sources, its settings and every render with its alignment and retouch strokes. **Open Project** (⌥⌘O) brings it all back and renders the outputs again.
+**File > Save Project** (<kbd>⌥⌘S</kbd>) saves the stack you work on as a `.stackrr` file: including references to its
+sources, its settings and every render with its alignment and retouch strokes. **Open Project** (<kbd>⌥⌘O</kbd>) brings it all back and renders the outputs again.
 
 Projects point to your source files, relative to the project file where possible. Keep the project
 next to its frames and you can move the whole folder.
 
 ## 3D view
 
-The **3D** tab (⌘4) shows your stack as a relief you can interact with. stackrr measures how far each spot
+The **3D** tab (<kbd>⌘4</kbd>) shows your stack as a relief you can interact with. stackrr measures how far each spot
 is from the camera by finding where it's sharpest along the stack.
 
 - **Depth** sets the height of the relief, in % of the image width
@@ -246,7 +246,7 @@ is from the camera by finding where it's sharpest along the stack.
 - **Anaglyph** shows red-cyan 3D for glasses with the red filter on the left eye
 - **Rock the view** turns the view slowly back and forth
 
-Drag or scroll to turn, pinch or use the wheel to zoom, right-drag to move. A double-click or ⌘0
+Drag or scroll to turn, pinch or use the wheel to zoom, right-drag to move. A double-click or <kbd>⌘0</kbd>
 resets the view.
 
 **Save PNG** saves the view as shown. With Anaglyph on you get
@@ -349,54 +349,54 @@ read every tag of a file.
 
 ## Keyboard shortcuts
 
-**Help > Keyboard Shortcuts** (⌘/) shows this list in the app.
+**Help > Keyboard Shortcuts** (<kbd>⌘/</kbd>) shows this list in the app.
 
 | Files | |
 | ----- | - |
-| ⌘O | Open folder |
-| ⇧⌘O | Open images |
-| ⌥⌘O  ⌥⌘S | Open, save project |
-| ⌘R | Render |
-| ⌘. | Cancel render |
-| ⌘S | Save output |
+| <kbd>⌘O</kbd> | Open folder |
+| <kbd>⇧⌘O</kbd> | Open images |
+| <kbd>⌥⌘O</kbd> <kbd>⌥⌘S</kbd> | Open, save project |
+| <kbd>⌘R</kbd> | Render |
+| <kbd>⌘.</kbd> | Cancel render |
+| <kbd>⌘S</kbd> | Save output |
 
 | Sources | |
 | ------- | - |
-| ⌘A  ⇧⌘A | Check, uncheck all |
-| ↑  ↓ | Previous, next source |
+| <kbd>⌘A</kbd> <kbd>⇧⌘A</kbd> | Check, uncheck all |
+| <kbd>↑</kbd> <kbd>↓</kbd> | Previous, next source |
 
 | View | |
 | ---- | - |
-| ⌘1 to ⌘4 | Stack, Retouch, Export, 3D |
-| D | Depth map |
-| ⌘+  ⌘- | Zoom in, out |
-| ⌘0 | Fit to window |
-| ⌥⌘0 | Actual pixels |
+| <kbd>⌘1</kbd> to <kbd>⌘4</kbd> | Stack, Retouch, Export, 3D |
+| <kbd>D</kbd> | Depth map |
+| <kbd>⌘+</kbd> <kbd>⌘-</kbd> | Zoom in, out |
+| <kbd>⌘0</kbd> | Fit to window |
+| <kbd>⌥⌘0</kbd> | Actual pixels |
 | Double-click | Fit or actual pixels |
 | Pinch, wheel | Zoom at the pointer |
 | Scroll, right-drag | Pan |
 
 | Retouch | |
 | ------- | - |
-| [  ] | Brush size |
-| Space-drag | Pan |
-| ⌥-click | Set the clone source |
-| F9 | Select the sharpest frame here |
-| ⌘Z  ⇧⌘Z | Undo, redo stroke |
+| <kbd>[</kbd> <kbd>]</kbd> | Brush size |
+| <kbd>Space</kbd>-drag | Pan |
+| <kbd>⌥</kbd>-click | Set the clone source |
+| <kbd>F9</kbd> | Select the sharpest frame here |
+| <kbd>⌘Z</kbd> <kbd>⇧⌘Z</kbd> | Undo, redo stroke |
 
 | 3D | |
 | -- | - |
 | Drag, scroll | Turn |
 | Pinch, wheel | Zoom |
 | Right-drag | Move |
-| Double-click, ⌘0 | Reset the view |
+| Double-click, <kbd>⌘0</kbd> | Reset the view |
 
 | App | |
 | --- | - |
-| ⌘, | Settings |
-| ⌘/ | Keyboard shortcuts |
+| <kbd>⌘,</kbd> | Settings |
+| <kbd>⌘/</kbd> | Keyboard shortcuts |
 
-On Windows and Linux, Ctrl+Y redoes as well.
+On Windows and Linux, <kbd>Ctrl+Y</kbd> redoes as well.
 
 ## Updates
 
@@ -404,7 +404,7 @@ On Windows and Linux, Ctrl+Y redoes as well.
 release page in your browser. Replace your old stackrr with the new one. On macOS, allow it under
 **System Settings > Privacy & Security** again, as after the first install.
 
-stackrr does noch check for updates on its own. It only goes online when you choose.
+stackrr does not check for updates on its own. It only goes online when you choose.
 
 ## Troubleshooting
 

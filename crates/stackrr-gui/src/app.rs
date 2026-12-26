@@ -2,6 +2,7 @@ use crate::assembly::Assembly;
 use crate::dialogs::{Dialogs, Purpose, Request};
 use crate::icons::{self, Icon};
 use crate::jobs::{Cancel, Jobs, Msg, PreviewResult, RenderJob, SaveProgress, Saving};
+use crate::keys::KeyText;
 use crate::menu::{Command, Entry, MENUS};
 use crate::outputs::{self, Action, Done, Output, OutputState, Shown, StackCard};
 use crate::raw_edit::RawEdit;
@@ -12,7 +13,7 @@ use crate::theme;
 use crate::update::Update;
 use crate::view3d::View3d;
 use crate::viewer::{Layer, View};
-use eframe::egui::{self, Align, AtomExt, Frame, Key, KeyboardShortcut, Margin, RichText, TextureHandle, TextureOptions, Ui, vec2};
+use eframe::egui::{self, Align, Frame, Key, KeyboardShortcut, Margin, RichText, TextureHandle, TextureOptions, Ui, vec2};
 use stackrr_app::project::{Project, ProjectOutput, ProjectSource};
 use stackrr_core::Transform;
 use stackrr_core::depth::frame_code;
@@ -945,17 +946,11 @@ impl App {
         ui.spacing_mut().button_padding = vec2(8.0, 4.0);
         for (title, entries) in MENUS {
             ui.menu_button(*title, |ui| {
-                ui.set_min_width(220.0);
+                ui.set_min_width(250.0);
                 // popup gets menu_style's 2 px padding
                 ui.spacing_mut().button_padding.x = 8.0;
                 let font = egui::TextStyle::Button.resolve(ui.style());
-                let keys = |c: Command| c.shortcut_text(&ctx).or(c.hint().map(String::from)).unwrap_or_default();
-                // left-aligned column as in Windows menus
-                let column = entries
-                    .iter()
-                    .filter_map(|e| if let Entry::Item(c) = e { Some(keys(*c)) } else { None })
-                    .map(|k| ui.fonts_mut(|f| f.layout_no_wrap(k, font.clone(), theme::text()).size()))
-                    .fold(egui::Vec2::ZERO, egui::Vec2::max);
+                let keys = |c: Command| c.shortcut_text(&ctx).or(c.hint()).unwrap_or_default();
                 for e in entries.iter() {
                     let Entry::Item(c) = e else {
                         ui.separator();
@@ -966,8 +961,7 @@ impl App {
                     let mark = if checked { theme::text() } else { egui::Color32::TRANSPARENT };
                     label.append(&icons::glyph(Icon::Check), 0.0, egui::TextFormat::simple(font.clone(), mark));
                     label.append(c.label(), 8.0, egui::TextFormat::simple(font.clone(), theme::text()));
-                    let shortcut = RichText::new(keys(*c)).atom_size(column).atom_align(egui::Align2::LEFT_CENTER);
-                    if ui.add_enabled(enabled, egui::Button::new(label).shortcut_text(shortcut)).clicked() {
+                    if ui.add_enabled(enabled, egui::Button::new(label).shortcut_text(keys(*c))).clicked() {
                         chosen = Some(*c);
                     }
                 }
@@ -978,12 +972,9 @@ impl App {
         }
     }
 
-    /// Tooltip text with the shortcut of `c`.
-    pub fn tip(ctx: &egui::Context, text: &str, c: Command) -> String {
-        match c.shortcut_text(ctx) {
-            Some(k) => format!("{text} ({k})"),
-            None => text.to_string(),
-        }
+    /// Tooltip text with the keys of `c`.
+    pub fn tip(ctx: &egui::Context, text: &str, c: Command) -> KeyText {
+        KeyText::new(ctx, 13.5, theme::text_dim()).text(text).text("  ").command(c)
     }
 
     fn top_bar(&mut self, ui: &mut Ui) {
@@ -994,10 +985,10 @@ impl App {
                 ui.scope(|ui| self.menu_row(ui));
                 ui.add_space(10.0);
             }
-            if icons::button(ui, Icon::FolderOpen, &Self::tip(&ctx, "Open folder", Command::OpenFolder)).clicked() {
+            if icons::button(ui, Icon::FolderOpen, Self::tip(&ctx, "Open folder", Command::OpenFolder)).clicked() {
                 self.run(&ctx, Command::OpenFolder);
             }
-            if icons::button(ui, Icon::ImagePlus, &Self::tip(&ctx, "Open images", Command::OpenImages)).clicked() {
+            if icons::button(ui, Icon::ImagePlus, Self::tip(&ctx, "Open images", Command::OpenImages)).clicked() {
                 self.run(&ctx, Command::OpenImages);
             }
             ui.add_space(6.0);
@@ -1030,10 +1021,10 @@ impl App {
 
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(4.0);
-                if icons::toggle(ui, self.shortcut_list.open, Icon::Keyboard, &Self::tip(&ctx, "Keyboard shortcuts", Command::Shortcuts)).clicked() {
+                if icons::toggle(ui, self.shortcut_list.open, Icon::Keyboard, Self::tip(&ctx, "Keyboard shortcuts", Command::Shortcuts)).clicked() {
                     self.run(&ctx, Command::Shortcuts);
                 }
-                let settings = icons::button(ui, Icon::Settings, &Self::tip(&ctx, "Settings", Command::Settings));
+                let settings = icons::button(ui, Icon::Settings, Self::tip(&ctx, "Settings", Command::Settings));
                 egui::Popup::menu(&settings).id(settings_popup()).show(|ui| {
                     ui.set_min_width(220.0);
                     crate::panels::check_row(ui, &mut self.prefs.live, "Live preview");
@@ -1052,7 +1043,7 @@ impl App {
                     }
                 }
                 ui.add_space(6.0);
-                if icons::toggle(ui, self.show_depth, Icon::Mountain, "Depth map (D)").clicked() {
+                if icons::toggle(ui, self.show_depth, Icon::Mountain, Self::tip(&ctx, "Depth map", Command::DepthMap)).clicked() {
                     self.run(&ctx, Command::DepthMap);
                 }
             });
@@ -1092,16 +1083,16 @@ impl App {
                 if ui.add(one).on_hover_text(Self::tip(&ctx, "Actual pixels", Command::ActualPixels)).clicked() {
                     self.run(&ctx, Command::ActualPixels);
                 }
-                if icons::small_button(ui, Icon::Maximize, &Self::tip(&ctx, "Fit to window", Command::Fit)).clicked() {
+                if icons::small_button(ui, Icon::Maximize, Self::tip(&ctx, "Fit to window", Command::Fit)).clicked() {
                     self.run(&ctx, Command::Fit);
                 }
-                if icons::small_button(ui, Icon::ZoomIn, &Self::tip(&ctx, "Zoom in", Command::ZoomIn)).clicked() {
+                if icons::small_button(ui, Icon::ZoomIn, Self::tip(&ctx, "Zoom in", Command::ZoomIn)).clicked() {
                     self.run(&ctx, Command::ZoomIn);
                 }
                 // Fixed widths, so nothing moves while the numbers change.
                 let pct = self.view.zoom * ui.pixels_per_point() * 100.0;
                 ui.label(RichText::new(format!("{pct:>4.0} %")).size(12.0).monospace().color(theme::text()));
-                if icons::small_button(ui, Icon::ZoomOut, &Self::tip(&ctx, "Zoom out", Command::ZoomOut)).clicked() {
+                if icons::small_button(ui, Icon::ZoomOut, Self::tip(&ctx, "Zoom out", Command::ZoomOut)).clicked() {
                     self.run(&ctx, Command::ZoomOut);
                 }
                 ui.add_space(12.0);

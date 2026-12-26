@@ -75,18 +75,18 @@ cargo run --release -p stackrr-gui # starts the GUI
 On macOS:
 ```sh
 sh scripts/bundle-macos.sh # builds target/release/stackrr.app
-UNIVERSAL=1 sh scripts/bundle-macos.sh # builds universial binary
+UNIVERSAL=1 sh scripts/bundle-macos.sh # builds universal binary
 ```
 
 ## Quick start
 
-1. **Open** (⌘O) a folder with your focus bracket.
+1. **Open** (<kbd>⌘O</kbd>) a folder with your focus bracket.
 2. **Pick a method.** The live preview shows results while you try methods and settings.
-3. **Render** the full-resolution stack (⌘R).
-4. **Retouch** (⌘2) spots where stacking failed by painting from a sharper source frame.
-5. **Export** and save (⌘S).
+3. **Render** the full-resolution stack (<kbd>⌘R</kbd>).
+4. **Retouch** (<kbd>⌘2</kbd>) spots where stacking failed by painting from a sharper source frame.
+5. **Export** and save (<kbd>⌘S</kbd>).
 
-On Windows and Linux, use Ctrl for ⌘.
+On Windows and Linux, use <kbd>Ctrl</kbd> for <kbd>⌘</kbd>.
 
 ## Which method?
 

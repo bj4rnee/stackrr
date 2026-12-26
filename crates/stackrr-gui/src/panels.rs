@@ -1,6 +1,7 @@
 use crate::app::{App, Mode};
 use crate::dialogs::{Purpose, Request};
 use crate::icons::{self, Icon};
+use crate::keys::KeyText;
 use crate::menu::Command;
 use crate::outputs::{Output, Shown};
 use crate::retouch::Tool;
@@ -8,7 +9,7 @@ use crate::session::SourceState;
 use crate::settings::{AnimationFormat, ExportFormat, StackSettings};
 use crate::theme;
 use crate::viewer::FULL_UV;
-use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, Sense, Slider, Ui, vec2};
+use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, Sense, Slider, Ui, WidgetText, vec2};
 use stackrr_core::Method;
 use stackrr_core::depth::LayerAlpha;
 use std::path::PathBuf;
@@ -273,17 +274,17 @@ fn method_info(m: Method) -> &'static str {
 }
 
 fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, items: &[(T, &str, &str)]) -> bool {
-    let items: Vec<(T, RichText, &str)> = items.iter().map(|(v, label, tip)| (*v, RichText::new(*label), *tip)).collect();
+    let items = items.iter().map(|(v, label, tip)| (*v, RichText::new(*label), (*tip).into())).collect();
     segments(ui, value, items)
 }
 
 /// [`segmented`] with icons, named in their tooltips.
-fn segmented_icons<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, items: &[(T, Icon, &str)]) -> bool {
-    let items: Vec<(T, RichText, &str)> = items.iter().map(|(v, icon, tip)| (*v, icons::rich(*icon, 16.0), *tip)).collect();
+fn segmented_icons<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, items: Vec<(T, Icon, WidgetText)>) -> bool {
+    let items = items.into_iter().map(|(v, icon, tip)| (v, icons::rich(icon, 16.0), tip)).collect();
     segments(ui, value, items)
 }
 
-fn segments<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, items: Vec<(T, RichText, &str)>) -> bool {
+fn segments<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, items: Vec<(T, RichText, WidgetText)>) -> bool {
     let mut changed = false;
     Frame::new().fill(theme::canvas()).corner_radius(8.0).inner_margin(Margin::same(3)).show(ui, |ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
@@ -303,7 +304,7 @@ fn segments<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, items: Vec<(T, Rich
 }
 
 /// A labeled slider. Callers leave out sliders that have no effect instead of disabling them.
-pub fn slider_row(ui: &mut Ui, label: &str, value: &mut f64, range: std::ops::RangeInclusive<f64>, step: f64, tip: &str) {
+pub fn slider_row(ui: &mut Ui, label: &str, value: &mut f64, range: std::ops::RangeInclusive<f64>, step: f64, tip: impl Into<WidgetText>) {
     let row = ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(vec2(78.0, 20.0), Sense::hover());
         ui.spacing_mut().slider_width = (ui.available_width() - 56.0).max(60.0);
@@ -450,22 +451,28 @@ fn retouch(app: &mut App, ui: &mut Ui) {
         ui.label(RichText::new("Render the stack and select an output below to retouch it.").color(theme::text_dim()));
         return;
     }
-    let alt_click = if ui.ctx().os().is_mac() { "\u{2325}-click" } else { "Alt-click" };
-    let clone_tip = format!("Clone\nCopies from another spot of the result. {alt_click} sets the source.");
+    let ctx = ui.ctx().clone();
+    let tip = || KeyText::new(&ctx, 13.5, theme::text_dim());
+    let hint = || KeyText::new(&ctx, 12.0, theme::text_dim());
     let b = &mut app.brush;
     segmented_icons(
         ui,
         &mut b.tool,
-        &[
-            (Tool::CopySource, Icon::Copy, "Copy\nPaints from the selected source frame into the result"),
-            (Tool::Clone, Icon::Stamp, &clone_tip),
-            (Tool::Erase, Icon::Eraser, "Erase\nBrings back the result as rendered"),
-            (Tool::Detail, Icon::Focus, "Detail\nAdds fine detail from the selected source frame where it is sharper. Keeps the result's tones."),
+        vec![
+            (Tool::CopySource, Icon::Copy, "Copy\nPaints from the selected source frame into the result".into()),
+            (Tool::Clone, Icon::Stamp, tip().text("Clone\nCopies from another spot of the result. ").alt().text("-click sets the source.").into()),
+            (Tool::Erase, Icon::Eraser, "Erase\nBrings back the result as rendered".into()),
+            (
+                Tool::Detail,
+                Icon::Focus,
+                "Detail\nAdds fine detail from the selected source frame where it is sharper. Keeps the result's tones.".into(),
+            ),
         ],
     );
     ui.add_space(6.0);
     let mut size = b.size as f64;
-    slider_row(ui, "Size", &mut size, 4.0..=600.0, 1.0, "Brush diameter in pixels. [ and ] change it.");
+    let size_tip = tip().text("Brush diameter in pixels. ").key("[").text(" and ").key("]").text(" change size.");
+    slider_row(ui, "Size", &mut size, 4.0..=600.0, 1.0, size_tip);
     b.size = size as i32;
     let mut hardness = b.hardness as f64;
     slider_row(ui, "Hardness", &mut hardness, 0.0..=100.0, 1.0, "0 is a soft edge, 100 a hard one");
@@ -494,14 +501,11 @@ fn retouch(app: &mut App, ui: &mut Ui) {
         }
     }
     if b.tool.uses_source() {
-        ui.label(
-            RichText::new("F9 selects the sharpest frame under the cursor. \u{2191} and \u{2193} step through the sources.")
-                .size(12.0)
-                .color(theme::text_dim()),
-        );
+        let keys = hint().key("F9").text(" selects the sharpest frame under the cursor. ");
+        ui.label(keys.icon(Icon::ArrowUp).text(" and ").icon(Icon::ArrowDown).text(" step through the sources."));
     }
     if b.tool == Tool::Clone {
-        ui.label(RichText::new(format!("{alt_click} sets the source. The first stroke fixes the offset.")).size(12.0).color(theme::text_dim()));
+        ui.label(hint().alt().text("-click sets the source. The first stroke fixes the offset."));
     }
     ui.add_space(4.0);
     check_row(ui, &mut app.show_source_map, "Source map").on_hover_text("Highlights where the selected source is used in the result");
@@ -511,7 +515,6 @@ fn retouch(app: &mut App, ui: &mut Ui) {
         Shown::Output(id) => id,
         Shown::Live => return,
     };
-    let ctx = ui.ctx().clone();
     let mut command = None;
     ui.horizontal(|ui| {
         for (c, icon, label) in [(Command::Undo, Icon::Undo2, "Undo"), (Command::Redo, Icon::Redo2, "Redo")] {

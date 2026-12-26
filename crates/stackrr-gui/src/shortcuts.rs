@@ -1,5 +1,6 @@
 //! Keyboard shortcuts window
 
+use crate::keys::KeyText;
 use crate::menu::Command;
 use crate::theme;
 use eframe::egui::{self, Frame, Key, Modifiers, RichText, Ui, Vec2, ViewportBuilder, ViewportId, vec2};
@@ -51,13 +52,11 @@ impl Shortcuts {
 
 fn list(ui: &mut Ui) {
     let ctx = ui.ctx().clone();
-    let mac = ctx.os().is_mac();
-    let key = |c: Command| c.shortcut_text(&ctx).unwrap_or_default();
-    let pair = |a: Command, b: Command| format!("{}  {}", key(a), key(b));
-    let arrows = format!("{}  {}", Command::PreviousSource.hint().unwrap_or_default(), Command::NextSource.hint().unwrap_or_default());
-    // \u{2325}: the Option key symbol
-    let alt_click = if mac { "\u{2325}-click" } else { "Alt-click" };
-    let left: &[(&str, Vec<(String, &str)>)] = &[
+    let keys = || KeyText::new(&ctx, 13.5, theme::text());
+    let text = |t: &str| keys().text(t);
+    let key = |c: Command| keys().command(c);
+    let pair = |a: Command, b: Command| key(a).text("  ").command(b);
+    let left = vec![
         (
             "Files",
             vec![
@@ -69,47 +68,53 @@ fn list(ui: &mut Ui) {
                 (key(Command::Save), "Save output"),
             ],
         ),
-        ("Sources", vec![(pair(Command::CheckAll, Command::UncheckAll), "Check, uncheck all"), (arrows, "Previous, next source")]),
+        (
+            "Sources",
+            vec![
+                (pair(Command::CheckAll, Command::UncheckAll), "Check, uncheck all"),
+                (pair(Command::PreviousSource, Command::NextSource), "Previous, next source"),
+            ],
+        ),
         (
             "View",
             vec![
-                (format!("{} to {}", key(Command::Stack), key(Command::View3d)), "Stack, Retouch, Export, 3D"),
-                ("D".into(), "Depth map"),
+                (key(Command::Stack).text(" to ").command(Command::View3d), "Stack, Retouch, Export, 3D"),
+                (key(Command::DepthMap), "Depth map"),
                 (pair(Command::ZoomIn, Command::ZoomOut), "Zoom in, out"),
                 (key(Command::Fit), "Fit to window"),
                 (key(Command::ActualPixels), "Actual pixels"),
-                ("Double-click".into(), "Fit or actual pixels"),
-                ("Pinch, wheel".into(), "Zoom at the pointer"),
-                ("Scroll, right-drag".into(), "Pan"),
+                (text("Double-click"), "Fit or actual pixels"),
+                (text("Pinch, wheel"), "Zoom at the pointer"),
+                (text("Scroll, right-drag"), "Pan"),
             ],
         ),
     ];
-    let right: &[(&str, Vec<(String, &str)>)] = &[
+    let right = vec![
         (
             "Retouch",
             vec![
-                ("[  ]".into(), "Brush size"),
-                ("Space-drag".into(), "Pan"),
-                (alt_click.into(), "Set the clone source"),
-                ("F9".into(), "Select the sharpest frame here"),
+                (keys().key("[").text("  ").key("]"), "Brush size"),
+                (keys().key("Space").text("-drag"), "Pan"),
+                (keys().alt().text("-click"), "Set the clone source"),
+                (keys().key("F9"), "Select the sharpest frame here"),
                 (pair(Command::Undo, Command::Redo), "Undo, redo stroke"),
             ],
         ),
         (
             "3D",
             vec![
-                ("Drag, scroll".into(), "Turn"),
-                ("Pinch, wheel".into(), "Zoom"),
-                ("Right-drag".into(), "Move"),
-                (format!("Double-click  {}", key(Command::Fit)), "Reset the view"),
+                (text("Drag, scroll"), "Turn"),
+                (text("Pinch, wheel"), "Zoom"),
+                (text("Right-drag"), "Move"),
+                (text("Double-click, ").command(Command::Fit), "Reset the view"),
             ],
         ),
         ("stackrr", vec![(key(Command::Settings), "Settings"), (key(Command::Shortcuts), "This list")]),
     ];
     // One grid per column, the descriptions line up across its sections.
-    let column = |ui: &mut Ui, id: &str, groups: &[(&str, Vec<(String, &str)>)]| {
+    let column = |ui: &mut Ui, id: &str, groups: Vec<(&str, Vec<(KeyText, &str)>)>| {
         egui::Grid::new(id).num_columns(2).spacing(vec2(14.0, 5.0)).show(ui, |ui| {
-            for (i, (title, rows)) in groups.iter().enumerate() {
+            for (i, (title, rows)) in groups.into_iter().enumerate() {
                 let top = if i == 0 { 0.0 } else { 10.0 };
                 ui.vertical(|ui| {
                     ui.add_space(top);
@@ -117,8 +122,8 @@ fn list(ui: &mut Ui) {
                 });
                 ui.end_row();
                 for (keys, what) in rows {
-                    ui.label(RichText::new(keys).color(theme::text()));
-                    ui.label(RichText::new(*what).color(theme::text_dim()));
+                    ui.label(keys);
+                    ui.label(RichText::new(what).color(theme::text_dim()));
                     ui.end_row();
                 }
             }

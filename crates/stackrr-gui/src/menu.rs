@@ -1,5 +1,6 @@
 //! Commands of the menu bar: the native menu bar on macOS, a menu row in the top bar elsewhere.
 
+use crate::icons::{self, Icon};
 use eframe::egui::{Context, Key, KeyboardShortcut, ModifierNames, Modifiers};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -211,12 +212,27 @@ impl Command {
         }
     }
 
-    /// The shortcut as menus and tooltips show it: ⇧⌘O on macOS, Ctrl+Shift+O elsewhere, with
-    /// symbols for keys such as + and / everywhere.
+    /// The shortcut as menus show: symbols on macOS, Ctrl+Shift+O elsewhere. There the plus and
+    /// minus keys go by name, Ctrl++ is hard to read.
     pub fn shortcut_text(self, ctx: &Context) -> Option<String> {
+        let sc = self.shortcut()?;
         let mac = ctx.os().is_mac();
-        let names = if mac { ModifierNames::SYMBOLS } else { ModifierNames { is_short: true, ..ModifierNames::NAMES } };
-        self.shortcut().map(|sc| sc.format(&names, mac))
+        let is_short = !matches!(sc.logical_key, Key::Plus | Key::Minus);
+        let names = if mac { ModifierNames::SYMBOLS } else { ModifierNames { is_short, ..ModifierNames::NAMES } };
+        Some(sc.format(&names, mac))
+    }
+
+    /// The keys of the shortcut or hint one by one, modifiers on macOS as icons.
+    pub fn keys(self, ctx: &Context) -> Vec<String> {
+        let Some(sc) = self.shortcut() else { return self.hint().into_iter().collect() };
+        let mac = ctx.os().is_mac();
+        let [shift, alt, cmd] = [Icon::ArrowBigUp, Icon::Option, Icon::Command].map(icons::glyph);
+        let names = if mac {
+            ModifierNames { shift: &shift, mac_alt: &alt, mac_cmd: &cmd, concat: " ", ..ModifierNames::SYMBOLS }
+        } else {
+            ModifierNames { is_short: true, concat: " ", ..ModifierNames::NAMES }
+        };
+        sc.format(&names, mac).split(' ').map(String::from).collect()
     }
 
     /// A second shortcut handled by the app only: Cmd+= zooms in like Cmd+Plus without Shift on US
@@ -230,12 +246,12 @@ impl Command {
         }
     }
 
-    /// Single keys handled by the canvas, shown next to the menu entry only.
-    pub fn hint(self) -> Option<&'static str> {
+    /// Single keys handled by the canvas.
+    pub fn hint(self) -> Option<String> {
         match self {
-            PreviousSource => Some("\u{2191}"),
-            NextSource => Some("\u{2193}"),
-            DepthMap => Some("D"),
+            PreviousSource => Some(icons::glyph(Icon::ArrowUp)),
+            NextSource => Some(icons::glyph(Icon::ArrowDown)),
+            DepthMap => Some("D".into()),
             _ => None,
         }
     }

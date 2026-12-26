@@ -486,7 +486,7 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
     crate::panels::check_row(ui, &mut v.anaglyph, "Anaglyph").on_hover_text("Red-cyan 3D for glasses with the red filter on the left eye");
     crate::panels::check_row(ui, &mut v.rock, "Rock the view").on_hover_text("Turns the view slowly back and forth");
     ui.add_space(8.0);
-    let reset = crate::menu::Command::Fit.shortcut_text(ui.ctx()).map(|k| format!("Reset view ({k})")).unwrap_or_default();
+    let reset = App::tip(ui.ctx(), "Reset view", crate::menu::Command::Fit);
     if ui.button("Reset view").on_hover_text(reset).clicked() {
         v.reset_view();
     }

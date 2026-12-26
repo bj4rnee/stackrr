@@ -51,7 +51,7 @@ impl Transform {
         self.rotation * NEG_PI / 180.0
     }
 
-    /// `self ← o ∘ self`: first apply `self`, then `o`.
+    /// `self <- o ∘ self`: first apply `self`, then `o`.
     pub fn compose(&mut self, o: &Transform, with_brightness: bool) {
         let dx = self.dst[0] - o.src[0];
         let dy = self.dst[1] - o.src[1];
