@@ -151,7 +151,7 @@ fn taps(n_src: usize, out: std::ops::Range<usize>, scale: f32, origin: f32) -> V
     .collect()
 }
 
-/// Lanczos-3 resample of the output pixels `xs` × `ys`, output pixel `(i, j)` being centered at
+/// Lanczos-3 resample of the output pixels `xs` x `ys`, output pixel `(i, j)` being centered at
 /// source position `origin + (i + 0.5, j + 0.5) / scale`.
 pub fn resample(src: &ColorImage, scale: f32, origin: [f32; 2], xs: std::ops::Range<usize>, ys: std::ops::Range<usize>) -> ColorImage {
     let [sw, sh] = src.resolution();

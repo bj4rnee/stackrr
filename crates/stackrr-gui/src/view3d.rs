@@ -295,7 +295,7 @@ fn ensure_texture(app: &mut App) -> Option<Arc<Texture>> {
     Some(t)
 }
 
-/// Column-major 4×4 matrices.
+/// Column-major 4x4 matrices.
 type Mat4 = [[f32; 4]; 4];
 
 fn mul(a: &Mat4, b: &Mat4) -> Mat4 {
@@ -402,12 +402,12 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect) {
         let (text, spin) = match (wanted(app), &app.view3d.error) {
             (Err(why), _) => (why.to_string(), why.starts_with("Loading")),
             (Ok(_), Some(e)) => (format!("Measuring the depth failed: {e}"), false),
-            (Ok(_), None) => ("Measuring depth…".to_string(), true),
+            (Ok(_), None) => ("Measuring depth\u{2026}".to_string(), true),
         };
         return crate::canvas::centered_note(ui, rect, &text, spin);
     };
     let Some(texture) = ensure_texture(app) else {
-        let what = if app.shown == Shown::Live { "Waiting for the preview…" } else { "Waiting for the output…" };
+        let what = if app.shown == Shown::Live { "Waiting for the preview\u{2026}" } else { "Waiting for the output\u{2026}" };
         return crate::canvas::centered_note(ui, rect, what, true);
     };
     let full_w = app.session.as_ref().and_then(|s| s.full_size()).map_or(mesh.preview_w, |s| s.0);
@@ -467,7 +467,7 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
     let v = &mut app.view3d;
     let status = match (why, v.busy(), &v.error, &v.mesh) {
         (Some(why), ..) => why.to_string(),
-        (_, true, ..) => "Measuring depth…".to_string(),
+        (_, true, ..) => "Measuring depth\u{2026}".to_string(),
         (_, _, Some(e), _) => format!("Failed: {e}"),
         (_, _, _, Some(m)) => {
             let t = v.elapsed.map(|e| format!("  |  {:.1} s", e.as_secs_f64())).unwrap_or_default();
@@ -498,14 +498,14 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
         let ready = !v.busy();
         let mut purpose = None;
         if ui
-            .add_enabled(ready, egui::Button::new(icons::with_label(Icon::Image, "Save PNG…")).min_size(full))
+            .add_enabled(ready, egui::Button::new(icons::with_label(Icon::Image, "Save PNG\u{2026}")).min_size(full))
             .on_hover_text(format!("The view as shown, {SAVE_SIDE} px on the longer side. Red-cyan with Anaglyph on."))
             .clicked()
         {
             purpose = Some((Purpose::SaveView, "png", "PNG"));
         }
         if ui
-            .add_enabled(ready, egui::Button::new(icons::with_label(Icon::Box, "Save GLB…")).min_size(full))
+            .add_enabled(ready, egui::Button::new(icons::with_label(Icon::Box, "Save GLB\u{2026}")).min_size(full))
             .on_hover_text("Relief including image as a 3D model. Opens in Blender and web viewers.")
             .clicked()
         {

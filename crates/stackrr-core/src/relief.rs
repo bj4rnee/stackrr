@@ -29,7 +29,7 @@ const ANALYSIS_SIDE: usize = 900;
 const HALVINGS: usize = 4;
 
 pub struct Relief {
-    /// Depth in frames, `0.0` at the first frame, row-major `w × h`.
+    /// Depth in frames, `0.0` at the first frame, row-major `w x h`.
     pub depth: Vec<f32>,
     pub w: usize,
     pub h: usize,
@@ -73,7 +73,7 @@ impl Map {
         o
     }
 
-    /// 2×2 box average.
+    /// 2x2 box average.
     fn halve(&self) -> Map {
         let (w, h) = (self.w / 2, self.h / 2);
         let mut o = Map::new(w, h);
@@ -86,7 +86,7 @@ impl Map {
         o
     }
 
-    /// Squared Laplacian of 3×3 mean.
+    /// Squared Laplacian of 3x3 mean.
     fn detail(&self) -> Map {
         let smooth = self.box_mean(1);
         let mut o = Map::new(self.w, self.h);
@@ -120,7 +120,7 @@ impl Map {
         o
     }
 
-    /// Bilinear enlargement to `w × h`, pixel centers aligned.
+    /// Bilinear enlargement to `w x h`, pixel centers aligned.
     fn expand(&self, w: usize, h: usize) -> Map {
         let (sx, sy) = (self.w as f32 / w as f32, self.h as f32 / h as f32);
         let mut o = Map::new(w, h);

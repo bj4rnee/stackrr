@@ -66,10 +66,10 @@ fn empty_state(app: &mut App, ui: &mut Ui, rect: Rect) {
     child.horizontal(|ui| {
         let w = 2.0 * 140.0 + ui.spacing().item_spacing.x;
         ui.add_space((ui.available_width() - w) / 2.0);
-        if ui.add(egui::Button::new(icons::with_label(Icon::FolderOpen, "Open folder…")).min_size(vec2(140.0, 30.0))).clicked() {
+        if ui.add(egui::Button::new(icons::with_label(Icon::FolderOpen, "Open folder\u{2026}")).min_size(vec2(140.0, 30.0))).clicked() {
             app.open_dialog(true);
         }
-        if ui.add(egui::Button::new(icons::with_label(Icon::ImagePlus, "Open images…")).min_size(vec2(140.0, 30.0))).clicked() {
+        if ui.add(egui::Button::new(icons::with_label(Icon::ImagePlus, "Open images\u{2026}")).min_size(vec2(140.0, 30.0))).clicked() {
             app.open_dialog(false);
         }
     });
@@ -242,7 +242,7 @@ fn paint_source(app: &mut App, ui: &mut Ui, pane: Rect, retouchable: bool) {
                     caption += "  |  aligned";
                     drawn = true;
                 } else {
-                    centered_note(ui, pane, "Aligning source…", true);
+                    centered_note(ui, pane, "Aligning source\u{2026}", true);
                     drawn = true;
                 }
             } else if k.is_none() {
@@ -266,7 +266,7 @@ fn paint_source(app: &mut App, ui: &mut Ui, pane: Rect, retouchable: bool) {
             } else if let Some(text) = failed {
                 centered_note(ui, pane, &text, false);
             } else {
-                centered_note(ui, pane, "Loading…", true);
+                centered_note(ui, pane, "Loading\u{2026}", true);
             }
             if magnified {
                 caption += "  |  loading full size";
@@ -310,7 +310,7 @@ fn paint_output(app: &mut App, ui: &mut Ui, pane: Rect) {
                 }
                 None => match &app.live.error {
                     Some(e) => centered_note(ui, pane, &format!("Preview failed: {e}"), false),
-                    None => centered_note(ui, pane, "Preparing preview…", true),
+                    None => centered_note(ui, pane, "Preparing preview\u{2026}", true),
                 },
             }
         }

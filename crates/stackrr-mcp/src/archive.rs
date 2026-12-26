@@ -330,7 +330,7 @@ fn bracket_number(name: &str) -> Option<usize> {
 }
 
 /// Note the images in the folders below `dir`, `depth` levels deep, by their folder's path below
-/// the archive (`label/…`). Links and hidden folders are left out.
+/// the archive (`label/...`). Links and hidden folders are left out.
 fn index_nested(dir: &Path, label: &str, depth: usize, archived: &mut std::collections::HashMap<std::ffi::OsString, Vec<(u64, String)>>) {
     if depth == 0 {
         return;

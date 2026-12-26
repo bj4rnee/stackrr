@@ -3,7 +3,7 @@
 //! <https://github.com/lucalista/shinestacker>). Burt–Adelson pyramids with the 5-tap generating
 //! kernel `a = 0.4` and reflected borders. On every Laplacian level the frame whose gray Laplacian
 //! has the largest energy, smoothed by the same kernel, wins; the coarsest (Gaussian) level is the
-//! mean of the frames with the largest local entropy and the largest local variance (5×5).
+//! mean of the frames with the largest local entropy and the largest local variance (5x5).
 
 use crate::image::Image;
 use rayon::prelude::*;
@@ -86,7 +86,7 @@ pub(crate) fn reduce(img: &Image) -> Image {
     out
 }
 
-/// Zeros inserted between pixels and lines, filtered with gain 4 and cut to `w × h`. The zeros
+/// Zeros inserted between pixels and lines, filtered with gain 4 and cut to `w x h`. The zeros
 /// are not stored: only even rows and columns of the stuffed image hold samples.
 fn expand(img: &Image, w: usize, h: usize) -> Image {
     let (c, zw, zh) = (img.c, 2 * img.w, 2 * img.h);
@@ -159,7 +159,7 @@ pub fn energy(level: &Image) -> Vec<f32> {
     convolve(&sq, 1.0).data
 }
 
-/// Local entropy `-Σ v ln p(v)` and variance over 5×5 windows of the gray image (pixel units)
+/// Local entropy `-Σ v ln p(v)` and variance over 5x5 windows of the gray image (pixel units)
 /// truncated to integers `0..=max`, `p` the histogram of the whole level.
 pub fn entropy_deviation(img: &Image, max: f32) -> (Vec<f32>, Vec<f32>) {
     let (w, h) = (img.w, img.h);
@@ -256,7 +256,7 @@ mod tests {
             let img = test_image(w, h);
             let r = collapse(laplacian(img.clone(), levels(w, h).max(2)), 1.0);
             let err = r.data.iter().zip(&img.data).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
-            assert!(err < 1e-4, "{w}×{h}: max reconstruction error {err}");
+            assert!(err < 1e-4, "{w}\u{d7}{h}: max reconstruction error {err}");
         }
     }
 

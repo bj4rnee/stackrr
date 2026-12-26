@@ -247,7 +247,7 @@ fn params(a: &Args) -> Params {
 fn report(progress: &Report, area: Option<Rect>, warnings: &[Warning], files: &[PathBuf]) {
     progress.end();
     if let Some(r) = area {
-        eprintln!("  area covered by all frames: {} × {} at ({}, {})", r.width(), r.height(), r.x1, r.y1);
+        eprintln!("  area covered by all frames: {} \u{d7} {} at ({}, {})", r.width(), r.height(), r.x1, r.y1);
     }
     for w in warnings {
         match w {

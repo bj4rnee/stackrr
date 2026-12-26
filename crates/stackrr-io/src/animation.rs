@@ -58,7 +58,7 @@ fn encode_webp(frames: &[(Image, u32)], quality: f32) -> Result<Vec<u8>> {
     let mut opts = unsafe { opts.assume_init() };
     opts.anim_params.loop_count = 0;
     let enc = AnimEncoder(unsafe { webp::WebPAnimEncoderNewInternal(w, h, &opts, mux_abi) });
-    ensure!(!enc.0.is_null(), "WebP encoder for {w}×{h} failed");
+    ensure!(!enc.0.is_null(), "WebP encoder for {w}\u{d7}{h} failed");
 
     let mut config = MaybeUninit::<webp::WebPConfig>::zeroed();
     ensure!(
@@ -102,7 +102,7 @@ fn encode_webp(frames: &[(Image, u32)], quality: f32) -> Result<Vec<u8>> {
 
 fn save_gif(frames: &[(Image, u32)], path: &Path) -> Result<()> {
     let (w, h) = (frames[0].0.w, frames[0].0.h);
-    ensure!(w <= u16::MAX as usize && h <= u16::MAX as usize, "{w}×{h} is too large for a GIF");
+    ensure!(w <= u16::MAX as usize && h <= u16::MAX as usize, "{w}\u{d7}{h} is too large for a GIF");
     let rgba: Vec<Vec<imagequant::RGBA>> =
         frames.iter().map(|(f, _)| rgb8(f).chunks(3).map(|p| imagequant::RGBA::new(p[0], p[1], p[2], 255)).collect()).collect();
     let mut attr = imagequant::new();

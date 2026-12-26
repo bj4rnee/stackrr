@@ -24,7 +24,7 @@ fn scene(x: i32, y: i32, c: u32) -> u64 {
     (checks + noise * 30 + c * 4000).min(65535) as u64
 }
 
-/// Summed-area table of channel `c` over `-M..W+M` × `-M..H+M`.
+/// Summed-area table of channel `c` over `-M..W+M` x `-M..H+M`.
 fn integral(c: u32) -> Vec<u64> {
     let (sw, sh) = (W + 2 * M as usize + 1, H + 2 * M as usize + 1);
     let mut t = vec![0u64; sw * sh];

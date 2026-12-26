@@ -36,6 +36,13 @@ serde_json.workspace = true
 # same version as epaint, for UI font line metrics
 skrifa = "0.49"
 
+# HTTPS of the system on macOS / Windows. Linux distros differ too much
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+ureq = { version = "3.6", default-features = false, features = ["native-tls-no-default"] }
+
+[target.'cfg(not(any(target_os = "macos", windows)))'.dependencies]
+ureq = { version = "3.6", default-features = false, features = ["rustls"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = { version = "0.6", default-features = false, features = ["std"] }
 muda = { version = "0.22", default-features = false }

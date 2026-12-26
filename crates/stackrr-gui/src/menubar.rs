@@ -25,7 +25,7 @@ pub struct NativeMenu {
 }
 
 /// The menus key equivalent of a shortcut. Characters, not physical keys, as macOS matches
-/// them: ⌘+ is Shift and = on a US keyboard and its own key on many others.
+/// them: Cmd+Plus is Shift and = on a US keyboard and its own key on many others.
 fn accelerator(s: KeyboardShortcut) -> Option<KeyAccelerator> {
     let key = match s.logical_key {
         Key::Plus => "+",
@@ -88,9 +88,10 @@ impl NativeMenu {
             ..Default::default()
         };
         // Not the predefined Quit, which ends the app without asking while files are saved.
-        let (quit, settings) = (plain(Command::Quit), plain(Command::Settings));
-        let app_items: [&dyn IsMenuItem; 11] = [
+        let (quit, settings, updates) = (plain(Command::Quit), plain(Command::Settings), plain(Command::CheckForUpdates));
+        let app_items: [&dyn IsMenuItem; 12] = [
             &PredefinedMenuItem::about(Some(Command::About.label()), Some(about)),
+            &updates,
             &PredefinedMenuItem::separator(),
             &settings,
             &PredefinedMenuItem::separator(),
@@ -108,12 +109,13 @@ impl NativeMenu {
         let mut items = vec![
             Bound { command: Command::Quit, item: Item::Plain(quit), applied: None },
             Bound { command: Command::Settings, item: Item::Plain(settings), applied: None },
+            Bound { command: Command::CheckForUpdates, item: Item::Plain(updates), applied: None },
         ];
         for (title, entries) in MENUS {
             let sub = Submenu::new(*title, true);
-            // The macOS app menu already has About, Settings and Quit. Drop them and the separator before them.
-            let mut entries: Vec<&Entry> =
-                entries.iter().filter(|e| !matches!(e, Entry::Item(Command::About | Command::Settings | Command::Quit))).collect();
+            // The macOS app menu already has these. Drop them and the separator before them.
+            let in_app_menu = |c: Command| matches!(c, Command::About | Command::CheckForUpdates | Command::Settings | Command::Quit);
+            let mut entries: Vec<&Entry> = entries.iter().filter(|e| !matches!(e, Entry::Item(c) if in_app_menu(*c))).collect();
             if matches!(entries.last(), Some(Entry::Separator)) {
                 entries.pop();
             }

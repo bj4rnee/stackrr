@@ -129,8 +129,8 @@ fn write_dng(file: &mut std::io::BufWriter<std::fs::File>, image: &RawImage, out
 }
 
 /// The source raw with a stacked mosaic in place of its data. `scale` multiplies black and white
-/// levels (the mosaic was written × `scale`); `crop` (mosaic coordinates) is intersected with the
-/// source crop and aligned to the 2×2 pattern.
+/// levels (the mosaic was written times `scale`); `crop` (mosaic coordinates) is intersected with the
+/// source crop and aligned to the 2x2 pattern.
 pub fn stacked_raw(source: &RawImage, mosaic: Vec<u16>, scale: f32, crop: Option<Rect>) -> RawImage {
     let mut img = source.clone();
     img.data = RawImageData::Integer(mosaic);

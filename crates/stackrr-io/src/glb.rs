@@ -17,7 +17,7 @@ pub struct TexturedMesh<'a> {
     pub normals: &'a [[f32; 3]],
     pub uvs: &'a [[f32; 2]],
     pub indices: &'a [u32],
-    /// 8-bit sRGB, `w × h` pixels.
+    /// 8-bit sRGB, `w x h` pixels.
     pub rgb: &'a [u8],
     pub w: usize,
     pub h: usize,

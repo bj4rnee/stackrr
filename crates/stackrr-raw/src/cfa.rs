@@ -1,5 +1,5 @@
 //! Stacking in the CFA domain. Frames are either demosaiced, aligned and merged at full
-//! resolution and sampled back into the mosaic, or split into their four 2×2 sample planes at half
+//! resolution and sampled back into the mosaic, or split into their four 2x2 sample planes at half
 //! resolution, aligned on a quad-binned gray proxy with every plane warped at its own sample phase.
 //! Either way the result is a mosaic of the sensor's layout.
 
@@ -32,10 +32,10 @@ pub enum RawMerge {
 const MIN_PEDESTAL: f32 = 2e-3;
 
 /// Per-sample encoding of CFA data for stacking: black-subtracted, white-balanced with
-/// multipliers `≤ 1`, lifted by a pedestal so noise below black survives, gamma-encoded.
+/// multipliers `<= 1`, lifted by a pedestal so noise below black survives, gamma-encoded.
 #[derive(Clone, Debug)]
 pub struct CfaCodec {
-    /// Color (0 = R, 1 = G, 2 = B) of the 2×2 positions, index `py * 2 + px`.
+    /// Color (0 = R, 1 = G, 2 = B) of the 2x2 positions, index `py * 2 + px`.
     pub color: [usize; 4],
     pub black: [f32; 4],
     pub white: f32,
@@ -54,7 +54,7 @@ impl CfaCodec {
         if cfg.cfa.width != 2 || cfg.cfa.height != 2 {
             let sensor = match (cfg.cfa.width, cfg.cfa.height) {
                 (6, 6) => "X-Trans".to_string(),
-                (w, h) => format!("{w}×{h} color filter"),
+                (w, h) => format!("{w}\u{d7}{h} color filter"),
             };
             bail!("{sensor} raws are not supported yet. {INSTEAD}");
         }
@@ -166,7 +166,7 @@ impl Defects {
             .map(|&i| {
                 let f = decode(&files[i])?;
                 if (f.image.width, f.image.height) != dims {
-                    bail!("{}: {}×{}, expected {}×{}", files[i].display(), f.image.width, f.image.height, dims.0, dims.1);
+                    bail!("{}: {}\u{d7}{}, expected {}\u{d7}{}", files[i].display(), f.image.width, f.image.height, dims.0, dims.1);
                 }
                 Ok(defect_candidates(pixels_u16(&f.image)?, dims.0, dims.1, codec))
             })
@@ -193,7 +193,7 @@ impl Defects {
             return Ok(());
         }
         if (raw.width, raw.height) != self.dims {
-            bail!("{}×{} raw, defects found on {}×{}", raw.width, raw.height, self.dims.0, self.dims.1);
+            bail!("{}\u{d7}{} raw, defects found on {}\u{d7}{}", raw.width, raw.height, self.dims.0, self.dims.1);
         }
         let RawImageData::Integer(data) = &mut raw.data else { bail!("float raw data is not supported") };
         self.fix_mosaic(data);
@@ -371,7 +371,7 @@ pub fn aligned_planes(raw: &RawImage, codec: &CfaCodec, t: &Transform) -> Result
     })
 }
 
-/// Interleave stacked planes into a mosaic in raw units × `scale`. Samples the planes do not
+/// Interleave stacked planes into a mosaic in raw units times `scale`. Samples the planes do not
 /// cover (an odd last row or column) come from `template`.
 /// [`aligned_planes`] inside plane rectangle `(x0, y0, x1, y1)` only. Demosaics and warps just
 /// the part of the frame the rectangle needs, so crops of many frames are quick.
@@ -439,7 +439,7 @@ pub fn cfa_mosaic(planes: &Image, codec: &CfaCodec, template: &RawImage, scale: 
     Ok(out)
 }
 
-/// The mosaic samples `x0..x1` × `y0..y1` of 16-bit stacked planes in raw units × `scale`;
+/// The mosaic samples `x0..x1` x `y0..y1` of 16-bit stacked planes in raw units times `scale`;
 /// samples the planes do not cover come from `template`.
 pub fn cfa_mosaic_region(planes: &Image16, codec: &CfaCodec, template: &RawImage, scale: f32, x: Range<usize>, y: Range<usize>) -> Result<Vec<u16>> {
     let tpl = pixels_u16(template)?;
@@ -460,7 +460,7 @@ pub fn cfa_mosaic_region(planes: &Image16, codec: &CfaCodec, template: &RawImage
     Ok(out)
 }
 
-/// Largest power of two that keeps `white × factor ≤ 65535`.
+/// Largest power of two that keeps `white * factor <= 65535`.
 pub fn mosaic_scale(white: f32) -> f32 {
     let mut s = 1.0f32;
     while white * s * 2.0 <= 65535.0 {
@@ -508,7 +508,7 @@ impl CfaSource {
     pub fn decode_frame(&self, i: usize) -> Result<RawImage> {
         let mut f = decode(&self.files[i])?;
         if (f.image.width, f.image.height) != self.dims {
-            bail!("{}: {}×{}, expected {}×{}", self.files[i].display(), f.image.width, f.image.height, self.dims.0, self.dims.1);
+            bail!("{}: {}\u{d7}{}, expected {}\u{d7}{}", self.files[i].display(), f.image.width, f.image.height, self.dims.0, self.dims.1);
         }
         // a linear DNG of the same size would pass for a mosaic
         if f.image.cpp != 1 {

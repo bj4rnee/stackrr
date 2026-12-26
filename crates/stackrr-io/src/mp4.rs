@@ -27,9 +27,9 @@ pub fn save_mp4(frames: &[(Image, u32)], path: &Path) -> Result<()> {
 
 fn encode_mp4(frames: &[(Image, u32)]) -> Result<Vec<u8>> {
     let (w, h) = (frames[0].0.w & !1, frames[0].0.h & !1);
-    ensure!(w >= 16 && h >= 16, "{}×{} is too small for a video", frames[0].0.w, frames[0].0.h);
+    ensure!(w >= 16 && h >= 16, "{}\u{d7}{} is too small for a video", frames[0].0.w, frames[0].0.h);
     let (long, short) = (w.max(h), w.min(h));
-    ensure!(long <= MAX_SIDE.0 && short <= MAX_SIDE.1, "{w}×{h} is too large for a video ({}×{} at most)", MAX_SIDE.0, MAX_SIDE.1);
+    ensure!(long <= MAX_SIDE.0 && short <= MAX_SIDE.1, "{w}\u{d7}{h} is too large for a video ({}\u{d7}{} at most)", MAX_SIDE.0, MAX_SIDE.1);
     let mut enc = Encoder::new(w, h)?;
     let mut track = Track::default();
     for (img, ms) in frames {
@@ -49,8 +49,8 @@ fn repeats(ms: u32) -> usize {
     ((ms as f64 * FPS as f64 / 1000.0).round() as usize).max(1)
 }
 
-/// The top left `w × h` of `img` as 8-bit Y, Cb and Cr planes, BT.709 limited range, chroma
-/// averaged over 2×2 pixels.
+/// The top left `w x h` of `img` as 8-bit Y, Cb and Cr planes, BT.709 limited range, chroma
+/// averaged over 2x2 pixels.
 fn i420(img: &Image, w: usize, h: usize) -> Vec<u8> {
     let (cw, ch) = (w / 2, h / 2);
     let mut out = vec![0u8; w * h + 2 * cw * ch];
@@ -144,7 +144,7 @@ impl Encoder {
         l.uiColorPrimaries = 1;
         l.uiTransferCharacteristics = 1;
         l.uiColorMatrix = 1;
-        ensure!(unsafe { init(ptr, &p) } == 0, "H.264 encoder rejected {w}×{h}");
+        ensure!(unsafe { init(ptr, &p) } == 0, "H.264 encoder rejected {w}\u{d7}{h}");
         Ok(enc)
     }
 

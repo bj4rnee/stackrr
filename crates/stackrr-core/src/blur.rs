@@ -13,7 +13,7 @@ pub fn radius_px(r: f64, w: usize, h: usize) -> f32 {
     if r < 0.0 { -rf } else { rf * (w.max(h) as f32) / 100.0 }
 }
 
-/// Recursive filter coefficient in Q12: `4096 * 0.046^(1.5/r)`, optionally forced even and ≥ 2.
+/// Recursive filter coefficient in Q12: `4096 * 0.046^(1.5/r)`, optionally forced even and >= 2.
 pub fn coefficient_q12(r_px: f32, even: bool) -> u32 {
     let base = f32::from_bits(0x3d3c_6a50);
     let s = r_px / 3.0;

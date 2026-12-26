@@ -16,6 +16,7 @@ are written for macOS. On Windows and Linux, use Ctrl for ⌘ and Alt for ⌥.
 - [Command line](#command-line)
 - [AI agents (MCP)](#ai-agents-mcp)
 - [Keyboard shortcuts](#keyboard-shortcuts)
+- [Updates](#updates)
 - [Troubleshooting](#troubleshooting)
 
 ## Shooting for stackrr
@@ -396,6 +397,14 @@ read every tag of a file.
 | ⌘/ | Keyboard shortcuts |
 
 On Windows and Linux, Ctrl+Y redoes as well.
+
+## Updates
+
+**Check for Updates** asks GitHub for the latest release. You can check in the **Help > Check for updates...** menu. If there is a newer version, download it from the
+release page in your browser. Replace your old stackrr with the new one. On macOS, allow it under
+**System Settings > Privacy & Security** again, as after the first install.
+
+stackrr does noch check for updates on its own. It only goes online when you choose.
 
 ## Troubleshooting
 

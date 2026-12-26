@@ -419,7 +419,7 @@ fn output_card(ui: &mut Ui, o: &Output, shown: Shown, action: &mut Option<Action
         if o.is_active() && ui.button(icons::with_label(Icon::CircleStop, "Cancel")).clicked() {
             *action = Some(Action::Cancel(o.id));
         }
-        if o.done().is_some() && ui.button(icons::with_label(Icon::Save, "Save…")).clicked() {
+        if o.done().is_some() && ui.button(icons::with_label(Icon::Save, "Save\u{2026}")).clicked() {
             *action = Some(Action::Save(o.id));
         }
         if ui.button(icons::with_label(Icon::Trash2, "Remove")).clicked() {

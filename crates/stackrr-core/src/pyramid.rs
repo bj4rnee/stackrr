@@ -158,7 +158,7 @@ pub fn collapse_u16(mut l: Vec<Image16>, kernel: Kernel) -> Image16 {
     l.swap_remove(0)
 }
 
-/// 2×2 mean, truncated, edges clamped for odd sizes.
+/// 2x2 mean, truncated, edges clamped for odd sizes.
 pub fn fast_down_by2(src: &Plane16) -> Plane16 {
     let (w2, h2) = (next_dim(src.w), next_dim(src.h));
     let mut dst = Plane16::new(w2, h2);

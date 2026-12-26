@@ -50,7 +50,7 @@ pub fn develop_linear(raw: &RawImage, max_side: Option<usize>) -> Result<Image> 
 /// bilinear border.
 pub const DEVELOP_MARGIN: usize = 16;
 
-/// RCD on the white-balanced 2×2 Bayer mosaic, then the camera matrix and rawler's highlight
+/// RCD on the white-balanced 2x2 Bayer mosaic, then the camera matrix and rawler's highlight
 /// clipping, cropped to the default crop. `None` for other layouts.
 fn develop_bayer(raw: &RawImage) -> Result<Option<Image>> {
     let RawPhotometricInterpretation::Cfa(cfg) = &raw.photometric else {
@@ -197,7 +197,7 @@ pub fn develop_binned(raw: &RawImage, look: &Look, max_side: Option<usize>) -> R
     Ok(img)
 }
 
-/// Fast linear development at half resolution: every 2×2 quad becomes one pixel, no
+/// Fast linear development at half resolution: every 2x2 quad becomes one pixel, no
 /// demosaicing. Falls back to [`develop_linear`] for non-Bayer data.
 pub fn develop_binned_linear(raw: &RawImage, max_side: Option<usize>) -> Result<Image> {
     let RawPhotometricInterpretation::Cfa(cfg) = &raw.photometric else {

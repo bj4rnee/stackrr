@@ -19,7 +19,7 @@ fn pool() -> Result<rayon::ThreadPool> {
     Ok(rayon::ThreadPoolBuilder::new().num_threads(PARALLEL).build()?)
 }
 
-/// Write `n` frames as `<stem>_layer_001.<ext>`… into `dir`, with the alpha `alpha(k)` (full
+/// Write `n` frames as `<stem>_layer_001.<ext>` and so on into `dir`, with the alpha `alpha(k)` (full
 /// resolution, `0..=65535`) where given.
 pub fn write_layers(
     dir: &Path,
@@ -39,7 +39,7 @@ pub fn write_layers(
                 let img = match alpha(k) {
                     Some(a) => {
                         if (a.w, a.h) != (img.w, img.h) {
-                            bail!("alpha of layer {} is {}×{}, the layer {}×{}", k + 1, a.w, a.h, img.w, img.h);
+                            bail!("alpha of layer {} is {}\u{d7}{}, the layer {}\u{d7}{}", k + 1, a.w, a.h, img.w, img.h);
                         }
                         let data = img.data.chunks(3).zip(&a.data).flat_map(|(p, &v)| [p[0], p[1], p[2], v as f32 / 65535.0]).collect();
                         Image { w: img.w, h: img.h, c: 4, data }

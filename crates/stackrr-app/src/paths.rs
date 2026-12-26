@@ -1,5 +1,5 @@
 //! Paths as people and other programs read them. On Windows `std::fs::canonicalize` answers in the
-//! verbatim form (`\\?\C:\…`), which many programs cannot open, other systems cannot read in a
+//! verbatim form (`\\?\C:\...`), which many programs cannot open, other systems cannot read in a
 //! project file, and nobody wants to see. Everywhere else these are plain `std` calls.
 
 use std::path::{Path, PathBuf};
@@ -47,9 +47,11 @@ pub fn plain(path: PathBuf) -> PathBuf {
 /// Why Windows would not read `name` back as itself in a plain path, if it would not. Such names
 /// can only be made and opened through `\\?\` paths, Explorer and most programs cannot open them.
 pub fn win32_name_problem(name: &str) -> Option<&'static str> {
+    #[rustfmt::skip]
     const DEVICES: [&str; 28] = [
-        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "COM¹", "COM²", "COM³", "LPT1", "LPT2",
-        "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9", "LPT¹", "LPT²", "LPT³",
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "COM\u{b9}", "COM\u{b2}", "COM\u{b3}",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9", "LPT\u{b9}", "LPT\u{b2}", "LPT\u{b3}",
     ];
     if name.chars().any(|c| c < ' ' || r#"<>:"/\|?*"#.contains(c)) {
         return Some(r#"holds a character Windows reserves (< > : " / \ | ? * or a control character)"#);

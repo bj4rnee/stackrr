@@ -2,7 +2,7 @@
 pub enum Error {
     #[error("empty stack")]
     EmptyStack,
-    #[error("frame {frame} is {}×{}, expected {}×{}", found.0, found.1, expected.0, expected.1)]
+    #[error("frame {frame} is {}\u{d7}{}, expected {}\u{d7}{}", found.0, found.1, expected.0, expected.1)]
     SizeMismatch { frame: usize, expected: (usize, usize), found: (usize, usize) },
     #[error("no transform for frame {0}")]
     MissingTransform(usize),

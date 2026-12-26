@@ -22,7 +22,7 @@ pub fn run(a: Args) -> Result<()> {
     let y = load_frame(&a.b)?.image;
     let (w, h) = (x.w.min(y.w), x.h.min(y.h));
     if (x.w, x.h) != (y.w, y.h) {
-        eprintln!("note: sizes differ ({}×{} vs {}×{}), comparing the top-left {w}×{h}", x.w, x.h, y.w, y.h);
+        eprintln!("note: sizes differ ({}\u{d7}{} vs {}\u{d7}{}), comparing the top-left {w}\u{d7}{h}", x.w, x.h, y.w, y.h);
     }
     if 2 * a.crop >= w || 2 * a.crop >= h {
         bail!("crop too large");

@@ -40,6 +40,7 @@ pub enum Command {
     Fit,
     ActualPixels,
     Shortcuts,
+    CheckForUpdates,
     About,
     /// so quitting can ask first while files are being saved
     Quit,
@@ -112,24 +113,24 @@ pub const MENUS: &[(&str, &[Entry])] = &[
             Item(ActualPixels),
         ],
     ),
-    ("Help", &[Item(Shortcuts), Separator, Item(About)]),
+    ("Help", &[Item(Shortcuts), Separator, Item(CheckForUpdates), Item(About)]),
 ];
 
 impl Command {
     pub fn label(self) -> &'static str {
         match self {
-            OpenFolder => "Open Folder…",
-            OpenImages => "Open Images…",
-            OpenProject => "Open Project…",
-            SaveProject => "Save Project…",
+            OpenFolder => "Open Folder\u{2026}",
+            OpenImages => "Open Images\u{2026}",
+            OpenProject => "Open Project\u{2026}",
+            SaveProject => "Save Project\u{2026}",
             Render => "Render",
             CancelRender => "Cancel Render",
-            Save => "Save Output…",
-            SaveDepth => "Save Depth Map…",
-            SaveTransforms => "Save Transforms…",
+            Save => "Save Output\u{2026}",
+            SaveDepth => "Save Depth Map\u{2026}",
+            SaveTransforms => "Save Transforms\u{2026}",
             Undo => "Undo Stroke",
             Redo => "Redo Stroke",
-            Settings => "Settings…",
+            Settings => "Settings\u{2026}",
             CheckAll => "Check All",
             CheckEverySecond => "Check Every Second",
             CheckEveryThird => "Check Every Third",
@@ -154,6 +155,7 @@ impl Command {
             Fit => "Fit to Window",
             ActualPixels => "Actual Pixels",
             Shortcuts => "Keyboard Shortcuts",
+            CheckForUpdates => "Check for Updates\u{2026}",
             About => "About stackrr",
             Quit => "Quit stackrr",
         }
@@ -217,7 +219,7 @@ impl Command {
         self.shortcut().map(|sc| sc.format(&names, mac))
     }
 
-    /// A second shortcut handled by the app only: ⌘= zooms in like ⌘+ without Shift on US
+    /// A second shortcut handled by the app only: Cmd+= zooms in like Cmd+Plus without Shift on US
     /// keyboards, where + is Shift and =. Ctrl+Y redoes on Windows and Linux.
     pub fn alternate_shortcut(self) -> Option<KeyboardShortcut> {
         match self {
@@ -231,8 +233,8 @@ impl Command {
     /// Single keys handled by the canvas, shown next to the menu entry only.
     pub fn hint(self) -> Option<&'static str> {
         match self {
-            PreviousSource => Some("↑"),
-            NextSource => Some("↓"),
+            PreviousSource => Some("\u{2191}"),
+            NextSource => Some("\u{2193}"),
             DepthMap => Some("D"),
             _ => None,
         }

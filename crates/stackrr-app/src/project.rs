@@ -157,8 +157,8 @@ pub fn missing_message(first: &Path, missing: usize, total: usize) -> String {
     )
 }
 
-/// A path that is absolute on another system: `/Volumes/…` from macOS read on Windows, which has
-/// no drive there, or `C:\…` and `\\server\…` from Windows read elsewhere. Never below the project.
+/// A path that is absolute on another system: `/Volumes/...` from macOS read on Windows, which has
+/// no drive there, or `C:\...` and `\\server\...` from Windows read elsewhere. Never below the project.
 fn absolute_elsewhere(p: &Path) -> bool {
     let s = p.to_string_lossy();
     let b = s.as_bytes();

@@ -49,10 +49,10 @@ fn no_sources(app: &mut App, ui: &mut Ui) {
     );
     ui.add_space(8.0);
     let w = vec2(ui.available_width(), 30.0);
-    if ui.add(egui::Button::new(icons::with_label(Icon::FolderOpen, "Open folder…")).min_size(w)).clicked() {
+    if ui.add(egui::Button::new(icons::with_label(Icon::FolderOpen, "Open folder\u{2026}")).min_size(w)).clicked() {
         app.open_dialog(true);
     }
-    if ui.add(egui::Button::new(icons::with_label(Icon::ImagePlus, "Open images…")).min_size(w)).clicked() {
+    if ui.add(egui::Button::new(icons::with_label(Icon::ImagePlus, "Open images\u{2026}")).min_size(w)).clicked() {
         app.open_dialog(false);
     }
 }
@@ -204,7 +204,7 @@ fn sources(app: &mut App, ui: &mut Ui) {
                 }
             }
             let info = match &src.state {
-                SourceState::Ready(r) => format!("{}  |  {}×{}  |  {}-bit", i + 1, r.size.0, r.size.1, r.bits),
+                SourceState::Ready(r) => format!("{}  |  {}\u{d7}{}  |  {}-bit", i + 1, r.size.0, r.size.1, r.bits),
                 SourceState::Loading => format!("{}  |  loading", i + 1),
                 SourceState::Failed(_) => format!("{}  |  cannot be read", i + 1),
             };
@@ -450,7 +450,7 @@ fn retouch(app: &mut App, ui: &mut Ui) {
         ui.label(RichText::new("Render the stack and select an output below to retouch it.").color(theme::text_dim()));
         return;
     }
-    let alt_click = if ui.ctx().os().is_mac() { "⌥-click" } else { "Alt-click" };
+    let alt_click = if ui.ctx().os().is_mac() { "\u{2325}-click" } else { "Alt-click" };
     let clone_tip = format!("Clone\nCopies from another spot of the result. {alt_click} sets the source.");
     let b = &mut app.brush;
     segmented_icons(
@@ -495,7 +495,9 @@ fn retouch(app: &mut App, ui: &mut Ui) {
     }
     if b.tool.uses_source() {
         ui.label(
-            RichText::new("F9 selects the sharpest frame under the cursor. ↑ and ↓ step through the sources.").size(12.0).color(theme::text_dim()),
+            RichText::new("F9 selects the sharpest frame under the cursor. \u{2191} and \u{2193} step through the sources.")
+                .size(12.0)
+                .color(theme::text_dim()),
         );
     }
     if b.tool == Tool::Clone {
@@ -557,9 +559,15 @@ fn export(app: &mut App, ui: &mut Ui) {
         ui.set_width(ui.available_width());
         ui.label(RichText::new(format!("Output {}  |  {}", o.label(), o.settings.label())).strong());
         ui.label(
-            RichText::new(format!("{} × {}  |  {} frames  |  {:.1} s", d.result.image.w, d.result.image.h, o.files.len(), d.elapsed.as_secs_f64()))
-                .size(12.0)
-                .color(theme::text_dim()),
+            RichText::new(format!(
+                "{} \u{d7} {}  |  {} frames  |  {:.1} s",
+                d.result.image.w,
+                d.result.image.h,
+                o.files.len(),
+                d.elapsed.as_secs_f64()
+            ))
+            .size(12.0)
+            .color(theme::text_dim()),
         );
         if d.edits.is_edited() {
             let n = d.edits.strokes.len();
@@ -596,19 +604,19 @@ fn export(app: &mut App, ui: &mut Ui) {
     ui.add_space(8.0);
     let full = vec2(ui.available_width(), 30.0);
     let ctx = ui.ctx().clone();
-    let save = theme::accent_button(ui, true, icons::with_label(Icon::Save, "Save…"), full);
+    let save = theme::accent_button(ui, true, icons::with_label(Icon::Save, "Save\u{2026}"), full);
     if save.on_hover_text(App::tip(&ctx, "Save the output", Command::Save)).clicked() {
         save_dialog(app, id);
     }
     if ui
-        .add(egui::Button::new(icons::with_label(Icon::Mountain, "Save depth map…")).min_size(full))
+        .add(egui::Button::new(icons::with_label(Icon::Mountain, "Save depth map\u{2026}")).min_size(full))
         .on_hover_text("16-bit grayscale TIFF or PNG. Black is the first frame, white the last.")
         .clicked()
     {
         save_depth_dialog(app, id);
     }
     if ui
-        .add(egui::Button::new(icons::with_label(Icon::FileOutput, "Save transforms…")).min_size(full))
+        .add(egui::Button::new(icons::with_label(Icon::FileOutput, "Save transforms\u{2026}")).min_size(full))
         .on_hover_text("The alignment of each frame as JSON. Can be read with the command line tool.")
         .clicked()
     {
@@ -635,7 +643,7 @@ fn export(app: &mut App, ui: &mut Ui) {
     };
     ui.label(RichText::new(hint).size(12.0).color(theme::text_dim()));
     if ui
-        .add(egui::Button::new(icons::with_label(Icon::Layers, "Save layers…")).min_size(full))
+        .add(egui::Button::new(icons::with_label(Icon::Layers, "Save layers\u{2026}")).min_size(full))
         .on_hover_text("One 16-bit TIFF per frame into a folder, aligned and cropped like the output")
         .clicked()
     {
@@ -665,7 +673,7 @@ fn export(app: &mut App, ui: &mut Ui) {
     }
     ui.add_space(4.0);
     if ui
-        .add(egui::Button::new(icons::with_label(Icon::Film, "Save animation…")).min_size(full))
+        .add(egui::Button::new(icons::with_label(Icon::Film, "Save animation\u{2026}")).min_size(full))
         .on_hover_text("Steps through the frames, then shows the result. 1080 px.")
         .clicked()
     {

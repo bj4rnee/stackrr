@@ -53,7 +53,7 @@ stackrr runs on macOS 11 Big Sur or newer, on Apple Silicon and Intel Macs.
 2. Move `stackrr.app` to your Applications directory.
 3. Open it. The first time, macOS refuses because stackrr is not notarized by Apple. Click
    **Done**, then open **System Settings > Privacy & Security**, scroll down and click
-   **Open Anyway** next to the message about stackrr. Confirm with your password. You only have to do this once.
+   **Open Anyway** next to the message about stackrr. Confirm with your password. You only have to do this once per version.
 
 ### Windows and Linux
 

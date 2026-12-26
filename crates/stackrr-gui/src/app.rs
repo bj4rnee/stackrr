@@ -9,6 +9,7 @@ use crate::retouch::{Brush, Edits, StrokeRecord};
 use crate::session::{Session, Source, SourceState};
 use crate::settings::{Layout, Prefs, SortOrder, StackSettings};
 use crate::theme;
+use crate::update::Update;
 use crate::view3d::View3d;
 use crate::viewer::{Layer, View};
 use eframe::egui::{self, Align, AtomExt, Frame, Key, KeyboardShortcut, Margin, RichText, TextureHandle, TextureOptions, Ui, vec2};
@@ -95,6 +96,7 @@ pub struct App {
     #[cfg(not(target_os = "macos"))]
     about: crate::about::About,
     pub status: Option<Status>,
+    update: Option<Update>,
     pub hover: Option<egui::Pos2>,
     saving: Vec<Saving>,
     saves: usize,
@@ -148,6 +150,7 @@ impl App {
             #[cfg(not(target_os = "macos"))]
             about: Default::default(),
             status: None,
+            update: None,
             hover: None,
             saving: Vec::new(),
             saves: 0,
@@ -648,6 +651,16 @@ impl App {
                 }
             }
             Msg::Relief { id, result, elapsed } => self.view3d.finish(id, result, elapsed),
+            Msg::Update(result) => {
+                // else canceled
+                if matches!(self.update, Some(Update::Checking)) {
+                    self.update = Some(match result {
+                        Ok(Some(r)) => Update::Available(r),
+                        Ok(None) => Update::UpToDate,
+                        Err(e) => Update::Failed(e),
+                    });
+                }
+            }
         }
     }
 
@@ -771,6 +784,7 @@ impl App {
             // The 3D view has no pixels to show 1:1.
             Command::ActualPixels => (shown && self.mode != Mode::View3d, false),
             Command::Shortcuts => (true, self.shortcut_list.open),
+            Command::CheckForUpdates => (self.update.is_none(), false),
             Command::About | Command::Quit => (true, false),
         }
     }
@@ -869,6 +883,10 @@ impl App {
                 self.view.zoom = 1.0 / ctx.pixels_per_point();
             }
             Command::Shortcuts => self.shortcut_list.open = !self.shortcut_list.open,
+            Command::CheckForUpdates => {
+                self.update = Some(Update::Checking);
+                self.jobs.check_for_updates();
+            }
             Command::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             #[cfg(not(target_os = "macos"))]
             Command::About => self.about.open = true,
@@ -890,8 +908,8 @@ impl App {
     fn shortcuts(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         // The native menu on macOS takes its shortcuts before they get here. egui ignores extra
-        // Shift and Alt when matching, so the shortcuts with the most modifiers go first: ⌘O
-        // would also take ⇧⌘O.
+        // Shift and Alt when matching, so the shortcuts with the most modifiers go first: Cmd+O
+        // would also take Shift+Cmd+O.
         let mut bound: Vec<(KeyboardShortcut, Command)> = MENUS
             .iter()
             .flat_map(|(_, entries)| entries.iter())
@@ -900,7 +918,7 @@ impl App {
             .collect();
         bound.sort_by_key(|(sc, _)| std::cmp::Reverse(sc.modifiers.shift as u8 + sc.modifiers.alt as u8));
         for (sc, c) in bound {
-            // Keys of disabled commands stay with the focused widget, ⌘Z and ⌘A with a text field.
+            // Keys of disabled commands stay with the focused widget, Cmd+Z and Cmd+A with a text field.
             if self.command_state(c).0 && ui.input_mut(|i| i.consume_shortcut(&sc)) {
                 self.run(&ctx, c);
             }
@@ -1119,7 +1137,7 @@ impl App {
             parts.push(format!("{failed} can't be read"));
         }
         if let Some((w, h)) = s.full_size() {
-            parts.push(format!("{w} × {h}"));
+            parts.push(format!("{w} \u{d7} {h}"));
         }
         if s.raw {
             parts.push("raw".into());
@@ -1132,7 +1150,7 @@ impl App {
             }
             Shown::Output(_) => {
                 if let Some(d) = self.shown_output().and_then(Output::done) {
-                    parts.push(format!("output {} × {} in {:.1} s", d.result.image.w, d.result.image.h, d.elapsed.as_secs_f64()));
+                    parts.push(format!("output {} \u{d7} {} in {:.1} s", d.result.image.w, d.result.image.h, d.elapsed.as_secs_f64()));
                 }
             }
         }
@@ -1202,16 +1220,47 @@ impl App {
     /// The alert, if there is one, until OK.
     fn show_alert(&mut self, ctx: &egui::Context) {
         let Some((title, text)) = &self.alert else { return };
-        let modal = egui::Modal::new(egui::Id::unique("alert")).show(ctx, |ui| {
-            ui.set_width(380.0);
-            ui.label(RichText::new(title).size(15.0).strong().color(theme::text()));
-            ui.add_space(6.0);
-            ui.label(RichText::new(text).color(theme::text_dim()));
-            ui.add_space(12.0);
-            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| ui.add(egui::Button::new(RichText::new("OK").strong())).clicked()).inner
-        });
-        if modal.inner || modal.should_close() {
+        let (ok, closed) = popup(ctx, "alert", 380.0, title, |ui| dim(ui, text), |ui| strong_button(ui, "OK"));
+        if ok || closed {
             self.alert = None;
+        }
+    }
+
+    /// Update check chosen in the menu: spinner, then result.
+    fn show_update(&mut self, ctx: &egui::Context) {
+        let Some(update) = &self.update else { return };
+        let current = env!("CARGO_PKG_VERSION");
+        let (title, text, dismiss) = match update {
+            Update::Checking => ("Checking for updates".into(), "Asking GitHub for the latest release.".into(), "Cancel"),
+            Update::Available(r) => {
+                (format!("stackrr {} is available", r.version), format!("You have {current}. Click download to open the release page."), "Not Now")
+            }
+            Update::UpToDate => ("stackrr is up to date".into(), format!("There is no newer release than {current}."), "OK"),
+            Update::Failed(e) => ("Checking for updates failed".into(), e.clone(), "OK"),
+        };
+        let body = |ui: &mut Ui| {
+            if !matches!(update, Update::Checking) {
+                return dim(ui, &text);
+            }
+            // as tall as the text alone, so the popup keeps its size when the answer comes
+            ui.scope(|ui| {
+                ui.spacing_mut().interact_size.y = 0.0;
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new().size(14.0).color(theme::text()));
+                    dim(ui, &text);
+                });
+            });
+        };
+        let (done, closed) = popup(ctx, "update", 340.0, &title, body, |ui| {
+            let Update::Available(r) = update else { return strong_button(ui, dismiss) };
+            let download = theme::accent_button(ui, true, "Download".into(), egui::Vec2::ZERO).clicked();
+            if download {
+                ctx.open_url(egui::OpenUrl::new_tab(&r.url));
+            }
+            ui.button(dismiss).clicked() || download
+        });
+        if done || closed {
+            self.update = None;
         }
     }
 
@@ -1375,31 +1424,47 @@ fn outputs_have(labels: &[String]) -> String {
 /// A dialog that asks before something that loses work: `Some(true)` for `act`, `Some(false)` for
 /// `keep` or a dismissed dialog, `None` while it waits.
 fn ask(ctx: &egui::Context, id: &str, title: &str, text: &str, act: &str, keep: &str) -> Option<bool> {
-    let modal = egui::Modal::new(egui::Id::unique(id)).show(ctx, |ui| {
-        ui.set_width(340.0);
-        ui.label(RichText::new(title).size(15.0).strong().color(theme::text()));
-        ui.add_space(6.0);
-        ui.label(RichText::new(text).color(theme::text_dim()));
-        ui.add_space(12.0);
-        // The safe choice on the right, where macOS puts the default button.
-        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-            let keep = ui.add(egui::Button::new(RichText::new(keep).strong())).clicked();
-            let act = theme::danger_button(ui, act).clicked();
-            (act, keep)
-        })
-        .inner
-    });
-    let (act, keep) = modal.inner;
+    // The safe choice on the right (macOS usually puts a default button)
+    let buttons = |ui: &mut Ui| {
+        let keep = strong_button(ui, keep);
+        (theme::danger_button(ui, act).clicked(), keep)
+    };
+    let ((act, keep), closed) = popup(ctx, id, 340.0, title, |ui| dim(ui, text), buttons);
     if act {
         Some(true)
-    } else if keep || modal.should_close() {
+    } else if keep || closed {
         Some(false)
     } else {
         None
     }
 }
 
-/// Id of the settings popover, opened by its button and by ⌘+,
+/// Popup in the middle of the window: title, `body` and a row of `buttons` from the right. Returns
+/// what `buttons` returns, and whether Escape or a click outside closed it.
+fn popup<R>(ctx: &egui::Context, id: &str, width: f32, title: &str, body: impl FnOnce(&mut Ui), buttons: impl FnOnce(&mut Ui) -> R) -> (R, bool) {
+    let modal = egui::Modal::new(egui::Id::unique(id)).show(ctx, |ui| {
+        ui.set_width(width);
+        ui.label(RichText::new(title).size(15.0).strong().color(theme::text()));
+        ui.add_space(6.0);
+        body(ui);
+        ui.add_space(12.0);
+        ui.with_layout(egui::Layout::right_to_left(Align::Center), buttons).inner
+    });
+    let closed = modal.should_close();
+    (modal.inner, closed)
+}
+
+/// Text of a popup.
+fn dim(ui: &mut Ui, text: &str) {
+    ui.label(RichText::new(text).color(theme::text_dim()));
+}
+
+/// Button for the default choice of a popup. Whether it was clicked.
+fn strong_button(ui: &mut Ui, text: &str) -> bool {
+    ui.add(egui::Button::new(RichText::new(text).strong())).clicked()
+}
+
+/// Id of the settings popover, opened by its button and by Cmd+,
 fn settings_popup() -> egui::Id {
     egui::Id::unique("settings")
 }
@@ -1460,6 +1525,7 @@ impl eframe::App for App {
         self.confirm_revert(&ctx);
         self.confirm_quit(&ctx);
         self.show_alert(&ctx);
+        self.show_update(&ctx);
 
         let bar = Frame::new().fill(theme::panel()).inner_margin(Margin::symmetric(8, 6));
         egui::Panel::top("top").frame(bar).exact_size(44.0).show(ui, |ui| self.top_bar(ui));

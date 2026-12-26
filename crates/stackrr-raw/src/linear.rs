@@ -90,7 +90,7 @@ fn transpose(v: &[f32], w: usize, h: usize) -> Vec<f32> {
     (0..w * h).map(|i| v[(i % h) * w + i / h]).collect()
 }
 
-/// RCD of `planes` written into the rectangles `rects` of interleaved RGB `data` (`w × h`
+/// RCD of `planes` written into the rectangles `rects` of interleaved RGB `data` (`w x h`
 /// pixels), only near changed samples if `original` is given.
 fn patch(
     data: &mut [u16],

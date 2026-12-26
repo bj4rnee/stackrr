@@ -1,7 +1,7 @@
 //! Frame alignment and warping.
 //!
 //! Every frame's reduced gray image is matched against its predecessor with a coarse-to-fine
-//! grid search over shift, scale and rotation on a 2×2 box pyramid. The cost of a candidate is
+//! grid search over shift, scale and rotation on a 2x2 box pyramid. The cost of a candidate is
 //! the standard deviation of `cur - ref∘T` over a sparse sample grid, so a constant brightness
 //! offset does not matter; a brightness ratio is measured separately. The arithmetic is plain
 //! `f32` with fixed fused multiply-adds and integer sampling, so the search is deterministic.
@@ -214,7 +214,7 @@ impl Rect {
         Rect { x1: (self.x1 as f64 * f) as i32, y1: (self.y1 as f64 * f) as i32, x2: (self.x2 as f64 * f) as i32, y2: (self.y2 as f64 * f) as i32 }
     }
 
-    /// The part inside a `w × h` image as `(x1, y1, x2, y2)`, `None` if empty.
+    /// The part inside a `w x h` image as `(x1, y1, x2, y2)`, `None` if empty.
     pub fn clip(&self, w: usize, h: usize) -> Option<(usize, usize, usize, usize)> {
         let (x1, y1) = (self.x1.max(0) as usize, self.y1.max(0) as usize);
         let (x2, y2) = ((self.x2.max(0) as usize).min(w), (self.y2.max(0) as usize).min(h));
@@ -276,12 +276,12 @@ pub struct Bounds {
 }
 
 impl Bounds {
-    /// The whole `w × h` frame.
+    /// The whole `w x h` frame.
     pub fn full(w: usize, h: usize) -> Self {
         Self { x1: 0.0, y1: 0.0, x2: w as f32, y2: h as f32 }
     }
 
-    /// `area` of the full frame on a copy scaled by `f`, whole `w × h` copy without one.
+    /// `area` of the full frame on a copy scaled by `f`, whole `w x h` copy without one.
     pub fn of(area: Option<Rect>, f: f32, w: usize, h: usize) -> Self {
         match area {
             Some(r) => Self { x1: r.x1 as f32 * f, y1: r.y1 as f32 * f, x2: r.x2 as f32 * f, y2: r.y2 as f32 * f },

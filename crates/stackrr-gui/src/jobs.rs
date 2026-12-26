@@ -1,5 +1,6 @@
 use crate::display::{self, DisplayTransform};
 use crate::raw_edit::RawEdit;
+use crate::update::Release;
 use eframe::egui::{ColorImage, Context};
 pub use stackrr_app::sources::ArcSource;
 use stackrr_core::resample::Kernel;
@@ -108,6 +109,8 @@ pub enum Msg {
         result: Result<Box<crate::view3d::Mesh>, String>,
         elapsed: Duration,
     },
+    /// Newer release if there is one.
+    Update(Result<Option<Release>, String>),
 }
 
 /// A save running in the background.
@@ -301,6 +304,13 @@ impl Jobs {
                 Ok(r) => Ok(Box::new(crate::view3d::Mesh::new(id, &r, preview_w))),
             };
             let _ = tx.send(Msg::Relief { id, result, elapsed: t0.elapsed() });
+        });
+    }
+
+    /// Ask GitHub for a newer release.
+    pub fn check_for_updates(&self) {
+        self.spawn("update", |tx| {
+            let _ = tx.send(Msg::Update(crate::update::check().map_err(|e| format!("{e:#}"))));
         });
     }
 

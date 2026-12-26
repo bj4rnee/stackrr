@@ -380,7 +380,7 @@ fn pyramid_select(src: &dyn FrameSource, p: &Params, progress: &dyn Progress) ->
     Ok(StackOutput { image, depth: depth_out, transforms: reg.transforms(), crop: reg.crop(), warnings })
 }
 
-/// `1` where frame transformed by `t` covers the `w × h` level (pixel centers within half a pixel
+/// `1` where frame transformed by `t` covers the `w x h` level (pixel centers within half a pixel
 /// of its picture area), else `0`.
 fn coverage(t: &Transform, level: usize, w: usize, h: usize, area: Option<Rect>) -> Vec<f32> {
     let f = 0.5f32.powi(level as i32);

@@ -197,7 +197,7 @@ pub fn open_stack(
             let pr = Project::load(&path)?;
             let (mut files, mut missing) = (Vec::new(), Vec::new());
             for s in &pr.sources {
-                // absolute on another system (`/Volumes/…` on Windows): nothing to look for here
+                // absolute on another system (`/Volumes/...` on Windows): nothing to look for here
                 if !s.path.is_absolute() {
                     missing.push(s.path.clone());
                     continue;

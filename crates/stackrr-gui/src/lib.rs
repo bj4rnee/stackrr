@@ -22,6 +22,7 @@ mod session;
 mod settings;
 mod shortcuts;
 mod theme;
+mod update;
 mod view3d;
 mod viewer;
 #[cfg(windows)]

@@ -16,6 +16,7 @@ accepted = [
     "Unlicense",
     "OFL-1.1",
     "Ubuntu-font-1.0",
+    "CDLA-Permissive-2.0",
     # rawler still uses the deprecated SPDX name for LGPL-2.1-only
     "LGPL-2.1",
     "GPL-3.0-or-later",

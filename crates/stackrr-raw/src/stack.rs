@@ -85,7 +85,7 @@ pub fn align_raw(
     Ok((transforms, a.warnings))
 }
 
-/// 2×2 mean.
+/// 2x2 mean.
 fn half(d: &Plane16) -> Plane16 {
     let mut out = Plane16::new(d.w / 2, d.h / 2);
     for y in 0..out.h {

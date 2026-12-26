@@ -42,7 +42,7 @@ fn keep_native(rgb: &mut [f32], m: &[f32], w: usize, color: [usize; 4]) {
     });
 }
 
-/// Mean of the same-color samples in each 3×3 neighborhood, where `at(x, y)`.
+/// Mean of the same-color samples in each 3x3 neighborhood, where `at(x, y)`.
 fn bilinear(m: &[f32], w: usize, h: usize, color: [usize; 4], at: impl Fn(usize, usize) -> bool + Sync) -> Vec<f32> {
     let mut out = vec![0f32; w * h * 3];
     out.par_chunks_mut(w * 3).enumerate().for_each(|(y, row)| {
