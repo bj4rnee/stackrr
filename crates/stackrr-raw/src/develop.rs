@@ -23,6 +23,27 @@ fn fit(img: Image, max_side: Option<usize>) -> Image {
     }
 }
 
+/// Values above white fade to rawler's highlight color over this range. rawler switches at white,
+/// which turns saturated colors pale at a hard edge (without sensor clipping).
+/// A wider fade keeps more color but tints whites the sensor clipped.
+const HIGHLIGHT_FADE: f32 = 0.5; // 0.75 is also in ok range, 1 is too much
+
+/// Linear sRGB clipped to white. Same as rawler up to white and above the fade.
+#[inline]
+fn clip_highlights(p: &[f32; 3]) -> [f32; 3] {
+    let pale = clip_euclidean_norm_avg(p);
+    let max = p[0].max(p[1]).max(p[2]);
+    if !(max > 1.0 && max < 1.0 + HIGHLIGHT_FADE) {
+        return pale;
+    }
+    let t = (max - 1.0) / HIGHLIGHT_FADE;
+    let t = t * t * (3.0 - 2.0 * t);
+    std::array::from_fn(|i| {
+        let color = p[i].max(0.0) / max;
+        color + (pale[i] - color) * t
+    })
+}
+
 /// Default development (RCD demosaic of the white-balanced mosaic, camera matrix, default crop)
 /// in linear sRGB, sensor orientation, downscaled to `max_side` if given. Linear raws skip the
 /// demosaic, other layouts go through rawler's development.
@@ -34,15 +55,29 @@ pub fn develop_linear(raw: &RawImage, max_side: Option<usize>) -> Result<Image> 
         return Ok(fit(img, max_side));
     }
     use ProcessingStep::*;
-    let steps = [Rescale, Demosaic, FujiRotate, CropActiveArea, WhiteBalance, Calibrate, CropDefault];
+    let steps = [Rescale, Demosaic, FujiRotate, CropActiveArea, CropDefault];
     // rawler's development panics on layouts it can't demosaic
     let developed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| RawDevelop::new_with(&steps).develop_intermediate(raw)));
     let img = match developed.map_err(|_| anyhow!("the raw decoder can't develop this layout"))?? {
-        Intermediate::ThreeColor(px) => Image { w: px.dim().w, h: px.dim().h, c: 3, data: px.flatten() },
+        Intermediate::ThreeColor(px) => Image { w: px.dim().w, h: px.dim().h, c: 3, data: calibrate(raw, &px.data)? },
+        Intermediate::FourColor(px) => Image { w: px.dim().w, h: px.dim().h, c: 3, data: calibrate(raw, &px.data)? },
         Intermediate::Monochrome(px) => Image { w: px.dim().w, h: px.dim().h, c: 3, data: px.data.iter().flat_map(|&v| [v; 3]).collect() },
-        Intermediate::FourColor(_) => return Err(anyhow!("unsupported raw layout")),
     };
     Ok(fit(img, max_side))
+}
+
+/// White balance and camera matrix of demosaiced samples with three or four colors.
+fn calibrate<const N: usize>(raw: &RawImage, px: &[[f32; N]]) -> Result<Vec<f32>> {
+    let wb = if raw.wb_coeffs[0].is_nan() { [1.0; 4] } else { raw.wb_coeffs };
+    let m = camera_to_srgb(raw)?;
+    let mut out = vec![0.0; px.len() * 3];
+    out.par_chunks_mut(3 * 4096).zip(px.par_chunks(4096)).for_each(|(out, px)| {
+        for (o, p) in out.chunks_mut(3).zip(px) {
+            let srgb = std::array::from_fn(|i| (0..N).map(|c| m[i][c] * (p[c] * wb[c])).sum());
+            o.copy_from_slice(&clip_highlights(&srgb));
+        }
+    });
+    Ok(out)
 }
 
 /// Mosaic pixels around a region that its development needs. A sub-mosaic with this margin
@@ -50,8 +85,8 @@ pub fn develop_linear(raw: &RawImage, max_side: Option<usize>) -> Result<Image> 
 /// bilinear border.
 pub const DEVELOP_MARGIN: usize = 16;
 
-/// RCD on the white-balanced 2x2 Bayer mosaic, then the camera matrix and rawler's highlight
-/// clipping, cropped to the default crop. `None` for other layouts.
+/// RCD on the white-balanced 2x2 Bayer mosaic, then the camera matrix and highlight clipping,
+/// cropped to the default crop. `None` for other layouts.
 fn develop_bayer(raw: &RawImage) -> Result<Option<Image>> {
     let RawPhotometricInterpretation::Cfa(cfg) = &raw.photometric else {
         return Ok(None);
@@ -91,7 +126,7 @@ fn develop_bayer(raw: &RawImage) -> Result<Option<Image>> {
         for (o, p) in row.chunks_mut(3).zip(src.chunks(3)) {
             let cam = [p[0] * wmax, p[1] * wmax, p[2] * wmax];
             let srgb: [f32; 3] = std::array::from_fn(|i| m[i][0] * cam[0] + m[i][1] * cam[1] + m[i][2] * cam[2]);
-            o.copy_from_slice(&clip_euclidean_norm_avg(&srgb));
+            o.copy_from_slice(&clip_highlights(&srgb));
         }
     });
     Ok(Some(out))
@@ -149,7 +184,7 @@ fn develop_rgb(raw: &RawImage, max_side: Option<usize>) -> Result<Option<Image>>
             }
             let cam: [f32; 3] = std::array::from_fn(|c| cam[c] / n * wb[c]);
             let srgb: [f32; 3] = std::array::from_fn(|i| m[i][0] * cam[0] + m[i][1] * cam[1] + m[i][2] * cam[2]);
-            o.copy_from_slice(&clip_euclidean_norm_avg(&srgb));
+            o.copy_from_slice(&clip_highlights(&srgb));
         }
     });
     Ok(Some(out))
@@ -170,7 +205,8 @@ pub fn camera_look(raw: &RawFile) -> Look {
 /// Camera RGB to linear sRGB, as in the default development. An error for a color matrix that
 /// can't be inverted, which would turn every pixel into NaN.
 fn camera_to_srgb(raw: &RawImage) -> Result<[[f32; 4]; 3]> {
-    let order = [Illuminant::D65, Illuminant::A, Illuminant::D50, Illuminant::D55, Illuminant::D75, Illuminant::Daylight, Illuminant::Flash];
+    use Illuminant::*;
+    let order = [D65, A, B, C, D50, D55, D75, Daylight, Flash];
     let mut xyz2cam = [[0.0f32; 3]; 4];
     if let Some((illu, m)) = raw.color_matrix_find_first(order) {
         let m = match (illu, transform_1d::<3, 3>(&m)) {
@@ -236,7 +272,7 @@ pub fn develop_binned_linear(raw: &RawImage, max_side: Option<usize>) -> Result<
             }
             let cam: [f32; 3] = std::array::from_fn(|c| sum[c] / cnt[c].max(1.0) * wb[c]);
             let rgb: [f32; 3] = std::array::from_fn(|i| m[i][0] * cam[0] + m[i][1] * cam[1] + m[i][2] * cam[2]);
-            row[x * 3..x * 3 + 3].copy_from_slice(&clip_euclidean_norm_avg(&rgb));
+            row[x * 3..x * 3 + 3].copy_from_slice(&clip_highlights(&rgb));
         }
     });
     Ok(fit(out, max_side))
@@ -298,6 +334,54 @@ mod tests {
         let mut raw = testraw::linear(40, 30, neutral(40, 30, 0.25));
         raw.color_matrix.insert(Illuminant::D65, vec![0.0; 9]);
         assert!(develop_linear(&raw, None).is_err());
+    }
+
+    /// No jump at white and none at the end of the fade. Outside it the clip equals rawler's.
+    #[test]
+    fn highlights_fade_without_an_edge() {
+        let colors = [[1.0, 0.82, 0.04], [1.0, 0.1, 0.05], [0.3, 0.2, 1.0], [0.9, 0.4, 1.0], [1.0; 3], [1.0, 0.5, -0.1]];
+        for c in colors {
+            let at = |max: f32| c.map(|v| v * max);
+            for max in [0.2, 0.999, 1.0, 1.0 + HIGHLIGHT_FADE, 2.0, 5.0] {
+                assert_eq!(clip_highlights(&at(max)), clip_euclidean_norm_avg(&at(max)));
+            }
+            for k in 0..800 {
+                let (a, b) = (clip_highlights(&at(0.9 + k as f32 * 1e-3)), clip_highlights(&at(0.901 + k as f32 * 1e-3)));
+                assert!(a.iter().zip(b).all(|(a, b)| (a - b).abs() < 5e-3), "{c:?} at {}: {a:?} {b:?}", 0.9 + k as f32 * 1e-3);
+            }
+        }
+    }
+
+    /// Every layout ends in the same clip: Bayer, X-Trans through rawler's demosaic, linear raws and
+    /// the half-size development.
+    #[test]
+    fn every_layout_fades_highlights() {
+        let xtrans = "GGRGGBGGBGGRBRGRBGGGBGGRGGRGGBRBGBRG";
+        let color = [1.2f32, 1.0, 0.1];
+        let flat = |cfa: &[u8], n: usize| -> Vec<u16> {
+            let c = |x: usize, y: usize| "RGB".find(cfa[(y % n) * n + x % n] as char).unwrap();
+            (0..48 * 48).map(|i| (i % 48, i / 48)).map(|(x, y)| sample(color[c(x, y)], c(x, y))).collect()
+        };
+        let want = clip_highlights(&color);
+        assert!((want[2] - clip_euclidean_norm_avg(&color)[2]).abs() > 0.1);
+        // XYZ to linear sRGB: camera colors are sRGB
+        let matrix = vec![3.2404542, -1.5371385, -0.4985314, -0.969266, 1.8760108, 0.041556, 0.0556434, -0.2040259, 1.0572252];
+        let srgb = |mut raw: RawImage| {
+            raw.color_matrix.insert(Illuminant::D65, matrix.clone());
+            raw
+        };
+        let bayer = srgb(testraw::bayer(48, 48, flat(b"RGGB", 2)));
+        let linear = srgb(testraw::linear(48, 48, (0..48 * 48).flat_map(|_| [0, 1, 2].map(|c| sample(color[c], c))).collect()));
+        let images = [
+            develop_linear(&bayer, None).unwrap(),
+            develop_binned_linear(&bayer, None).unwrap(),
+            develop_linear(&linear, None).unwrap(),
+            develop_linear(&srgb(testraw::mosaic(48, 48, xtrans, flat(xtrans.as_bytes(), 6))), None).unwrap(),
+        ];
+        for (i, img) in images.iter().enumerate() {
+            let p = img.px(img.w / 2, img.h / 2);
+            assert!(p.iter().zip(want).all(|(a, b)| (a - b).abs() < 5e-3), "layout {i}: {p:?}, expected {want:?}");
+        }
     }
 
     #[test]

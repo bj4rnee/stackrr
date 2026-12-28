@@ -139,6 +139,32 @@ fn corrections_change_method_c() {
     assert!(interior_mae(&fixed.image, &sharp) < 0.1);
 }
 
+/// A gray bar in front of plain green, less sharp from frame to frame. Levels of a pyramid
+/// from different frames, which turns the bar magenta without the limit.
+#[test]
+fn method_c_does_not_tint_gray_detail() {
+    const SIZE: usize = 512;
+    let bar = 236..276;
+    let frame = |r: usize| {
+        let mut row: Vec<f32> = (0..SIZE).map(|x| if bar.contains(&x) { 1.0 } else { 0.0 }).collect();
+        for _ in 0..3 {
+            row = (0..SIZE).map(|x| (x..=x + 2 * r).map(|i| row[i.saturating_sub(r).min(SIZE - 1)]).sum::<f32>() / (2 * r + 1) as f32).collect();
+        }
+        let row: Vec<f32> = row.iter().flat_map(|m| [0.3, 0.55, 0.2].map(|green| green + m * (0.6 - green))).collect();
+        Frame::new(Image { w: SIZE, h: SIZE, c: 3, data: row.repeat(SIZE) }, 32)
+    };
+    let frames: Vec<Frame> = (0..6).map(|k| frame(2 * k)).collect();
+    let magenta = |fixes: Fixes| {
+        let p = Params { method: Method::C, fixes, align: None, auto_crop: false, ..Params::default() };
+        let out = stack(&MemSource(frames.clone()), &p, &()).unwrap().image;
+        let middle = &out.data[SIZE * SIZE / 2 * 3..][..SIZE * 3];
+        middle.chunks(3).map(|p| (p[0] + p[2]) / 2.0 - p[1]).skip(bar.start).take(bar.len()).fold(0.0, f32::max)
+    };
+    let (before, after) = (magenta(Fixes { c_color_limit: false, ..Fixes::default() }), magenta(Fixes::default()));
+    assert!(before > 0.01, "the scene shows no tint: {before}");
+    assert!(after < 0.05 * before, "magenta {before} without the limit, {after} with it");
+}
+
 #[test]
 fn cancellation_stops_the_stack() {
     struct Cancel;

@@ -6,6 +6,7 @@
 
 use crate::align::{self, AlignConfig, Aligner, Bounds, Limits, Rect, Transform};
 use crate::blur::blur;
+use crate::chroma::ColorRange;
 use crate::depth::{self, DepthAccum};
 use crate::energy;
 use crate::error::{Error, Result};
@@ -270,6 +271,7 @@ fn pyramid_select(src: &dyn FrameSource, p: &Params, progress: &dyn Progress) ->
     let mut depth = Plane16::new(0, 0);
     let mut base_sum: Option<Image> = None;
     let mut wrapped_total = 0usize;
+    let mut colors: Option<ColorRange> = None;
     let mut nc = 3;
 
     for k in 0..n {
@@ -284,9 +286,15 @@ fn pyramid_select(src: &dyn FrameSource, p: &Params, progress: &dyn Progress) ->
             accw = ld.iter().map(|&(w, h)| vec![0.0; w * h]).collect();
             let (dw, dh) = if levels > 1 { ld[1] } else { ld[0] };
             depth = Plane16::new(dw, dh);
+            colors = (!is_a && p.fixes.c_color_limit && nc == 3).then(|| ColorRange::new(w, h, pr.frame.encoding != Encoding::Plain));
         }
 
-        let lap = pyramid::laplacian_nd(aligned_frame(&pr, p.fixes.exact_8bit, p.warp_kernel), levels, Kernel::Gauss666, Kernel::Gauss666);
+        let img = aligned_frame(&pr, p.fixes.exact_8bit, p.warp_kernel);
+        if let Some(c) = &mut colors {
+            let (cw, ch) = ColorRange::dims(w, h);
+            c.add(&img, &coverage(&pr.full, 1, cw, ch, reg.area));
+        }
+        let lap = pyramid::laplacian_nd(img, levels, Kernel::Gauss666, Kernel::Gauss666);
         let wpyr = if is_a {
             let o = contrast_map(&pr.gray, p.radius, p.radius);
             let o = resize_to_u16(&o, w, h, Kernel::Triangle);
@@ -372,7 +380,10 @@ fn pyramid_select(src: &dyn FrameSource, p: &Params, progress: &dyn Progress) ->
     });
 
     progress.report(Stage::Finish, 0.95);
-    let image = pyramid::collapse_nd(acc, Kernel::Gauss666);
+    let mut image = pyramid::collapse_nd(acc, Kernel::Gauss666);
+    if let Some(c) = &colors {
+        c.limit(&mut image);
+    }
     let mut warnings = reg.warnings();
     if wrapped_total > 0 && !p.fixes.c_weights_clamp {
         warnings.push(Warning::WrappedWeights(wrapped_total));

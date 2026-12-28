@@ -21,6 +21,7 @@ jobs:
             targets: aarch64-apple-darwin, x86_64-apple-darwin
           # The oldest supported Ubuntu, for a binary that runs on older glibc versions too.
           - os: ubuntu-22.04
+          - os: ubuntu-22.04-arm
           - os: windows-latest
     runs-on: ${{ matrix.os }}
     steps:
@@ -53,7 +54,7 @@ jobs:
         run: sh scripts/package-release.sh
       - uses: actions/upload-artifact@v5
         with:
-          name: stackrr-${{ runner.os }}
+          name: stackrr-${{ runner.os }}-${{ runner.arch }}
           path: |
             dist/*.zip
             dist/*.tar.gz

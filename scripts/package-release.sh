@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds the release download for this platform into dist/:
 #   macOS    stackrr-macos.zip              stackrr.app and the command line tool, both universal
-#   Linux    stackrr-linux-x86_64.tar.gz    stackrr-gui and stackrr
+#   Linux    stackrr-linux-<arch>.tar.gz    stackrr-gui and stackrr, x86_64 or aarch64
 #   Windows  stackrr-windows-x86_64.zip     stackrr-gui.exe and stackrr.exe
 # Each with LICENSE.txt and THIRD-PARTY-LICENSES.txt.
 #

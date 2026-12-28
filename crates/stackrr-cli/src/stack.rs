@@ -27,8 +27,9 @@ enum MethodArg {
 #[derive(Clone, Copy, ValueEnum, PartialEq)]
 enum PresetArg {
     /// stackrr's corrections: rounded 8-bit output, exact 8-bit input, Method C with the mean of
-    /// all frames as base level and clamped weights, depth maps smoothed with a registered guide,
-    /// alignment refined below the search grid's steps, hot and dead pixels of raws fixed
+    /// all frames as base level, clamped weights and colors limited to those of the frames, depth
+    /// maps smoothed with a registered guide, alignment refined below the search grid's steps, hot
+    /// and dead pixels of raws fixed
     Default,
     /// The reference stacker's behavior without these corrections and with its alignment limits
     /// (no rotation), for regression checks

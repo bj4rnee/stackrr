@@ -42,7 +42,12 @@ pub fn linear(w: usize, h: usize, data: Vec<u16>) -> RawImage {
 
 /// An RGGB mosaic of `w`x`h` samples.
 pub fn bayer(w: usize, h: usize, data: Vec<u16>) -> RawImage {
-    let photometric = RawPhotometricInterpretation::Cfa(CFAConfig::new(&CFA::new("RGGB"), &PlaneColor::new("RGB")));
+    mosaic(w, h, "RGGB", data)
+}
+
+/// A mosaic of `w`x`h` samples with the pattern `cfa`.
+pub fn mosaic(w: usize, h: usize, cfa: &str, data: Vec<u16>) -> RawImage {
+    let photometric = RawPhotometricInterpretation::Cfa(CFAConfig::new(&CFA::new(cfa), &PlaneColor::new("RGB")));
     image(w, h, 1, photometric, data)
 }
 

@@ -51,6 +51,8 @@ pub struct Fixes {
     pub c_base_average: bool,
     /// Method C: clamp weights instead of letting them wrap at 65536.
     pub c_weights_clamp: bool,
+    /// Method C: colors of RGB results stay in the range the aligned frames have at each place.
+    pub c_color_limit: bool,
     /// A/C depth map smoothed with a guide of matching resolution.
     pub depth_guide_registered: bool,
     /// Round instead of truncate when writing 8-bit output.
@@ -64,7 +66,15 @@ pub struct Fixes {
 
 impl Default for Fixes {
     fn default() -> Self {
-        Self { c_base_average: true, c_weights_clamp: true, depth_guide_registered: true, round_8bit: true, exact_8bit: true, align_refine: true }
+        Self {
+            c_base_average: true,
+            c_weights_clamp: true,
+            c_color_limit: true,
+            depth_guide_registered: true,
+            round_8bit: true,
+            exact_8bit: true,
+            align_refine: true,
+        }
     }
 }
 
@@ -73,6 +83,7 @@ impl Fixes {
         Self {
             c_base_average: false,
             c_weights_clamp: false,
+            c_color_limit: false,
             depth_guide_registered: false,
             round_8bit: false,
             exact_8bit: false,
