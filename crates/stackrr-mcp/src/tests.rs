@@ -530,6 +530,38 @@ fn poisoned_handles_are_refused() {
     assert!(err.contains("close_stack"), "{err}");
 }
 
+/// A tool call that panics outside its job is answered with an error, and the server goes on.
+#[tokio::test]
+async fn a_panic_in_a_handler_is_answered() {
+    let root = std::env::temp_dir().join(format!("stackrr-mcp-panic-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let server = Server::new(Roots::only(&[&root], &[&root]), root.clone(), Decoder::default());
+    // every handler that uses the workspace panics on its poisoned lock
+    let ws = server.state.ws.clone();
+    let _ = std::thread::spawn(move || {
+        let _g = ws.lock().unwrap();
+        panic!("a handler fails while it holds the workspace");
+    })
+    .join();
+    let (a, b) = tokio::io::duplex(1 << 20);
+    tokio::spawn(async move {
+        if let Ok(s) = server.serve(a).await {
+            let _ = s.waiting().await;
+        }
+    });
+    let client = ().serve(b).await.unwrap();
+    let call = |tool: &'static str, args: Value| {
+        let request = CallToolRequestParams::new(tool).with_arguments(args.as_object().unwrap().clone());
+        tokio::time::timeout(std::time::Duration::from_secs(10), client.call_tool(request))
+    };
+    let panicked = call("close_stack", json!({ "stack": "s1" })).await;
+    let after = call("write_note", json!({ "dir": root, "name": "note.md", "markdown": "still here" })).await;
+    std::fs::remove_dir_all(&root).unwrap();
+    let err = panicked.expect("the panic left the call without an answer").unwrap_err();
+    assert!(matches!(&err, rmcp::ServiceError::McpError(e) if e.code == rmcp::model::ErrorCode::INTERNAL_ERROR), "{err:?}");
+    assert_ne!(after.expect("no answer after the panic").unwrap().is_error, Some(true));
+}
+
 #[tokio::test]
 async fn suggestions_find_lost_detail_and_paint_it_back() {
     let f = Fixture::new("suggest").await;

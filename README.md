@@ -143,7 +143,7 @@ The agent reads camera cards and the directories you name with `--allow`. It wri
 
 - **Read** JPEG, PNG, TIFF, HEIC and raw files from cameras with a 2x2 Bayer sensor. For raw decoding your camera needs to be on [this list](https://github.com/dnglab/dnglab#supported-cameras-and-file-formats)
 - **Mobile Phones** work with HEIC and JPEG photos and some raw formats (beta!)
-- **Adobe DNG Converter (optional)** can be turned on to increase the amout of supported cameras on macOS and Windows. This feature is not available on Linux
+- **Adobe DNG Converter (optional)** can be turned on to increase the amount of supported cameras on macOS and Windows. This feature is not available on Linux
 - **Not supported (yet)** are Fujifilm X-Trans, Sigma Foveon and monochrome sensors
 - **Tested with** the OM System OM-1, Nikon D5000 and Panasonic Lumix G9. Shooting something
   else? A [camera report](https://github.com/bj4rnee/stackrr/issues/new?template=camera_report.yml)
