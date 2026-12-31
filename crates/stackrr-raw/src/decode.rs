@@ -1,11 +1,14 @@
-use anyhow::{Context, Result, bail, ensure};
+use crate::adobe::Adobe;
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use rawler::decoders::{RawDecodeParams, RawMetadata, WellKnownIFD};
 use rawler::formats::tiff::{IFD, Value};
 use rawler::rawsource::RawSource;
 use rawler::tags::TiffCommonTag;
-use rawler::{RawImage, RawImageData};
-use stackrr_core::{Orientation, Rect};
+use rawler::{RawImage, RawImageData, RawlerError};
+use rayon::prelude::*;
+use stackrr_core::{Error, Orientation, Progress, Rect};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// A decoded raw file plus what the DNG writer copies from it.
 pub struct RawFile {
@@ -25,8 +28,130 @@ impl RawFile {
     }
 }
 
+/// A raw file rawler has no decoder for (also if Adobe DNG Converter failed on it). The file itself is
+/// fine as far as rawler reads it.
+#[derive(Debug)]
+pub struct Unsupported {
+    path: PathBuf,
+    what: String,
+    /// Whether `what` is about the converter.
+    converter: bool,
+}
+
+impl std::fmt::Display for Unsupported {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.path.display(), self.what)?;
+        if self.converter {
+            return Ok(());
+        }
+        write!(f, ". Convert it to DNG")?;
+        if cfg!(any(target_os = "macos", windows)) {
+            write!(f, ", or use the optional Adobe DNG Converter support")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for Unsupported {}
+
+/// Decodes raw files with rawler. With Adobe DNG Converter, raws rawler has no decoder for are
+/// converted to temporary DNGs and decoded from those. Clones share the DNGs.
+#[derive(Clone, Default)]
+pub struct Decoder {
+    pub(crate) adobe: Option<Arc<Adobe>>,
+}
+
+impl Decoder {
+    /// `custom` is the converter's path if it is not where its installer puts it.
+    pub fn with_adobe(custom: Option<PathBuf>) -> Self {
+        Self { adobe: Some(Arc::new(Adobe::new(custom))) }
+    }
+
+    pub fn decode(&self, path: &Path) -> Result<RawFile> {
+        match (decode(path), &self.adobe) {
+            (Err(e), Some(adobe)) if e.is::<Unsupported>() => {
+                decode_converted(path, adobe).map_err(|e| Unsupported { path: path.to_path_buf(), what: format!("{e:#}"), converter: true }.into())
+            }
+            (r, _) => r,
+        }
+    }
+
+    /// Converts the raws among `files` that need it, faster than one by one in [`Decoder::decode`].
+    /// Only a cancel is an error here, files that can't be converted fail in [`Decoder::decode`].
+    pub fn prepare(&self, files: &[PathBuf], progress: &dyn Progress) -> stackrr_core::Result<()> {
+        let Some(adobe) = &self.adobe else { return Ok(()) };
+        let needed = |f: &&PathBuf| !progress.is_canceled() && stackrr_io::is_raw_path(f) && is_unsupported(f);
+        let files: Vec<PathBuf> = files.par_iter().filter(needed).cloned().collect();
+        if progress.is_canceled() {
+            return Err(Error::Canceled);
+        }
+        adobe.prepare(&files, progress)
+    }
+
+    /// Stops a running conversion and deletes the temporary DNGs, as at exit. Raws that need the
+    /// converter fail from then on.
+    pub fn close(&self) {
+        if let Some(adobe) = &self.adobe {
+            adobe.close();
+        }
+    }
+}
+
+/// Decodes `path` with rawler alone.
 pub fn decode(path: &Path) -> Result<RawFile> {
-    guarded(path, || decode_file(path))
+    guarded(path, || decode_file(path, path))
+}
+
+/// Decodes the DNG `adobe` makes of `path`. Metadata comes from `path`, the DNG has the time of the
+/// conversion in it and other lens names.
+fn decode_converted(path: &Path, adobe: &Adobe) -> Result<RawFile> {
+    let dng = adobe.dng(path)?;
+    let mut file = guarded(path, || decode_file(&dng.path, path)).map_err(|e| {
+        let e = e.context("the DNG from Adobe DNG Converter can't be read");
+        adobe.reject(path, format!("{e:#}"));
+        e
+    })?;
+    let original = guarded(path, || {
+        let src = RawSource::new(path)?;
+        let (dec, params) = (rawler::get_decoder(&src)?, RawDecodeParams::default());
+        Ok((dec.raw_metadata(&src, &params)?, dec.xpacket(&src, &params).ok().flatten()))
+    });
+    match original {
+        Ok((metadata, xpacket)) => (file.metadata, file.xpacket) = (metadata, xpacket),
+        // a camera rawler doesn't know
+        Err(_) => (file.metadata.exif.modify_date, file.xpacket) = (None, None),
+    }
+    Ok(file)
+}
+
+/// Whether rawler refuses `path` as unsupported. Decodes no pixels.
+fn is_unsupported(path: &Path) -> bool {
+    let probe = || {
+        let src = RawSource::new(path)?;
+        ensure!(crate::kind::broken(src.buf()).is_none());
+        let refused = |e| refusal(path, src.buf(), e);
+        rawler::get_decoder(&src).map_err(refused)?.raw_image(&src, &RawDecodeParams::default(), true).map_err(refused)?;
+        Ok(())
+    };
+    guarded(path, probe).is_err_and(|e| e.is::<Unsupported>())
+}
+
+/// rawler's error `e` on `path` with the contents `buf`, as [`Unsupported`] if rawler lacks a decoder.
+fn refusal(path: &Path, buf: &[u8], e: RawlerError) -> anyhow::Error {
+    let what = match &e {
+        // what rawler says of a file it doesn't recognize at all
+        RawlerError::Unsupported { what, .. } if what == "No decoder found" => None,
+        RawlerError::Unsupported { what, make, model, .. } => Some(format!("this raw of {make} {model} isn't supported ({what})")),
+        RawlerError::DecoderFailed(m) if m.starts_with("NEF compression Some(HighEff") => {
+            Some("Nikon's High Efficiency compression isn't supported".to_string())
+        }
+        RawlerError::DecoderFailed(_) => None,
+    };
+    match what {
+        Some(_) if crate::kind::cut_short(buf) => anyhow!("{}: a broken file, it ends before its image data", path.display()),
+        Some(what) => Unsupported { path: path.to_path_buf(), what, converter: false }.into(),
+        None => anyhow::Error::from(e).context(path.display().to_string()),
+    }
 }
 
 /// Runs `decode` with its panics turned into errors: rawler panics on some broken files (an
@@ -107,14 +232,16 @@ fn lossless_jpeg_restarts(src: &RawSource, raw: &IFD) -> bool {
     src.subview(offset, len.min(4096)).is_ok_and(declares_restarts)
 }
 
-fn decode_file(path: &Path) -> Result<RawFile> {
-    let src = RawSource::new(path).with_context(|| format!("opening {}", path.display()))?;
+/// Decodes `file` as the raw `path`: itself, or a DNG made of it.
+fn decode_file(file: &Path, path: &Path) -> Result<RawFile> {
+    let src = RawSource::new(file).with_context(|| format!("opening {}", path.display()))?;
     let context = || path.display().to_string();
     if let Some(why) = crate::kind::broken(src.buf()) {
         bail!("{}: a broken file, {why}", path.display());
     }
-    let dec = rawler::get_decoder(&src).with_context(context)?;
-    let is_dng = crate::kind::has_dng_extension(path);
+    let refused = |e| refusal(path, src.buf(), e);
+    let dec = rawler::get_decoder(&src).map_err(refused)?;
+    let is_dng = crate::kind::has_dng_extension(file);
     if is_dng
         && let Ok(Some(raw)) = dec.ifd(WellKnownIFD::Raw)
         && lossless_jpeg_restarts(&src, &raw)
@@ -122,7 +249,7 @@ fn decode_file(path: &Path) -> Result<RawFile> {
         bail!("{}: the raw decoder can't read this DNG's compression yet (lossless JPEG with restart markers)", path.display());
     }
     let params = RawDecodeParams::default();
-    let mut image = dec.raw_image(&src, &params, false).with_context(context)?;
+    let mut image = dec.raw_image(&src, &params, false).map_err(refused)?;
     check(&image).with_context(|| format!("{}: a broken raw file", path.display()))?;
     image.active_area = inside(image.active_area, (0, 0, image.width, image.height));
     let active = image.active_area.map_or((0, 0, image.width, image.height), |r| (r.p.x, r.p.y, r.d.w, r.d.h));

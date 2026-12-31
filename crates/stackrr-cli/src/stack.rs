@@ -7,7 +7,7 @@ use stackrr_core::{Fixes, Image, Image16, Limits, Method, Params, Plane16, Prefe
 use stackrr_io::export::{write_animation, write_layers, write_model};
 use stackrr_io::transforms::{load_transforms, save_transforms};
 use stackrr_io::{SaveOptions, collect_inputs, is_raw_path, read_icc, read_metadata, save_gray16, save_image};
-use stackrr_raw::{DngOut, FileSource, FrameView, Look, RawMerge, RawStack, crop_rect, stack_raw};
+use stackrr_raw::{Decoder, DngOut, FileSource, FrameView, Look, RawMerge, RawStack, crop_rect, stack_raw};
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -143,6 +143,9 @@ pub struct Args {
     /// Raw stacks: what a .dng output holds
     #[arg(long, value_enum, default_value = "mosaic")]
     dng: DngArg,
+    /// Convert raws that are unsupported with the installed Adobe DNG Converter
+    #[arg(long, value_name = "PATH", num_args = 0..=1, require_equals = true, hide = cfg!(not(any(target_os = "macos", windows))))]
+    adobe_dng_converter: Option<Option<PathBuf>>,
     /// Frame warp kernel (default: cubic, lanczos3 for raw stacks)
     #[arg(long, value_enum)]
     warp_kernel: Option<KernelArg>,
@@ -305,16 +308,18 @@ pub fn run(a: Args) -> Result<()> {
     eprintln!("{n} frame{}, method {} R{} S{} F{}", if n == 1 { "" } else { "s" }, p.method.short(), p.radius, p.smoothing, p.feathering);
     let t0 = Instant::now();
     let progress = Report::new();
+    let decoder = a.adobe_dng_converter.clone().map_or_else(Decoder::default, Decoder::with_adobe);
+    decoder.prepare(&files, &progress)?;
     if raw {
-        run_raw(&a, files, p, &progress)?;
+        run_raw(&a, files, p, &decoder, &progress)?;
     } else {
         // linear DNGs develop to sRGB like other raws
         let (icc, look) = match n_raw {
             0 => (read_icc(&files[0]), Look::default()),
-            _ => (None, stackrr_raw::decode(&files[0]).map(|r| stackrr_raw::camera_look(&r)).unwrap_or_default()),
+            _ => (None, decoder.decode(&files[0]).map(|r| stackrr_raw::camera_look(&r)).unwrap_or_default()),
         };
         let metadata = read_metadata(&files[0]);
-        let out = stack(&Prefetch::new(FileSource::new(files.clone(), look), 3), &p, &progress)?;
+        let out = stack(&Prefetch::new(FileSource::new(files.clone(), look, decoder.clone()), 3), &p, &progress)?;
         report(&progress, out.crop, &out.warnings, &files);
         write_transforms(&a, &files, &out.transforms)?;
         let software = software();
@@ -325,13 +330,13 @@ pub fn run(a: Args) -> Result<()> {
             save_gray16(d, path)?;
         }
         let view = FrameView::Images { crop: out.crop.filter(|_| p.auto_crop), look };
-        export_frames(&a, &files, &view, &out.transforms, out.depth.as_ref(), &out.image, &p, &opts)?;
+        export_frames(&a, &files, &view, &out.transforms, out.depth.as_ref(), &out.image, &p, &opts, &decoder)?;
     }
     eprintln!("done in {:.1} s: {}", t0.elapsed().as_secs_f64(), a.output.display());
     Ok(())
 }
 
-fn run_raw(a: &Args, files: Vec<PathBuf>, mut p: Params, progress: &Report) -> Result<()> {
+fn run_raw(a: &Args, files: Vec<PathBuf>, mut p: Params, decoder: &Decoder, progress: &Report) -> Result<()> {
     let hot = !a.no_hot_pixels && a.preset != PresetArg::Reference;
     if a.warp_kernel.is_none() {
         p.warp_kernel = Kernel::Lanczos3;
@@ -341,7 +346,7 @@ fn run_raw(a: &Args, files: Vec<PathBuf>, mut p: Params, progress: &Report) -> R
         RawMergeArg::Demosaiced => RawMerge::Demosaiced,
         RawMergeArg::Planes => RawMerge::Planes,
     };
-    let s = stack_raw(files.clone(), &p, hot, merge, progress)?;
+    let s = stack_raw(files.clone(), &p, hot, merge, decoder, progress)?;
     report(progress, raw_area(&s), &s.warnings, &files);
     if !s.defects.is_empty() {
         eprintln!("  hot and dead pixels fixed: {}", s.defects.len());
@@ -369,7 +374,7 @@ fn run_raw(a: &Args, files: Vec<PathBuf>, mut p: Params, progress: &Report) -> R
     }
     if a.layers_out.is_some() || a.animation_out.is_some() || a.glb_out.is_some() {
         let view = FrameView::Raw { codec: &s.codec, defects: &s.defects, stacked: &s.raw, look, orientation: s.first.orientation() };
-        export_frames(a, &files, &view, &s.transforms, s.depth.as_ref(), &developed()?, &p, &opts)?;
+        export_frames(a, &files, &view, &s.transforms, s.depth.as_ref(), &developed()?, &p, &opts, decoder)?;
     }
     Ok(())
 }
@@ -385,9 +390,10 @@ fn export_frames(
     result: &Image,
     p: &Params,
     opts: &SaveOptions,
+    decoder: &Decoder,
 ) -> Result<()> {
     let n = files.len();
-    let frame = |k: usize| view.frame(&files[k], &transforms.get(k).copied().unwrap_or_else(Transform::zero));
+    let frame = |k: usize| view.frame(&files[k], &transforms.get(k).copied().unwrap_or_else(Transform::zero), decoder);
     if let Some(dir) = &a.layers_out {
         let mode = match a.layer_alpha {
             LayerAlphaArg::Opaque => LayerAlpha::Opaque,
@@ -403,7 +409,7 @@ fn export_frames(
     }
     if let Some(path) = &a.animation_out {
         if a.animation_unaligned {
-            write_animation(path, n, |k| view.frame(&files[k], &Transform::zero()), result, a.animation_side)?;
+            write_animation(path, n, |k| view.frame(&files[k], &Transform::zero(), decoder), result, a.animation_side)?;
         } else {
             write_animation(path, n, frame, result, a.animation_side)?;
         }

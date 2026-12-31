@@ -61,6 +61,7 @@ impl Reporter {
 impl Progress for Reporter {
     fn report(&self, stage: Stage, fraction: f32) {
         let what = match stage {
+            Stage::Convert => "converting raws",
             Stage::Analyze => "reading frames",
             Stage::Merge => "merging",
             Stage::Finish => "finishing",

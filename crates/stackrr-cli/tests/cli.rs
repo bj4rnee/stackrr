@@ -150,3 +150,48 @@ fn linear_dngs_stack_as_images() {
     assert!(!both.status.success() && String::from_utf8_lossy(&both.stderr).contains("can't be mixed"), "{both:?}");
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+/// Raws of a compression rawler refuses: an error without `--adobe-dng-converter`, a stack with it.
+/// The sources and their folder stay as they were and no temporary DNG is left.
+#[test]
+fn the_converter_needs_its_flag() {
+    use stackrr_raw::testraw;
+    let root = testraw::temp_dir("cli-adobe");
+    let (input, output, temp) = (root.join("Fotos \u{e4} he"), root.join("out"), root.join("temp"));
+    for d in [&input, &output, &temp] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    for k in 0..N {
+        let img = frame(k);
+        let v = |x: usize, y: usize| testraw::sample(img.data[(y * W + x) * 3].powf(2.2), y % 2 + x % 2);
+        let data = (0..W * H).map(|i| v(i % W, i / W)).collect();
+        testraw::high_efficiency(&input.join(format!("DSC {k}.NEF")), "convert", &testraw::bayer(W, H, data));
+    }
+    let bytes = |dir: &Path| files(dir).iter().map(|f| std::fs::read(dir.join(f)).unwrap()).collect::<Vec<_>>();
+    let before = bytes(&input);
+    let converter = testraw::fake_converter(&root);
+    let run = |flag: Option<&Path>, name: &str| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_stackrr"));
+        c.args([Path::new("stack"), &input, Path::new("-o"), &output.join(name)]);
+        c.args(flag.map(|p| format!("--adobe-dng-converter={}", p.display())));
+        // the temporary folder on Unix and Windows
+        let out = c.env("TMPDIR", &temp).env("TMP", &temp).env("TEMP", &temp).output().unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+
+    let (ok, said) = run(None, "off.dng");
+    assert!(!ok && said.contains("DSC 0.NEF: Nikon's High Efficiency compression isn't supported"), "{said}");
+    let (ok, said) = run(Some(&root.join("gone")), "gone.dng");
+    assert!(!ok && said.contains("DSC 0.NEF") && said.contains("Adobe DNG Converter wasn't found at"), "{said}");
+    assert!(testraw::converter_runs(&root).is_empty() && files(&output).is_empty());
+    assert!(files(&temp).is_empty() || files(&temp.join("stackrr-dng")) == ["lock"]);
+
+    let (ok, said) = run(Some(&converter), "on.dng");
+    assert!(ok, "{said}");
+    assert_eq!((files(&output), files(&temp.join("stackrr-dng"))), (vec!["on.dng".to_string()], vec!["lock".to_string()]));
+    assert_eq!(testraw::converter_runs(&root), ["DSC 0.NEF DSC 1.NEF DSC 2.NEF DSC 3.NEF"]);
+    let stacked = stackrr_raw::decode(&output.join("on.dng")).unwrap();
+    assert!(stacked.image.width <= W && stacked.image.width > W / 2);
+    assert_eq!(bytes(&input), before);
+    let _ = std::fs::remove_dir_all(&root);
+}

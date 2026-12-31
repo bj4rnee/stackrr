@@ -10,6 +10,10 @@ use std::path::{Path, PathBuf};
 const NEW_SUBFILE_TYPE: u16 = 254;
 const COMPRESSION: u16 = 259;
 const PHOTOMETRIC: u16 = 262;
+const STRIP_OFFSETS: u16 = 273;
+const STRIP_BYTE_COUNTS: u16 = 279;
+const TILE_OFFSETS: u16 = 324;
+const TILE_BYTE_COUNTS: u16 = 325;
 const SUB_IFDS: u16 = 330;
 const DNG_VERSION: u16 = 50706;
 
@@ -93,6 +97,17 @@ impl<R: Read + Seek> Tiff<R> {
         }
     }
 
+    /// All numbers of a SHORT or LONG entry, none where the file ends first.
+    fn numbers(&mut self, e: &Entry) -> Vec<u32> {
+        let size = match e.1 {
+            3 => 2,
+            4 => 4,
+            _ => return Vec::new(),
+        };
+        let at = if data_size(e) <= 4 { e.4 } else { self.int(&e.3) as u64 };
+        self.some_bytes(at, e.2 as usize * size).map(|b| b.chunks_exact(size).map(|v| self.int(v)).collect()).unwrap_or_default()
+    }
+
     /// The SubIFD offsets of an entry, at most 16.
     fn offsets(&mut self, e: &Entry) -> Vec<u32> {
         match (e.1, e.2) {
@@ -173,6 +188,35 @@ pub(crate) fn broken(buf: &[u8]) -> Option<&'static str> {
         next = after;
     }
     None
+}
+
+/// Whether a TIFF-based file ends before the image data it lists, as an incomplete copy does. For
+/// files [`broken`] accepts.
+pub(crate) fn cut_short(buf: &[u8]) -> bool {
+    let Some(mut t) = Tiff::open(std::io::Cursor::new(buf)) else { return false };
+    let mut next = t.first;
+    let mut seen = HashSet::new();
+    while next != 0 && seen.insert(next) {
+        let Some((entries, after)) = t.ifd(next) else { return true };
+        let subs: Vec<u32> = entries.iter().filter(|e| e.0 == SUB_IFDS).flat_map(|e| t.offsets(e)).collect();
+        let mut ifds = vec![entries];
+        for o in subs {
+            let Some((sub, _)) = t.ifd(o) else { return true };
+            ifds.push(sub);
+        }
+        for entries in ifds {
+            for (offsets, counts) in [(STRIP_OFFSETS, STRIP_BYTE_COUNTS), (TILE_OFFSETS, TILE_BYTE_COUNTS)] {
+                let mut list = |tag: u16| entries.iter().find(|e| e.0 == tag).map(|e| t.numbers(e)).unwrap_or_default();
+                let (offsets, counts) = (list(offsets), list(counts));
+                // Special case: Panasonic and Leica have u32::MAX here, their offset is in a tag of their own
+                if offsets.iter().zip(&counts).any(|(&o, &n)| o != u32::MAX && o as u64 + n as u64 > buf.len() as u64) {
+                    return true;
+                }
+            }
+        }
+        next = after;
+    }
+    false
 }
 
 /// PhotometricInterpretation of the raw data of a DNG, `None` for other files. The IFD is the one
@@ -336,6 +380,28 @@ mod tests {
         assert_eq!(broken(&ifd(2000, 9999, usize::MAX)), None);
         assert!(broken(&ifd(2000, 1500, usize::MAX)).is_some());
         assert!(broken(&ifd(60000, 1200, 10 + 12 * 1300)).is_some());
+    }
+
+    #[test]
+    fn incomplete_copies_are_cut_short() {
+        let dir = testraw::temp_dir("cut");
+        let p = dir.join("whole.dng");
+        testraw::write_dng(&p, &testraw::bayer(32, 24, vec![4000; 32 * 24]));
+        let d = std::fs::read(&p).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!cut_short(&d));
+        // the raw's strip in a SubIFD, 100 bytes at 1000
+        let raw: &[(u16, u32)] = &[(STRIP_OFFSETS, 1000), (STRIP_BYTE_COUNTS, 100)];
+        let mut f = tiff(&[&[(SUB_IFDS, SUB + 1)], raw]);
+        f.resize(1100, 0);
+        assert!(!cut_short(&f));
+        assert!(cut_short(&f[..1099]) && cut_short(&f[..27]));
+        // Panasonic RW2 and Leica RWL have no offset in the first entry
+        let mut f = tiff(&[&[(STRIP_OFFSETS, 1000), (STRIP_BYTE_COUNTS, 23_543_808)]]);
+        assert!(cut_short(&f));
+        f[18..22].fill(0xff);
+        assert!(!cut_short(&f));
+        assert!(!cut_short(b"not a TIFF"));
     }
 
     /// A chain of IFDs that comes back to its start is refused before rawler.

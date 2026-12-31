@@ -2,6 +2,8 @@ use crate::error::{Error, Result};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
+    /// Raws become temporary DNGs, before the operation itself.
+    Convert,
     Analyze,
     Merge,
     Finish,

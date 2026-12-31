@@ -1,5 +1,5 @@
 use crate::cfa::{CfaCodec, CfaSource, Defects, RawMerge, cfa_mosaic, full_to_plane, mosaic_scale, plane_to_full, rgb_planes};
-use crate::decode::{RawFile, crop_rect, decode};
+use crate::decode::{Decoder, RawFile, crop_rect};
 use crate::dng::stacked_raw;
 use crate::linear::linear_raw;
 use anyhow::Result;
@@ -33,9 +33,16 @@ pub struct RawStack {
 /// Stack raw files in the CFA domain. With `params.auto_crop` the crop area of the raw shrinks to
 /// the area covered by all frames. Known transforms in `params` are in plane coordinates. With
 /// `hot_pixels` the stack's hot and dead pixels are fixed.
-pub fn stack_raw(files: Vec<PathBuf>, params: &Params, hot_pixels: bool, merge: RawMerge, progress: &dyn Progress) -> Result<RawStack> {
-    let first = decode(&files[0])?;
-    let src = Prefetch::new(CfaSource::new(files, &first, hot_pixels, merge)?, 3);
+pub fn stack_raw(
+    files: Vec<PathBuf>,
+    params: &Params,
+    hot_pixels: bool,
+    merge: RawMerge,
+    decoder: &Decoder,
+    progress: &dyn Progress,
+) -> Result<RawStack> {
+    let first = decoder.decode(&files[0])?;
+    let src = Prefetch::new(CfaSource::new(files, &first, hot_pixels, merge, decoder)?, 3);
     let mut p = Params { auto_crop: false, ..params.clone() };
     let full = merge == RawMerge::Demosaiced;
     if full {
@@ -71,10 +78,11 @@ pub fn align_raw(
     params: &Params,
     hot_pixels: bool,
     merge: RawMerge,
+    decoder: &Decoder,
     progress: &dyn Progress,
 ) -> Result<(Vec<Transform>, Vec<Warning>)> {
-    let first = decode(&files[0])?;
-    let src = Prefetch::new(CfaSource::new(files, &first, hot_pixels, merge)?, 3);
+    let first = decoder.decode(&files[0])?;
+    let src = Prefetch::new(CfaSource::new(files, &first, hot_pixels, merge, decoder)?, 3);
     let mut p = Params { auto_crop: false, ..params.clone() };
     let full = merge == RawMerge::Demosaiced;
     if full {

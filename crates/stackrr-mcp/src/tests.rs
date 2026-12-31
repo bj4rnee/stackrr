@@ -8,6 +8,7 @@ use rmcp::service::RunningService;
 use rmcp::{RoleClient, ServiceExt};
 use serde_json::{Value, json};
 use stackrr_core::Image;
+use stackrr_raw::Decoder;
 use std::path::{Path, PathBuf};
 
 const W: usize = 256;
@@ -41,6 +42,11 @@ impl Fixture {
 
     /// A fixture that may also read `more`, such as the volumes folder `Roots::new` adds.
     async fn reading(name: &str, more: &[&Path]) -> Self {
+        Self::decoding(name, more, Decoder::default()).await
+    }
+
+    /// As [`Fixture::reading`], with the decoder the server's options set.
+    async fn decoding(name: &str, more: &[&Path], decoder: Decoder) -> Self {
         let root = std::env::temp_dir().join(format!("stackrr-mcp-{name}-{}", std::process::id()));
         let stack = root.join("Stacks").join("synthetic");
         std::fs::create_dir_all(&stack).unwrap();
@@ -55,7 +61,7 @@ impl Fixture {
         }
         let reads: Vec<&Path> = [root.as_path()].into_iter().chain(more.iter().copied()).collect();
         let roots = Roots::only(&reads, &[&root.join("out"), &root.join("Pictures")]);
-        let server = Server::new(roots, root.join("out"));
+        let server = Server::new(roots, root.join("out"), decoder);
         let (a, b) = tokio::io::duplex(1 << 20);
         tokio::spawn(async move {
             if let Ok(s) = server.serve(a).await {
@@ -740,4 +746,51 @@ async fn phone_files_stack_as_images() {
     let mixed = f.call("open_stack", json!({ "folder": dirs[2] })).await;
     let text = format!("{:?}", mixed.content);
     assert!(mixed.is_error == Some(true) && text.contains("can't be mixed"), "{text}");
+}
+
+/// Adobe DNG Converter is a choice of who starts the server: without its option nothing is
+/// converted, and no tool can turn it on. A project of such raws says why it doesn't open.
+#[tokio::test]
+async fn only_the_server_options_turn_the_converter_on() {
+    use stackrr_raw::testraw;
+    let lab = testraw::temp_dir("mcp-adobe");
+    let on = Fixture::decoding("adobe-on", &[], Decoder::with_adobe(Some(testraw::fake_converter(&lab)))).await;
+    let off = Fixture::reading("adobe-off", &[&on.root]).await;
+    let gone = Fixture::decoding("adobe-gone", &[&on.root], Decoder::with_adobe(Some(lab.join("gone")))).await;
+    let stack = on.root.join("Stacks").join("he");
+    std::fs::create_dir_all(&stack).unwrap();
+    for k in 0..N {
+        let img = frame(k);
+        let v = |x: usize, y: usize| (img.data[(y * W + x) * 3].powf(2.2), y % 2 + x % 2);
+        let data = (0..W * H).map(|i| v(i % W, i / W)).map(|(v, c)| testraw::sample(v, c)).collect();
+        testraw::high_efficiency(&stack.join(format!("DSC_{k}.NEF")), "convert", &testraw::bayer(W, H, data));
+    }
+    let refused = |r: CallToolResult, why: &str| {
+        let text = format!("{:?}", r.content);
+        assert!(r.is_error == Some(true) && text.contains("DSC_") && text.contains(why), "{text}");
+    };
+
+    let folder = json!({ "folder": on.path("Stacks/he") });
+    refused(off.call("open_stack", folder.clone()).await, "High Efficiency compression isn't supported");
+    refused(gone.call("open_stack", folder.clone()).await, "Adobe DNG Converter wasn't found");
+    let tools = serde_json::to_string(&off.client.list_all_tools().await.unwrap()).unwrap().to_lowercase();
+    assert!(tools.contains("open_stack") && !tools.contains("adobe") && !tools.contains("converter"));
+    assert!(testraw::converter_runs(&lab).is_empty());
+
+    on.ok("open_stack", folder).await;
+    on.ok("render", json!({ "stack": "s1", "settings": { "method": "b" } })).await;
+    let dir = on.path("Pictures/he");
+    on.ok("export", json!({ "output": "o1", "dir": dir, "name": "he", "parts": ["image", "project"] })).await;
+    assert_eq!(testraw::converter_runs(&lab), ["DSC_0.NEF DSC_1.NEF DSC_2.NEF DSC_3.NEF"]);
+    let project = PathBuf::from(format!("{dir}/he.stackrr"));
+    let bytes = std::fs::read(&project).unwrap();
+    assert!(String::from_utf8_lossy(&bytes).contains("DSC_0.NEF") && !String::from_utf8_lossy(&bytes).contains("stackrr-dng"));
+
+    refused(off.call("open_stack", json!({ "project": project })).await, "High Efficiency compression isn't supported");
+    refused(gone.call("open_stack", json!({ "project": project })).await, "Adobe DNG Converter wasn't found");
+    assert_eq!(std::fs::read(&project).unwrap(), bytes);
+    let (open, _) = on.ok("open_stack", json!({ "project": project })).await;
+    assert_eq!(open["project"]["outputs"].as_array().unwrap().len(), 1);
+    assert_eq!((testraw::converter_runs(&lab).len(), std::fs::read_dir(&stack).unwrap().count()), (1, N));
+    let _ = std::fs::remove_dir_all(&lab);
 }

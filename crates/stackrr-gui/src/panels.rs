@@ -138,7 +138,7 @@ fn sources(app: &mut App, ui: &mut Ui) {
     let ctx = ui.ctx().clone();
     let mut command = None;
     ui.horizontal(|ui| {
-        let (enabled, total) = app.session.as_ref().map(|s| (s.sources.iter().filter(|x| x.enabled).count(), s.sources.len())).unwrap_or_default();
+        let (enabled, total) = app.session.as_ref().map(|s| (s.sources.iter().filter(|x| x.checked()).count(), s.sources.len())).unwrap_or_default();
         ui.label(RichText::new(format!("SOURCES  {enabled}/{total}")).size(11.0).strong().color(theme::text_dim()));
         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
             let menu = icons::small_button(ui, Icon::Ellipsis, "Check or uncheck");
@@ -187,7 +187,10 @@ fn sources(app: &mut App, ui: &mut Ui) {
             let failed = matches!(src.state, SourceState::Failed(_));
             let check_rect = egui::Rect::from_min_size(inner.min, vec2(18.0, inner.height()));
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(check_rect).layout(egui::Layout::left_to_right(Align::Center)));
-            check(&mut child, &mut src.enabled, !failed, &src.name);
+            let mut checked = src.checked();
+            if check(&mut child, &mut checked, !failed, &src.name).changed() {
+                src.enabled = checked;
+            }
             let thumb_rect = egui::Rect::from_min_size(egui::pos2(check_rect.max.x + 8.0, inner.center().y - 18.0), vec2(48.0, 36.0));
             let painter = ui.painter().with_clip_rect(rect);
             match &src.state {
@@ -207,10 +210,10 @@ fn sources(app: &mut App, ui: &mut Ui) {
             let info = match &src.state {
                 SourceState::Ready(r) => format!("{}  |  {}\u{d7}{}  |  {}-bit", i + 1, r.size.0, r.size.1, r.bits),
                 SourceState::Loading => format!("{}  |  loading", i + 1),
-                SourceState::Failed(_) => format!("{}  |  cannot be read", i + 1),
+                SourceState::Failed(_) => format!("{}  |  unreadable", i + 1),
             };
             let x = thumb_rect.max.x + 10.0;
-            let color = if src.enabled { theme::text() } else { theme::text_dim() };
+            let color = if src.checked() { theme::text() } else { theme::text_dim() };
             let font = egui::FontId::proportional(13.5);
             let name = middle_ellipsis(&src.name, inner.max.x - x, |s| painter.layout_no_wrap(s.to_owned(), font.clone(), color).size().x);
             painter.text(egui::pos2(x, inner.center().y - 8.0), egui::Align2::LEFT_CENTER, &name, font, color);
@@ -728,7 +731,8 @@ pub fn save_frames(app: &mut App, id: usize, layers: Option<PathBuf>, animation:
     let Some(o) = app.outputs.iter().find(|o| o.id == id) else { return };
     let Some(d) = o.done() else { return };
     let icc = app.session.as_ref().and_then(|s| s.icc.clone());
-    let job = stackrr_app::export::FramesExport::new(&o.files, &o.settings, &d.result, &d.edits, d.raw.as_ref(), app.prefs.layer_alpha, icc);
+    let alpha = app.prefs.layer_alpha;
+    let job = stackrr_app::export::FramesExport::new(&o.files, &o.settings, &d.result, &d.edits, d.raw.as_ref(), alpha, icc, &app.jobs.decoder);
     let aligned = app.prefs.animation_aligned;
     let target = layers.clone().or_else(|| animation.clone()).unwrap_or_default();
     app.save(None, &target, move |progress| match (layers, animation) {

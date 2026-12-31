@@ -1,6 +1,5 @@
 use serde::{Deserialize, Serialize};
 pub use stackrr_app::settings::{ExportFormat, SortOrder, StackSettings};
-use stackrr_core::Limits;
 use stackrr_core::depth::LayerAlpha;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,7 +43,7 @@ const PREFS_VERSION: u32 = 2;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {
-    /// 0 for preferences saved before versions were stored.
+    /// 0 if the stored preferences have none.
     #[serde(default)]
     pub version: u32,
     pub preview_side: usize,
@@ -60,6 +59,10 @@ pub struct Prefs {
     pub animation_format: AnimationFormat,
     /// Animation frames aligned like output or as shot.
     pub animation_aligned: bool,
+    /// Raws stackrr doesnt support go through Adobe DNG Converter. Without effect on Linux (no setting).
+    pub adobe_converter: bool,
+    /// The converter if it is not where its installer puts it.
+    pub adobe_path: Option<std::path::PathBuf>,
     pub stack: StackSettings,
 }
 
@@ -79,55 +82,37 @@ impl Default for Prefs {
             layer_alpha: LayerAlpha::Pyramid,
             animation_format: AnimationFormat::WebP,
             animation_aligned: true,
+            adobe_converter: false,
+            adobe_path: None,
             stack: StackSettings::default(),
         }
     }
 }
 
+/// Whether there is an Adobe DNG Converter for this os.
+pub const HAS_CONVERTER: bool = cfg!(any(target_os = "macos", windows));
+
 impl Prefs {
-    /// Preferences saved by an older version with the defaults changed since.
-    pub fn migrate(&mut self) {
-        if self.version < 1 {
-            // 0.4: rotation is aligned by default, the 1200 px preview size is gone
-            if self.stack.limits.rotation == 0.0 {
-                self.stack.limits.rotation = Limits::default().rotation;
-            }
-            if self.preview_side == 1200 {
-                self.preview_side = 1800;
-            }
-        }
-        if self.version < 2 {
-            // after 0.4.0: scale up to 10 %, hot pixels found over the whole stack and fixed by default
-            if self.stack.limits.scale == 5.0 {
-                self.stack.limits.scale = Limits::default().scale;
-            }
-            self.stack.hot_pixels = true;
-        }
-        self.version = PREFS_VERSION;
+    /// Reads raws as set here.
+    pub fn decoder(&self) -> stackrr_raw::Decoder {
+        if self.adobe_converter && HAS_CONVERTER { stackrr_raw::Decoder::with_adobe(self.located().map(Into::into)) } else { Default::default() }
+    }
+
+    /// Adobe DNG Converter if it is installed. Only looked for while it is turned on.
+    pub fn converter(&self) -> Option<std::path::PathBuf> {
+        if self.adobe_converter && HAS_CONVERTER { stackrr_raw::adobe::find(self.located()) } else { None }
+    }
+
+    /// The chosen path, unless the converter was moved or removed since.
+    fn located(&self) -> Option<&std::path::Path> {
+        self.adobe_path.as_deref().filter(|p| p.exists())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn old_preferences_get_the_new_defaults() {
-        let mut old: Prefs = serde_json::from_str(
-            r#"{"preview_side": 1200, "stack": {"hot_pixels": false, "limits": {"horizontal": 3.0, "vertical": 3.0, "rotation": 0.0, "scale": 5.0, "brightness": true}}}"#,
-        )
-        .unwrap();
-        assert_eq!(old.version, 0);
-        old.migrate();
-        assert_eq!((old.stack.limits.rotation, old.stack.limits.scale, old.stack.hot_pixels, old.preview_side), (1.0, 10.0, true, 1800));
-        let mut chosen = Prefs::default();
-        chosen.stack.limits.rotation = 0.0;
-        chosen.stack.limits.scale = 5.0;
-        chosen.stack.hot_pixels = false;
-        chosen.preview_side = 800;
-        chosen.migrate();
-        assert_eq!((chosen.stack.limits.rotation, chosen.stack.limits.scale, chosen.stack.hot_pixels, chosen.preview_side), (0.0, 5.0, false, 800));
-    }
+    use stackrr_core::Limits;
 
     /// eframe's storage, in memory.
     #[derive(Default)]
@@ -149,14 +134,12 @@ mod tests {
         fn flush(&mut self) {}
     }
 
-    /// Preferences as the app reads them at start: RON from eframe's storage, then migrated.
+    /// Preferences as the app reads them at start: RON from eframe's storage.
     /// `None` where the app would fall back to the defaults.
     fn load(ron: &str) -> Option<Prefs> {
         let mut s = Stored::default();
         eframe::Storage::set_string(&mut s, eframe::APP_KEY, ron.into());
-        let mut p: Prefs = eframe::get_value(&s, eframe::APP_KEY)?;
-        p.migrate();
-        Some(p)
+        eframe::get_value(&s, eframe::APP_KEY)
     }
 
     /// The values of `p` that the tests compare, `StackSettings` aside.
@@ -179,6 +162,7 @@ mod tests {
         let p = load(&v054).expect("preferences of 0.5.4");
         assert_eq!(shown(&p), "2 2600 Stacked true false Some(\"/Volumes/Fotos/2026 M\u{e4}rz\") Png16 DngLinear 412.5 CaptureTime Regions");
         assert_eq!((p.animation_format, p.animation_aligned), (AnimationFormat::WebP, true));
+        assert!(!p.adobe_converter);
         let limits = Limits { horizontal: 8.5, vertical: 7.5, rotation: 0.0, scale: 5.0, brightness: false };
         let stack = StackSettings {
             method: stackrr_core::Method::D,
@@ -198,21 +182,5 @@ mod tests {
         eframe::set_value(&mut s, eframe::APP_KEY, &p);
         let again = load(&s.0[eframe::APP_KEY]).expect("preferences stored by this version");
         assert_eq!((shown(&again), &again.stack), (shown(&p), &p.stack));
-        // 0.1.0: no version, sort or layer transparency, two stack settings since removed. The keys are
-        // spelled as 0.1.0 stored them.
-        let v010 = concat!(
-            "(preview_side:1200,layout:Single,show_legacy:true,live:false,last_dir:None,format:Jpeg,raw_format:Tiff8,sources_height:250.0,",
-            "stack:(method:BLegacy,radius:5.0,smoothing:2.0,feathering:0.0,align:true,",
-            "limits:(horizontal:3.0,vertical:3.0,rotation:0.0,scale:5.0,brightness:true),auto_crop:true,",
-            "fixes:(a_weighted_average:true,a_contrast_unscaled:false,c_base_average:true,c_weights_clamp:true,luma_grey:false,",
-            "depth_full_range:true,depth_guide_registered:true,round_8bit:true,exact_8bit:true),hot_pixels:false,hot_threshold:0.4))"
-        );
-        let p = load(v010).expect("preferences of 0.1.0");
-        assert_eq!(shown(&p), "2 1800 Single true false None Jpeg Tiff8 250 Name Pyramid");
-        let migrated = Limits { horizontal: 3.0, vertical: 3.0, rotation: 1.0, scale: 10.0, brightness: true };
-        assert_eq!(
-            (p.stack.method, p.stack.radius, p.stack.smoothing, p.stack.feathering, p.stack.limits, p.stack.hot_pixels),
-            (stackrr_core::Method::BLegacy, 5.0, 2.0, 0.0, migrated, true)
-        );
     }
 }

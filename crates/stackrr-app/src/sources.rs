@@ -4,7 +4,7 @@
 use crate::raw_edit::RawEdit;
 use stackrr_core::resample::{Kernel, fit_within, resize_to};
 use stackrr_core::{Frame, FrameSource, Image, Image16, Rect, Transform};
-use stackrr_raw::{Defects, Look};
+use stackrr_raw::{Decoder, Defects, Look};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -76,9 +76,9 @@ pub struct Preview {
 }
 
 /// A source frame for the live preview, fitted within `side` pixels.
-pub fn load_preview(path: &Path, side: usize, look: &Look) -> anyhow::Result<Preview> {
+pub fn load_preview(path: &Path, side: usize, look: &Look, decoder: &Decoder) -> anyhow::Result<Preview> {
     if stackrr_io::is_raw_path(path) {
-        let raw = stackrr_raw::decode(path)?;
+        let raw = decoder.decode(path)?;
         let o = raw.orientation();
         let img = stackrr_raw::develop_binned(&raw.image, look, Some(side))?.oriented(o);
         let full = raw.image.crop_area.map(|r| (r.d.w, r.d.h)).unwrap_or((raw.image.width, raw.image.height));
@@ -131,15 +131,16 @@ pub fn aligned_source(
     crop: Option<Rect>,
     raw: Option<(&RawEdit, &Defects)>,
     look: &Look,
+    decoder: &Decoder,
 ) -> anyhow::Result<AlignedSource> {
     if let Some((edit, defects)) = raw {
-        let mut file = stackrr_raw::decode(path)?;
+        let mut file = decoder.decode(path)?;
         defects.fix(&mut file.image)?;
         let image = Image16::from_unit(&stackrr_raw::aligned_planes(&file.image, &edit.codec, transform)?);
         let developed = stackrr_raw::develop(&edit.raw(&image, &[(0, 0, image.w, image.h)])?, &edit.look, None)?;
         return Ok(AlignedSource { image, developed: Some(developed.oriented(edit.orientation)) });
     }
-    let f = stackrr_raw::load_frame(path, look)?;
+    let f = stackrr_raw::load_frame(path, look, decoder)?;
     let warped = stackrr_core::align::warp(&f.image, transform, Kernel::Cubic);
     let warped = match crop {
         Some(r) => warped.cropped(r),
@@ -151,17 +152,19 @@ pub fn aligned_source(
 /// Source frame `path` aligned onto an output like [`aligned_source`], but only the parts inside
 /// canvas rectangles `rects`, as shown (developed for raws). `origin` is the output's canvas
 /// position. Each part comes with the canvas rectangle it covers, `None` outside the output.
+#[allow(clippy::too_many_arguments)]
 pub fn aligned_regions(
     path: &Path,
     transform: &Transform,
     crop: Option<Rect>,
     raw: Option<(&RawEdit, &Defects)>,
     look: &Look,
+    decoder: &Decoder,
     origin: (i32, i32),
     rects: &[Rect],
 ) -> anyhow::Result<Vec<Option<(Image, Rect)>>> {
     if let Some((edit, defects)) = raw {
-        let mut file = stackrr_raw::decode(path)?;
+        let mut file = decoder.decode(path)?;
         defects.fix(&mut file.image)?;
         // only the planes under the rectangles, with the margin development reads around them
         let (pw, ph) = (file.image.width / 2, file.image.height / 2);
@@ -175,7 +178,7 @@ pub fn aligned_regions(
         }
         return Ok(rects.iter().map(|r| edit.develop_canvas(&planes, *r)).collect());
     }
-    let f = stackrr_raw::load_frame(path, look)?;
+    let f = stackrr_raw::load_frame(path, look, decoder)?;
     let warped = stackrr_core::align::warp(&f.image, transform, Kernel::Cubic);
     let warped = match crop {
         Some(r) => warped.cropped(r),

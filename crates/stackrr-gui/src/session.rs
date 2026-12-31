@@ -1,5 +1,5 @@
 use crate::display::{self, DisplayTransform};
-use crate::jobs::{Cancel, Loaded};
+use crate::jobs::{Cancel, Loaded, Unread};
 use crate::settings::{SortOrder, StackSettings};
 use crate::viewer::Layer;
 use eframe::egui::{ColorImage, Context, TextureHandle, TextureOptions, Vec2};
@@ -33,11 +33,17 @@ pub struct Source {
     pub key: usize,
     pub path: PathBuf,
     pub name: String,
+    /// Stays as it was for raws that need Adobe DNG Converter, see [`Source::checked`].
     pub enabled: bool,
     pub state: SourceState,
 }
 
 impl Source {
+    /// Whether it is checked and can be read.
+    pub fn checked(&self) -> bool {
+        self.enabled && !matches!(self.state, SourceState::Failed(_))
+    }
+
     pub fn ready(&self) -> Option<&Ready> {
         match &self.state {
             SourceState::Ready(r) => Some(r),
@@ -64,6 +70,8 @@ pub struct Session {
     pub cancel: Cancel,
     /// Counts loads of sources' previews, see [`Session::reload`].
     pub load: u64,
+    /// Fraction of the raws converted to DNGs, `None` when that is not running.
+    pub converting: Option<f32>,
     /// Position of the selected source in `sources`.
     pub selected: usize,
     /// Selection the sources list last scrolled to.
@@ -100,6 +108,7 @@ impl Session {
             display: DisplayTransform::default(),
             cancel: Cancel::default(),
             load: 0,
+            converting: None,
             selected: 0,
             scrolled_to: None,
             order,
@@ -138,6 +147,7 @@ impl Session {
         self.cancel.cancel();
         self.cancel = Cancel::default();
         self.load += 1;
+        self.converting = None;
         for s in &mut self.sources {
             s.state = SourceState::Loading;
         }
@@ -227,7 +237,8 @@ impl Session {
         self.enabled().into_iter().filter_map(|i| self.sources[i].ready().map(|r| r.preview.clone())).collect()
     }
 
-    pub fn install(&mut self, ctx: &Context, key: usize, result: Result<Box<Loaded>, String>) {
+    pub fn install(&mut self, ctx: &Context, key: usize, result: Result<Box<Loaded>, Unread>) {
+        self.converting = None;
         let Some(src) = self.sources.iter_mut().find(|s| s.key == key) else { return };
         src.state = match result {
             Ok(l) => {
@@ -248,8 +259,9 @@ impl Session {
                 }))
             }
             Err(e) => {
-                src.enabled = false;
-                SourceState::Failed(e)
+                // else a project saved without the converter would lose the checks
+                src.enabled &= e.unsupported;
+                SourceState::Failed(e.why)
             }
         };
         if !self.is_loading() {

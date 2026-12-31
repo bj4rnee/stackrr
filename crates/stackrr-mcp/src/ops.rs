@@ -17,6 +17,7 @@ use stackrr_app::stack::{PreviewOut, Stack};
 use stackrr_core::depth::LayerAlpha;
 use stackrr_core::metrics::{Agreement, Scores, SoleArea, luma};
 use stackrr_core::{Image, Rect, Transform, Warning};
+use stackrr_raw::Decoder;
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -179,6 +180,7 @@ pub fn open_stack(
     settings: Option<&SettingsArgs>,
     name: Option<&str>,
     side: Option<usize>,
+    decoder: &Decoder,
     p: &Reporter,
 ) -> Result<Opened> {
     let (files, project, default_order) = match from {
@@ -229,7 +231,7 @@ pub fn open_stack(
     let to_render = project.map(|(_, pr)| pr.outputs).unwrap_or_default();
     let loading = if to_render.is_empty() { 0.85 } else { 0.4 };
     p.task("Loading previews", 0.0, loading);
-    let mut stack = Stack::open(files, side, PreviewKind::Developed, &base, p)?;
+    let mut stack = Stack::open(files, side, PreviewKind::Developed, &base, decoder, p)?;
     p.task("Stacking a first preview", loading, loading + 0.1);
     let first = Some(included(stack.len(), &excluded)).filter(|f| f.len() >= 2).unwrap_or_else(|| (0..stack.len()).collect());
     let baseline = stack.preview(&base, &first, p)?;
@@ -241,7 +243,7 @@ pub fn open_stack(
         p.task(&format!("Rendering output {} of the project", i + 1), from, from + (0.9 - loading) / n);
         let transforms = Some(po.transforms).filter(|t| !t.is_empty());
         let mut out = stack.render_with(&po.settings, &po.frames, transforms, p)?;
-        out.replay(&po.strokes).context("painting the project's strokes")?;
+        out.replay(&po.strokes, decoder).context("painting the project's strokes")?;
         if let Some(path) = &project_path {
             out.mark_saved(path);
         }
@@ -832,7 +834,8 @@ pub fn export(
     for (i, &part) in parts.iter().enumerate() {
         let path = target(part);
         p.task(&format!("Writing {}", path.file_name().map(|f| f.to_string_lossy()).unwrap_or_default()), i as f32 / n, (i + 1) as f32 / n);
-        let frames_export = || FramesExport::new(&out.files, &out.settings, &out.result, &out.edits, out.raw.as_ref(), job.alpha, stack.icc.clone());
+        let frames_export =
+            || FramesExport::new(&out.files, &out.settings, &out.result, &out.edits, out.raw.as_ref(), job.alpha, stack.icc.clone(), &stack.decoder);
         match part {
             PartArg::Image => {
                 Export::new(job.format, &out.files, &out.settings, &out.result, &out.edits, out.raw.as_ref(), stack.icc.clone()).write(&path)?;
@@ -907,13 +910,13 @@ fn rect_json(r: Option<Rect>) -> Value {
 
 /// Any image file the server reads: whole (a raw as its embedded JPEG unless `develop`) or a region
 /// in its own pixels, developed.
-pub fn view_file(path: &Path, rect: Option<Rect>, zoom: usize, side: usize, develop: bool) -> Result<(Value, Picture)> {
+pub fn view_file(path: &Path, rect: Option<Rect>, zoom: usize, side: usize, develop: bool, decoder: &Decoder) -> Result<(Value, Picture)> {
     let raw = stackrr_io::is_raw_path(path);
     let embedded = if raw && rect.is_none() && !develop { load_embedded(path, side).ok().flatten() } else { None };
     let (img, size, how) = match embedded {
         Some(pv) => (pv.frame.image, pv.size, "the camera's embedded JPEG (regions develop the raw, which can be a few pixels smaller)"),
         None if raw => {
-            let file = stackrr_raw::decode(path)?;
+            let file = decoder.decode(path)?;
             let look = stackrr_raw::camera_look(&file);
             let o = file.orientation();
             let full = file.image.crop_area.map(|r| (r.d.w, r.d.h)).unwrap_or((file.image.width, file.image.height));
@@ -968,12 +971,12 @@ pub fn view_output(
     p.task(&format!("Aligning frame {k}"), 0.0, 1.0);
     let (picture, covered) = match rect {
         Some(r) => {
-            let parts = aligned_regions(&out.files[i], &t, out.result.crop, raw, &out.result.look, out.origin(), &[r])?;
+            let parts = aligned_regions(&out.files[i], &t, out.result.crop, raw, &out.result.look, &stack.decoder, out.origin(), &[r])?;
             let (img, at) = parts.into_iter().next().flatten().context("the rectangle misses the output")?;
             shown(&img, (at.x1, at.y1), Some(at), zoom, side)?
         }
         None => {
-            let src = aligned_source(&out.files[i], &t, out.result.crop, raw, &out.result.look)?;
+            let src = aligned_source(&out.files[i], &t, out.result.crop, raw, &out.result.look, &stack.decoder)?;
             let img = src.developed.unwrap_or_else(|| src.image.to_unit());
             (images::jpeg(&img, side)?, None)
         }

@@ -23,6 +23,7 @@ use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt, prompt_handler, tool, tool_handler, tool_router};
 use serde_json::{Value, json};
 use stackrr_app::settings::{ExportFormat, StackSettings};
+use stackrr_raw::Decoder;
 use state::Workspace;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -39,6 +40,9 @@ pub struct Args {
     /// Also write below this folder, repeatable. Writes go nowhere but here and --out
     #[arg(long = "write", value_name = "DIR")]
     write: Vec<PathBuf>,
+    /// Convert un supported raws with the installed Adobe DNG Converter.
+    #[arg(long, value_name = "PATH", num_args = 0..=1, require_equals = true, hide = cfg!(not(any(target_os = "macos", windows))))]
+    adobe_dng_converter: Option<Option<PathBuf>>,
 }
 
 /// Serve until the client closes the connection.
@@ -48,13 +52,16 @@ pub fn run(args: Args) -> Result<()> {
         None => std::env::home_dir().map(|h| h.join("Pictures").join("stackrr")).ok_or_else(|| anyhow::anyhow!("no home folder, pass --out"))?,
     };
     let roots = Roots::new(&args.allow, &args.write, &out)?;
+    let decoder = args.adobe_dng_converter.map_or_else(Decoder::default, Decoder::with_adobe);
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    let used = decoder.clone();
     let served = runtime.block_on(async move {
-        let server = Server::new(roots, out);
+        let server = Server::new(roots, out, used);
         let service = server.serve(rmcp::transport::stdio()).await?;
         service.waiting().await?;
         Ok(())
     });
+    decoder.close();
     // jobs stop at their next frame once the client is gone. One stuck in a read or in a decoder
     // must not keep the process alive.
     runtime.shutdown_timeout(std::time::Duration::from_secs(10));
@@ -87,6 +94,8 @@ Camera cards are read only. Reads go only to camera cards and the folders the se
 struct State {
     roots: Roots,
     out: PathBuf,
+    /// Reads the raws. Only the server's options turn Adobe DNG Converter on, no tool does.
+    decoder: Decoder,
     /// One heavy job at a time: stacking uses every core.
     heavy: Semaphore,
     ws: Arc<Mutex<Workspace>>,
@@ -132,8 +141,8 @@ macro_rules! tried {
 
 #[tool_router]
 impl Server {
-    fn new(roots: Roots, out: PathBuf) -> Self {
-        let state = State { roots, out, heavy: Semaphore::new(1), ws: Arc::new(Mutex::new(Workspace::default())) };
+    fn new(roots: Roots, out: PathBuf, decoder: Decoder) -> Self {
+        let state = State { roots, out, decoder, heavy: Semaphore::new(1), ws: Arc::new(Mutex::new(Workspace::default())) };
         Self { tool_router: Self::tool_router(), prompt_router: Self::prompt_router(), state: Arc::new(state) }
     }
 
@@ -164,7 +173,7 @@ impl Server {
         let (order, reverse, settings) = (a.order, a.reverse.unwrap_or(false), a.settings.clone());
         let opened = tried!(
             progress::run_heavy(&self.state.heavy, &ctx, move |p| {
-                ops::open_stack(&st.roots, from, order, reverse, settings.as_ref(), name.as_deref(), side, p)
+                ops::open_stack(&st.roots, from, order, reverse, settings.as_ref(), name.as_deref(), side, &st.decoder, p)
             })
             .await
         );
@@ -363,7 +372,8 @@ impl Server {
                 }
                 let path = tried!(self.state.roots.readable(Path::new(f)));
                 let develop = a.develop.unwrap_or(false);
-                tried!(progress::run_heavy(&self.state.heavy, &ctx, move |_| ops::view_file(&path, rect, zoom, side, develop)).await)
+                let decoder = self.state.decoder.clone();
+                tried!(progress::run_heavy(&self.state.heavy, &ctx, move |_| ops::view_file(&path, rect, zoom, side, develop, &decoder)).await)
             }
             (None, Some(o)) => {
                 let (stack, output) = {
@@ -741,7 +751,8 @@ impl Server {
             Some(ids) => tried!(ids.iter().map(|g| card::parse_group(&card, g)).collect::<anyhow::Result<Vec<_>>>()),
             None => (0..card.grouping.groups.len()).collect(),
         };
-        let json = tried!(progress::run_heavy(&self.state.heavy, &ctx, move |p| card::check_groups(&card, &groups, p)).await);
+        let decoder = self.state.decoder.clone();
+        let json = tried!(progress::run_heavy(&self.state.heavy, &ctx, move |p| card::check_groups(&card, &groups, &decoder, p)).await);
         Ok(result(json, Vec::new()))
     }
 

@@ -9,6 +9,7 @@ use crate::settings::StackSettings;
 use crate::sources::aligned_source;
 use stackrr_core::depth::frame_code;
 use stackrr_core::{Image, Image16, Rect};
+use stackrr_raw::Decoder;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -96,7 +97,7 @@ impl Output {
 
     /// Align frames `ks` (positions in `frames`) onto the output so copy-source strokes can paint
     /// from them. Frames loaded before are kept.
-    pub fn load_sources(&mut self, ks: &[usize]) -> anyhow::Result<()> {
+    pub fn load_sources(&mut self, ks: &[usize], decoder: &Decoder) -> anyhow::Result<()> {
         let defects = self.result.raw.as_ref().map(|r| r.defects.clone()).unwrap_or_default();
         for &k in ks {
             if self.edits.sources.contains_key(&k) {
@@ -105,16 +106,16 @@ impl Output {
             let (Some(path), Some(t)) = (self.files.get(k), self.result.transforms.get(k)) else {
                 anyhow::bail!("frame {k} is not part of this output");
             };
-            let src = aligned_source(path, t, self.result.crop, self.raw.as_deref().map(|r| (r, &defects)), &self.result.look)?;
+            let src = aligned_source(path, t, self.result.crop, self.raw.as_deref().map(|r| (r, &defects)), &self.result.look, decoder)?;
             self.edits.sources.insert(k, Arc::new(src.image));
         }
         Ok(())
     }
 
     /// Paint recorded strokes, as when a project opens: their source frames are aligned first.
-    pub fn replay(&mut self, records: &[StrokeRecord]) -> anyhow::Result<()> {
+    pub fn replay(&mut self, records: &[StrokeRecord], decoder: &Decoder) -> anyhow::Result<()> {
         let needed: Vec<usize> = records.iter().filter(|r| r.tool.uses_source()).filter_map(|r| r.frame).collect();
-        self.load_sources(&needed)?;
+        self.load_sources(&needed, decoder)?;
         let (method, n, raw) = (self.settings.method, self.frames.len(), self.raw.clone());
         self.edits.replay(records, |k| frame_code(method, k, n), |img| raw.as_ref().map(|r| r.rgb(img)));
         Ok(())

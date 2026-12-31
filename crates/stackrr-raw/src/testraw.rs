@@ -95,3 +95,63 @@ pub fn temp_dir(name: &str) -> PathBuf {
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
+
+/// A NEF of a Nikon Z 8 (rawler refuses for HE compression), with `data` as its raw data.
+pub fn nikon_he(data: &[u8]) -> Vec<u8> {
+    fn ifd(entries: &[(u16, u16, u32, u32)]) -> Vec<u8> {
+        let mut v = (entries.len() as u16).to_le_bytes().to_vec();
+        for &(tag, typ, count, value) in entries {
+            v.extend([tag.to_le_bytes(), typ.to_le_bytes()].concat());
+            v.extend([count.to_le_bytes(), value.to_le_bytes()].concat());
+        }
+        v.extend([0; 4]);
+        v
+    }
+    const HEADER: &[u8] = b"II*\0\x08\0\0\0";
+    let (make, model) = (b"NIKON CORPORATION\0", b"NIKON Z 8\0");
+    // compression mode 13 at byte 10 of tag 0x51
+    let note = [b"Nikon\0\x02\x11\0\0", HEADER, &ifd(&[(0x51, 7, 12, 8 + 18)]), &[0; 10], &[13, 0]].concat();
+    let make_at = 8 + 2 + 10 * 12 + 4;
+    let model_at = make_at + make.len() as u32;
+    let exif_at = model_at + model.len() as u32;
+    let note_at = exif_at + 18;
+    let data_at = note_at + note.len() as u32;
+    let root = ifd(&[
+        (256, 4, 1, 32),
+        (257, 4, 1, 24),
+        (258, 3, 1, 14),
+        (259, 3, 1, 34713),
+        (271, 2, make.len() as u32, make_at),
+        (272, 2, model.len() as u32, model_at),
+        (273, 4, 1, data_at),
+        (279, 4, 1, data.len() as u32),
+        (0x828e, 1, 4, u32::from_le_bytes([0, 1, 1, 2])),
+        (34665, 4, 1, exif_at),
+    ]);
+    [HEADER, &root, make, model, &ifd(&[(37500, 7, note.len() as u32, note_at)]), &note, data].concat()
+}
+
+/// A raw at `path` that only the fake converter can read. It does `mode` with it, see
+/// `examples/fake_converter.rs` and gets `image` as the DNG.
+pub fn high_efficiency(path: &Path, mode: &str, image: &RawImage) {
+    let dng = path.with_extension("tmp.dng");
+    write_dng(&dng, image);
+    std::fs::write(path, nikon_he(&[format!("#fake {mode}\n").as_bytes(), &std::fs::read(&dng).unwrap()].concat())).unwrap();
+    std::fs::remove_file(&dng).unwrap();
+}
+
+/// The fake converter in `dir`, where it lists its runs in `runs.txt`. `cargo test --workspace`
+/// builds it as an example of this crate.
+pub fn fake_converter(dir: &Path) -> PathBuf {
+    let name = format!("fake_converter{}", std::env::consts::EXE_SUFFIX);
+    let test = std::env::current_exe().unwrap();
+    let built = test.ancestors().map(|a| a.join("examples").join(&name)).find(|p| p.is_file());
+    let path = dir.join(&name);
+    std::fs::copy(built.expect("the fake converter, build it with cargo test --workspace"), &path).unwrap();
+    path
+}
+
+/// The runs of the fake converter in `dir`, the names of their files.
+pub fn converter_runs(dir: &Path) -> Vec<String> {
+    std::fs::read_to_string(dir.join("runs.txt")).unwrap_or_default().lines().map(String::from).collect()
+}

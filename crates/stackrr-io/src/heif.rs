@@ -134,9 +134,7 @@ mod tests {
     }
 
     fn temp(name: &str, bytes: &[u8]) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("stackrr-heif-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let p = dir.join(name);
+        let p = std::env::temp_dir().join(format!("stackrr-heif-test-{}-{name}", std::process::id()));
         std::fs::write(&p, bytes).unwrap();
         p
     }

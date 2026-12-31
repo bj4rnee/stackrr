@@ -9,7 +9,7 @@ use anyhow::{Result, bail};
 use stackrr_core::depth::LayerAlpha;
 use stackrr_core::resample::{Kernel, resize_to_u16};
 use stackrr_core::{Image, Image16, Method, Plane16, Rect, Transform};
-use stackrr_raw::{Defects, Look, RawFile};
+use stackrr_raw::{Decoder, Defects, Look, RawFile};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -185,6 +185,7 @@ pub struct FramesExport {
     depth: Option<Plane16>,
     icc: Option<Vec<u8>>,
     stem: String,
+    decoder: Decoder,
 }
 
 impl FramesExport {
@@ -198,6 +199,7 @@ impl FramesExport {
         raw: Option<&Arc<RawEdit>>,
         mode: LayerAlpha,
         icc: Option<Vec<u8>>,
+        decoder: &Decoder,
     ) -> Self {
         let frames_raw = result.raw.as_ref().zip(raw.cloned()).map(|(r, edit)| FramesRaw {
             stacked: r.stacked.clone(),
@@ -225,6 +227,7 @@ impl FramesExport {
             shown,
             depth: shown_depth(edits, raw.map(|r| &**r)),
             stem,
+            decoder: decoder.clone(),
         }
     }
 
@@ -269,7 +272,7 @@ impl FramesExport {
         let aligned = !matches!(target, Target::Animation(_, false));
         let frame = |k: usize| {
             let t = self.transforms.get(k).copied().filter(|_| aligned).unwrap_or_else(Transform::zero);
-            let f = view.frame(&self.files[k], &t);
+            let f = view.frame(&self.files[k], &t, &self.decoder);
             progress((done.fetch_add(1, Ordering::Relaxed) + 1) as f32 / (n + 1) as f32);
             f
         };

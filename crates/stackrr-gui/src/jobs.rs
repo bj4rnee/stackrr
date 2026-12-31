@@ -5,7 +5,7 @@ use eframe::egui::{ColorImage, Context};
 pub use stackrr_app::sources::ArcSource;
 use stackrr_core::resample::Kernel;
 use stackrr_core::{Frame, Image, Params, Plane16, Progress, Rect, Stage, Transform, Warning, stack};
-use stackrr_raw::{Defects, Look};
+use stackrr_raw::{Decoder, Defects, Look};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -68,7 +68,13 @@ pub enum Msg {
         /// results of older loads are dropped.
         load: u64,
         key: usize,
-        result: Result<Box<Loaded>, String>,
+        result: Result<Box<Loaded>, Unread>,
+    },
+    /// Fraction of the raws of a load converted to DNGs.
+    Converting {
+        session: u64,
+        load: u64,
+        fraction: f32,
     },
     /// Rendering of the raws of a session, fitted to the first raw's camera JPEG.
     Look {
@@ -148,10 +154,13 @@ pub struct RenderJob {
     pub hot_pixels: bool,
     pub raw_merge: stackrr_raw::RawMerge,
     pub icc: Option<Vec<u8>>,
+    pub decoder: Decoder,
     pub cancel: Cancel,
 }
 
 pub struct Jobs {
+    /// Reads the raws of all jobs.
+    pub decoder: Decoder,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
     ctx: Context,
@@ -181,6 +190,33 @@ impl Progress for RenderProgress {
     }
 }
 
+/// Why a source can't be read.
+pub struct Unread {
+    pub why: String,
+    /// A raw that needs Adobe DNG Converter.
+    pub unsupported: bool,
+}
+
+/// Progress of the conversion before a load.
+struct LoadProgress<'a> {
+    session: u64,
+    load: u64,
+    tx: Sender<Msg>,
+    ctx: Context,
+    cancel: &'a Cancel,
+}
+
+impl Progress for LoadProgress<'_> {
+    fn report(&self, _: Stage, fraction: f32) {
+        let _ = self.tx.send(Msg::Converting { session: self.session, load: self.load, fraction });
+        self.ctx.request_repaint();
+    }
+
+    fn is_canceled(&self) -> bool {
+        self.cancel.is_canceled()
+    }
+}
+
 impl Progress for Cancel {
     fn is_canceled(&self) -> bool {
         Cancel::is_canceled(self)
@@ -190,7 +226,7 @@ impl Progress for Cancel {
 const THUMB_SIDE: usize = 160;
 
 impl Jobs {
-    pub fn new(ctx: Context) -> Self {
+    pub fn new(ctx: Context, decoder: Decoder) -> Self {
         let (tx, rx) = channel();
         let (renders, queue) = channel::<RenderJob>();
         let (wtx, wctx) = (tx.clone(), ctx.clone());
@@ -206,7 +242,7 @@ impl Jobs {
                 }
             })
             .expect("render thread");
-        Self { tx, rx, ctx, renders }
+        Self { decoder, tx, rx, ctx, renders }
     }
 
     pub fn poll(&self) -> Vec<Msg> {
@@ -227,13 +263,16 @@ impl Jobs {
     /// Load sources in background. `files` is indexed by source key. A `look` measured by an
     /// earlier load saves decoding the first raw again.
     pub fn load(&self, session: u64, load: u64, files: Vec<PathBuf>, preview_side: usize, look: Option<Look>, cancel: Cancel) {
-        let ctx = self.ctx.clone();
+        let (ctx, decoder) = (self.ctx.clone(), self.decoder.clone());
         self.spawn("load", move |tx| {
             use rayon::prelude::*;
+            if decoder.prepare(&files, &LoadProgress { session, load, tx: tx.clone(), ctx: ctx.clone(), cancel: &cancel }).is_err() {
+                return;
+            }
             let look = match (look, files.first().filter(|f| stackrr_io::is_raw_path(f))) {
                 (Some(look), _) => look,
                 (None, Some(f)) => {
-                    let look = stackrr_raw::decode(f).map(|r| stackrr_raw::camera_look(&r)).unwrap_or_default();
+                    let look = decoder.decode(f).map(|r| stackrr_raw::camera_look(&r)).unwrap_or_default();
                     let _ = tx.send(Msg::Look { session, look });
                     look
                 }
@@ -243,7 +282,8 @@ impl Jobs {
                 if cancel.is_canceled() {
                     return;
                 }
-                let result = load_source(path, preview_side, &look).map(Box::new).map_err(|e| format!("{e:#}"));
+                let result = load_source(path, preview_side, &look, &decoder).map(Box::new);
+                let result = result.map_err(|e| Unread { why: format!("{e:#}"), unsupported: e.is::<stackrr_raw::Unsupported>() });
                 let _ = tx.send(Msg::Loaded { session, load, key, result });
                 ctx.request_repaint();
             });
@@ -332,9 +372,10 @@ impl Jobs {
         raw: Option<(Arc<RawEdit>, Defects)>,
         look: Look,
     ) {
+        let decoder = self.decoder.clone();
         self.spawn("align", move |tx| {
             let result = (|| -> anyhow::Result<Box<AlignedSource>> {
-                let a = stackrr_app::sources::aligned_source(&path, &transform, crop, raw.as_ref().map(|(e, d)| (&**e, d)), &look)?;
+                let a = stackrr_app::sources::aligned_source(&path, &transform, crop, raw.as_ref().map(|(e, d)| (&**e, d)), &look, &decoder)?;
                 let shown = match &a.developed {
                     Some(developed) => display::color_image(developed, &DisplayTransform::default()),
                     None => display::color_image16(&a.image, &display),
@@ -346,10 +387,11 @@ impl Jobs {
     }
 
     pub fn load_full(&self, session: u64, key: usize, path: PathBuf, display: DisplayTransform, look: Look) {
+        let decoder = self.decoder.clone();
         self.spawn("full", move |tx| {
             let result = (|| -> anyhow::Result<Vec<ColorImage>> {
                 let rgb = if stackrr_io::is_raw_path(&path) {
-                    let raw = stackrr_raw::decode(&path)?;
+                    let raw = decoder.decode(&path)?;
                     let img = stackrr_raw::develop(&raw.image, &look, None)?.oriented(raw.orientation());
                     display::color_image(&img, &DisplayTransform::default())
                 } else {
@@ -387,9 +429,9 @@ pub fn free_later(x: impl Send + 'static) {
     });
 }
 
-fn load_source(path: &std::path::Path, preview_side: usize, look: &Look) -> anyhow::Result<Loaded> {
+fn load_source(path: &std::path::Path, preview_side: usize, look: &Look, decoder: &Decoder) -> anyhow::Result<Loaded> {
     use stackrr_core::resample::{fit_within, resize_to};
-    let p = stackrr_app::sources::load_preview(path, preview_side, look)?;
+    let p = stackrr_app::sources::load_preview(path, preview_side, look, decoder)?;
     let transform = if stackrr_io::is_raw_path(path) { DisplayTransform::default() } else { DisplayTransform::from_icc(p.icc.as_deref()) };
     let (tw, th) = fit_within(p.frame.image.w, p.frame.image.h, THUMB_SIDE);
     let thumb = display::color_image(&resize_to(&p.frame.image, tw, th, Kernel::Triangle), &transform);
@@ -405,6 +447,7 @@ fn render(job: RenderJob, tx: &Sender<Msg>, ctx: &Context) -> Result<Box<Rendere
         params: job.params,
         hot_pixels: job.hot_pixels,
         raw_merge: job.raw_merge,
+        decoder: job.decoder,
     };
     let result = stackrr_app::render::render(&app_job, &progress).map_err(|e| format!("{e:#}"))?;
     // raw results are developed to sRGB, color results keep the sources' profile

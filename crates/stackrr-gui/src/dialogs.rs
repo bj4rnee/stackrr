@@ -20,6 +20,8 @@ pub enum Purpose {
     SaveView,
     /// 3D relief as a GLB model.
     SaveModel,
+    /// Adobe DNG Converter, where stackrr doesn't find it.
+    LocateConverter,
 }
 
 pub struct Request {
@@ -36,6 +38,10 @@ impl Request {
                 Some(("Images and raws".to_string(), exts.map(|e| e.to_string()).collect()))
             }
             Purpose::OpenProject => Some(("stackrr project".to_string(), vec![stackrr_app::project::EXTENSION.to_string()])),
+            Purpose::LocateConverter => {
+                let extension = if cfg!(target_os = "macos") { "app" } else { "exe" };
+                Some(("Adobe DNG Converter".to_string(), vec![extension.to_string()]))
+            }
             _ => None,
         };
         Self { purpose, file_name: None, filter }
@@ -70,6 +76,8 @@ impl Dialogs {
     pub fn show<W: HasWindowHandle + HasDisplayHandle>(&mut self, ctx: &Context, parent: &W, dir: Option<&Path>) {
         let Some(r) = self.request.take() else { return };
         let mut d = AsyncFileDialog::new().set_parent(parent);
+        let applications = Path::new("/Applications");
+        let dir = if cfg!(target_os = "macos") && r.purpose == Purpose::LocateConverter { Some(applications) } else { dir };
         if let Some(dir) = dir {
             d = d.set_directory(dir);
         }
@@ -91,7 +99,7 @@ impl Dialogs {
                 let f = d.pick_folder();
                 std::thread::spawn(move || finish(pollster::block_on(f).map(path).into_iter().collect()));
             }
-            Purpose::OpenProject => {
+            Purpose::OpenProject | Purpose::LocateConverter => {
                 let f = d.pick_file();
                 std::thread::spawn(move || finish(pollster::block_on(f).map(path).into_iter().collect()));
             }

@@ -9,6 +9,7 @@ use stackrr_app::card::Card;
 use stackrr_app::settings::StackSettings;
 use stackrr_app::sources::PreviewKind;
 use stackrr_app::stack::Stack;
+use stackrr_raw::Decoder;
 use std::path::PathBuf;
 
 /// Exposure time as photographers write it.
@@ -237,7 +238,7 @@ fn ranges(mut v: Vec<usize>) -> String {
 
 /// Load, align and measure groups of a card one after the other, without stacking: per group
 /// the agreement verdict, the frames that disagree with a neighbor and the suggested exclusions.
-pub fn check_groups(card: &Card, groups: &[usize], p: &Reporter) -> Result<Value> {
+pub fn check_groups(card: &Card, groups: &[usize], decoder: &Decoder, p: &Reporter) -> Result<Value> {
     let settings = StackSettings::default();
     let mut rows = Vec::new();
     let n = groups.len().max(1) as f32;
@@ -246,7 +247,7 @@ pub fn check_groups(card: &Card, groups: &[usize], p: &Reporter) -> Result<Value
         let files: Vec<PathBuf> = card.grouping.groups[g].frames.iter().map(|&i| card.shots[i].meta.path.clone()).collect();
         let row = (|| -> Result<Value> {
             let side = crate::ops::preview_side(files.len());
-            let mut stack = Stack::open(files, side, PreviewKind::Embedded, &settings, p)?;
+            let mut stack = Stack::open(files, side, PreviewKind::Embedded, &settings, decoder, p)?;
             let all: Vec<usize> = (0..stack.len()).collect();
             stack.analyze(&settings, &all, p)?;
             let report = frame_report(&mut stack);

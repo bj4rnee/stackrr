@@ -280,7 +280,7 @@ pub fn retouch(stack: &Stack, out: &mut Output, req: &Request, p: &Reporter) -> 
                     let f = req.frame.context("copy and detail need the frame to paint from")?;
                     let k = out.frames.iter().position(|&x| x == f).with_context(|| format!("frame {f} is not part of this output"))?;
                     p.task(&format!("Aligning frame {f} onto the output"), 0.0, 0.4);
-                    out.load_sources(&[k])?;
+                    out.load_sources(&[k], &stack.decoder)?;
                     (if req.action == Action::Copy { Tool::CopySource } else { Tool::Detail }, Some(k))
                 }
                 Action::Clone => (Tool::Clone, None),

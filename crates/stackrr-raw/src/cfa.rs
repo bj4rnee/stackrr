@@ -3,7 +3,7 @@
 //! resolution, aligned on a quad-binned gray proxy with every plane warped at its own sample phase.
 //! Either way the result is a mosaic of the sensor's layout.
 
-use crate::decode::{RawFile, decode, pixels_u16};
+use crate::decode::{Decoder, RawFile, pixels_u16};
 use crate::rcd::rcd;
 use anyhow::{Result, bail};
 use rawler::rawimage::RawPhotometricInterpretation;
@@ -154,7 +154,7 @@ pub struct Defects {
 }
 
 impl Defects {
-    pub fn detect(files: &[PathBuf], dims: (usize, usize), codec: &CfaCodec) -> Result<Self> {
+    pub fn detect(files: &[PathBuf], dims: (usize, usize), codec: &CfaCodec, decoder: &Decoder) -> Result<Self> {
         let n = files.len();
         if n < 2 {
             return Ok(Self { dims, at: Vec::new() });
@@ -164,7 +164,7 @@ impl Defects {
         let found = picks
             .par_iter()
             .map(|&i| {
-                let f = decode(&files[i])?;
+                let f = decoder.decode(&files[i])?;
                 if (f.image.width, f.image.height) != dims {
                     bail!("{}: {}\u{d7}{}, expected {}\u{d7}{}", files[i].display(), f.image.width, f.image.height, dims.0, dims.1);
                 }
@@ -477,6 +477,7 @@ pub struct CfaSource {
     pub dims: (usize, usize),
     /// The first raw's active area in mosaic samples, see [`active_mosaic_area`].
     pub active: Option<Rect>,
+    decoder: Decoder,
     /// One demosaic at a time: it uses all cores alone and its planes are a raw stack's largest
     /// allocation (about 1.6 GB at 45 MP). Prefetched frames demosaicing in parallel only add memory.
     demosaic: Mutex<()>,
@@ -484,12 +485,12 @@ pub struct CfaSource {
 
 impl CfaSource {
     /// With `hot_pixels`, the stack's hot and dead pixels are found and fixed in every frame.
-    pub fn new(files: Vec<PathBuf>, first: &RawFile, hot_pixels: bool, merge: RawMerge) -> Result<Self> {
+    pub fn new(files: Vec<PathBuf>, first: &RawFile, hot_pixels: bool, merge: RawMerge, decoder: &Decoder) -> Result<Self> {
         let codec = CfaCodec { merge, ..CfaCodec::from_raw(&first.image)? };
         let dims = (first.image.width, first.image.height);
-        let defects = if hot_pixels { Defects::detect(&files, dims, &codec)? } else { Defects { dims, at: Vec::new() } };
+        let defects = if hot_pixels { Defects::detect(&files, dims, &codec, decoder)? } else { Defects { dims, at: Vec::new() } };
         let active = active_mosaic_area(&first.image);
-        Ok(Self { files, codec, defects, dims, active, demosaic: Mutex::new(()) })
+        Ok(Self { files, codec, defects, dims, active, decoder: decoder.clone(), demosaic: Mutex::new(()) })
     }
 
     /// Frame `i` for the merge: [`CfaSource::decode_frame`], masked border filled from the active
@@ -506,7 +507,7 @@ impl CfaSource {
 
     /// Decode frame `i` with its defects fixed.
     pub fn decode_frame(&self, i: usize) -> Result<RawImage> {
-        let mut f = decode(&self.files[i])?;
+        let mut f = self.decoder.decode(&self.files[i])?;
         if (f.image.width, f.image.height) != self.dims {
             bail!("{}: {}\u{d7}{}, expected {}\u{d7}{}", self.files[i].display(), f.image.width, f.image.height, self.dims.0, self.dims.1);
         }

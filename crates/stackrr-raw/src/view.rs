@@ -1,5 +1,5 @@
 use crate::cfa::{CfaCodec, Defects, aligned_planes, cfa_mosaic, mosaic_scale};
-use crate::decode::decode;
+use crate::decode::Decoder;
 use crate::develop::develop;
 use crate::look::Look;
 use anyhow::Result;
@@ -18,10 +18,10 @@ pub enum FrameView<'a> {
 
 impl FrameView<'_> {
     /// Source frame `path` warped by `t` onto the result: sRGB in the result's geometry.
-    pub fn frame(&self, path: &Path, t: &Transform) -> Result<Image> {
+    pub fn frame(&self, path: &Path, t: &Transform, decoder: &Decoder) -> Result<Image> {
         match self {
             FrameView::Images { crop, look } => {
-                let f = crate::source::load_frame(path, look)?;
+                let f = crate::source::load_frame(path, look, decoder)?;
                 let warped = stackrr_core::align::warp(&f.image, t, Kernel::Cubic);
                 Ok(match crop {
                     Some(r) => warped.cropped(*r),
@@ -29,7 +29,7 @@ impl FrameView<'_> {
                 })
             }
             FrameView::Raw { codec, defects, stacked, look, orientation } => {
-                let mut file = decode(path)?;
+                let mut file = decoder.decode(path)?;
                 defects.fix(&mut file.image)?;
                 let planes = aligned_planes(&file.image, codec, t)?;
                 let mut raw = (*stacked).clone();

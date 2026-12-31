@@ -15,8 +15,8 @@ use crate::view3d::View3d;
 use crate::viewer::{Layer, View};
 use eframe::egui::{self, Align, Frame, Key, KeyboardShortcut, Margin, RichText, TextureHandle, TextureOptions, Ui, vec2};
 use stackrr_app::project::{Project, ProjectOutput, ProjectSource};
-use stackrr_core::Transform;
 use stackrr_core::depth::frame_code;
+use stackrr_core::{Stage, Transform};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -127,11 +127,11 @@ impl App {
         crate::windows_events::listen(cc);
         // Cmd+Plus, Cmd+Minus and Cmd+0 zoom the image. egui would also scale the interface.
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
-        let mut prefs: Prefs = cc.storage.and_then(|s| eframe::get_value(s, eframe::APP_KEY)).unwrap_or_default();
-        prefs.migrate();
+        let prefs: Prefs = cc.storage.and_then(|s| eframe::get_value(s, eframe::APP_KEY)).unwrap_or_default();
+        let jobs = Jobs::new(cc.egui_ctx.clone(), prefs.decoder());
         let mut app = Self {
             prefs,
-            jobs: Jobs::new(cc.egui_ctx.clone()),
+            jobs,
             dialogs: Dialogs::default(),
             mode: Mode::Stack,
             session: None,
@@ -319,6 +319,22 @@ impl App {
         self.jobs.load(s.id, s.load, s.files_by_key(), self.prefs.preview_side, look, s.cancel.clone());
     }
 
+    /// Read raws as the preferences say and try the sources again that couldn't be read.
+    pub fn update_decoder(&mut self) {
+        self.jobs.decoder.close();
+        self.jobs.decoder = self.prefs.decoder();
+        for o in self.outputs.iter_mut().filter(|o| o.reproducible() && matches!(o.state, OutputState::Failed(_))) {
+            o.state = OutputState::Unloaded;
+        }
+        // the look is the first source, which may not have been read
+        self.parked.iter_mut().for_each(|s| s.loaded_once = false);
+        let Some(s) = self.session.as_mut().filter(|s| s.sources.iter().any(|x| x.ready().is_none())) else { return };
+        s.loaded_once = false;
+        self.reset_live();
+        self.reload_previews();
+        self.show(self.shown);
+    }
+
     pub fn open_dialog(&mut self, folder: bool) {
         self.dialogs.request(Request::open(if folder { Purpose::OpenFolder } else { Purpose::OpenImages }));
     }
@@ -335,6 +351,10 @@ impl App {
             Purpose::SaveAnimation(id) => crate::panels::save_frames(self, id, None, Some(paths[0].clone())),
             Purpose::SaveView => crate::view3d::save_png(self, paths[0].clone()),
             Purpose::SaveModel => crate::view3d::save_glb(self, paths[0].clone()),
+            Purpose::LocateConverter => {
+                self.prefs.adobe_path = Some(paths[0].clone());
+                self.update_decoder();
+            }
         }
     }
 
@@ -391,7 +411,7 @@ impl App {
         let Some(s) = self.session.as_ref().filter(|s| s.loaded_once) else { return };
         let live = self.prefs.live && self.live.error.is_none();
         let preview = self.live.result.as_ref().map(|l| l.keys.as_slice());
-        let checked: Vec<usize> = s.sources.iter().filter(|x| x.enabled && !matches!(x.state, SourceState::Failed(_))).map(|x| x.key).collect();
+        let checked: Vec<usize> = s.sources.iter().filter(|x| x.checked()).map(|x| x.key).collect();
         for o in self.outputs.iter_mut().filter(|o| o.session == s.id && matches!(o.state, OutputState::Waiting)) {
             if live && checked == o.frames && preview != Some(o.frames.as_slice()) {
                 continue;
@@ -409,6 +429,7 @@ impl App {
                 hot_pixels: o.settings.hot_pixels && s.raw,
                 raw_merge: o.settings.raw_merge(),
                 icc: s.icc.clone(),
+                decoder: self.jobs.decoder.clone(),
                 cancel: o.cancel.clone(),
             });
             o.state = OutputState::Queued;
@@ -522,13 +543,15 @@ impl App {
         match msg {
             Msg::Loaded { session, load, key, result } => {
                 if let Some(s) = self.session.as_mut().filter(|s| s.id == session && s.load == load) {
-                    if let (Err(e), Some(i)) = (&result, s.position(key)) {
-                        self.status = Some(Status { text: format!("{}: {e}", s.sources[i].name), error: true, at: Instant::now() });
-                    }
                     s.install(ctx, key, result);
                     if !s.is_loading() {
                         self.view.fit = true;
                     }
+                }
+            }
+            Msg::Converting { session, load, fraction } => {
+                if let Some(s) = self.session.as_mut().filter(|s| s.id == session && s.load == load) {
+                    s.converting = (fraction < 1.0).then_some(fraction);
                 }
             }
             Msg::Look { session, look } => {
@@ -556,7 +579,7 @@ impl App {
                     && o.is_active()
                 {
                     o.state = OutputState::Running { stage, fraction };
-                    if let Some(a) = &mut o.assembly {
+                    if let Some(a) = o.assembly.as_mut().filter(|_| stage != Stage::Convert) {
                         a.set_progress(fraction);
                     }
                 }
@@ -1025,13 +1048,21 @@ impl App {
                     self.run(&ctx, Command::Shortcuts);
                 }
                 let settings = icons::button(ui, Icon::Settings, Self::tip(&ctx, "Settings", Command::Settings));
+                let mut toggled = false;
                 egui::Popup::menu(&settings).id(settings_popup()).show(|ui| {
                     ui.set_min_width(220.0);
                     crate::panels::check_row(ui, &mut self.prefs.live, "Live preview");
                     crate::panels::check_row(ui, &mut self.prefs.show_legacy, "Show Method B legacy");
+                    if crate::settings::HAS_CONVERTER {
+                        toggled = self.converter_setting(ui);
+                    }
                     ui.separator();
                     ui.label(RichText::new(format!("stackrr {}", env!("CARGO_PKG_VERSION"))).size(12.0).color(theme::text_dim()));
                 });
+                // stays open to show whether the converter was found
+                if toggled {
+                    egui::Popup::open_id(&ctx, settings_popup());
+                }
                 // Panes and the depth map have no effect on the 3D view.
                 if self.mode == Mode::View3d {
                     return;
@@ -1050,102 +1081,158 @@ impl App {
         });
     }
 
+    /// Setting for Adobe DNG Converter, and whether it was found while it is on. Returns whether it
+    /// was toggled.
+    fn converter_setting(&mut self, ui: &mut Ui) -> bool {
+        let tip = "May allow reading raws that are otherwise unsupported. Needs the free app from Adobe.";
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let toggled = crate::panels::check_row(ui, &mut self.prefs.adobe_converter, "Use Adobe DNG Converter").on_hover_text(tip).changed();
+            if toggled {
+                self.update_decoder();
+            }
+            if self.prefs.adobe_converter {
+                ui.horizontal(|ui| {
+                    // under the check box, the arrow's line level with the text: it is at 15 of the icon's 24 units
+                    let (rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), egui::Sense::hover());
+                    let at = rect.center() - vec2(0.0, 14.0 * 3.0 / 24.0);
+                    let font = egui::FontId::proportional(14.0);
+                    ui.painter().text(at, egui::Align2::CENTER_CENTER, icons::glyph(Icon::CornerDownRight), font, theme::text_dim());
+                    if let Some(p) = self.prefs.converter() {
+                        ui.label(RichText::new("Found").size(12.0).color(theme::success())).on_hover_text(p.display().to_string());
+                        return;
+                    }
+                    ui.label(RichText::new("Not found").size(12.0).color(theme::warn()));
+                    // menus have no button padding
+                    ui.spacing_mut().button_padding.x = 7.0;
+                    let locate =
+                        egui::Button::new(RichText::new("Locate\u{2026}").size(12.0)).fill(theme::surface()).small().min_size(vec2(0.0, 20.0));
+                    if ui.add(locate).clicked() {
+                        self.dialogs.request(Request::open(Purpose::LocateConverter));
+                    }
+                });
+            }
+            toggled
+        })
+        .inner
+    }
+
     fn status_bar(&mut self, ui: &mut Ui) {
-        ui.horizontal_centered(|ui| {
-            ui.add_space(4.0);
-            let info = self.status_text();
-            ui.label(RichText::new(info).size(12.0).color(theme::text_dim()));
-            if let Some(s) = self.saving.first() {
-                ui.add_space(12.0);
-                ui.add(egui::Spinner::new().size(12.0).color(theme::text()));
-                let more = if self.saving.len() > 1 { format!(" and {} more", self.saving.len() - 1) } else { String::new() };
-                ui.label(RichText::new(format!("Saving {}{more}", s.name)).size(12.0).color(theme::text()));
-                if let Some(f) = s.progress() {
-                    ui.label(RichText::new(format!("{:>3.0} %", f * 100.0)).size(12.0).monospace().color(theme::text()));
-                }
-                ui.ctx().request_repaint_after(Duration::from_millis(250));
+        // the controls first, the texts get the width they leave
+        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+            if (self.session.is_some() || !self.outputs.is_empty()) && self.mode != Mode::View3d {
+                self.zoom_controls(ui);
             }
-            if let Some(st) = &self.status
-                && st.at.elapsed() < Duration::from_secs(8)
-            {
-                ui.add_space(12.0);
-                let color = if st.error { theme::error() } else { theme::success() };
-                ui.label(RichText::new(&st.text).size(12.0).color(color));
-                ui.ctx().request_repaint_after(Duration::from_secs(1));
-            }
-            if (self.session.is_none() && self.outputs.is_empty()) || self.mode == Mode::View3d {
-                return;
-            }
-            let ctx = ui.ctx().clone();
-            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                ui.add_space(4.0);
-                let one = egui::Button::new(RichText::new("1:1").size(12.0)).frame_when_inactive(false).min_size(vec2(28.0, 22.0));
-                if ui.add(one).on_hover_text(Self::tip(&ctx, "Actual pixels", Command::ActualPixels)).clicked() {
-                    self.run(&ctx, Command::ActualPixels);
-                }
-                if icons::small_button(ui, Icon::Maximize, Self::tip(&ctx, "Fit to window", Command::Fit)).clicked() {
-                    self.run(&ctx, Command::Fit);
-                }
-                if icons::small_button(ui, Icon::ZoomIn, Self::tip(&ctx, "Zoom in", Command::ZoomIn)).clicked() {
-                    self.run(&ctx, Command::ZoomIn);
-                }
-                // Fixed widths, so nothing moves while the numbers change.
-                let pct = self.view.zoom * ui.pixels_per_point() * 100.0;
-                ui.label(RichText::new(format!("{pct:>4.0} %")).size(12.0).monospace().color(theme::text()));
-                if icons::small_button(ui, Icon::ZoomOut, Self::tip(&ctx, "Zoom out", Command::ZoomOut)).clicked() {
-                    self.run(&ctx, Command::ZoomOut);
-                }
-                ui.add_space(12.0);
-                let size = self.session.as_ref().and_then(Session::full_size).map_or(9999, |(w, h)| w.max(h));
-                let n = size.to_string().len();
-                let at = match self.hover {
-                    Some(p) => format!("{:>n$.0}, {:>n$.0}", p.x, p.y),
-                    None => " ".repeat(2 * n + 2),
-                };
-                ui.label(RichText::new(at).size(12.0).monospace().color(theme::text_dim()));
-            });
+            ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| self.status_texts(ui));
         });
     }
 
-    fn status_text(&self) -> String {
+    fn zoom_controls(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        ui.add_space(4.0);
+        let one = egui::Button::new(RichText::new("1:1").size(12.0)).frame_when_inactive(false).min_size(vec2(28.0, 22.0));
+        if ui.add(one).on_hover_text(Self::tip(&ctx, "Actual pixels", Command::ActualPixels)).clicked() {
+            self.run(&ctx, Command::ActualPixels);
+        }
+        if icons::small_button(ui, Icon::Maximize, Self::tip(&ctx, "Fit to window", Command::Fit)).clicked() {
+            self.run(&ctx, Command::Fit);
+        }
+        if icons::small_button(ui, Icon::ZoomIn, Self::tip(&ctx, "Zoom in", Command::ZoomIn)).clicked() {
+            self.run(&ctx, Command::ZoomIn);
+        }
+        // Fixed widths, so nothing moves while the numbers change.
+        let pct = self.view.zoom * ui.pixels_per_point() * 100.0;
+        ui.label(RichText::new(format!("{pct:>4.0} %")).size(12.0).monospace().color(theme::text()));
+        if icons::small_button(ui, Icon::ZoomOut, Self::tip(&ctx, "Zoom out", Command::ZoomOut)).clicked() {
+            self.run(&ctx, Command::ZoomOut);
+        }
+        ui.add_space(12.0);
+        let size = self.session.as_ref().and_then(Session::full_size).map_or(9999, |(w, h)| w.max(h));
+        let n = size.to_string().len();
+        let at = match self.hover {
+            Some(p) => format!("{:>n$.0}, {:>n$.0}", p.x, p.y),
+            None => " ".repeat(2 * n + 2),
+        };
+        ui.label(RichText::new(at).size(12.0).monospace().color(theme::text_dim()));
+        ui.add_space(12.0);
+    }
+
+    fn status_texts(&self, ui: &mut Ui) {
+        ui.add_space(4.0);
+        let mut info = egui::text::LayoutJob::default();
+        let mut add = |text: &str, color| {
+            RichText::new(text).size(12.0).color(color).append_to(&mut info, ui.style(), egui::FontSelection::Default, Align::Center);
+        };
+        for (i, (text, color)) in self.status_info().into_iter().enumerate() {
+            if i > 0 {
+                add("  |  ", theme::text_dim());
+            }
+            add(&text, color);
+        }
+        ui.add(egui::Label::new(info).truncate());
+        if let Some(s) = self.saving.first() {
+            ui.add_space(12.0);
+            ui.add(egui::Spinner::new().size(12.0).color(theme::text()));
+            let more = if self.saving.len() > 1 { format!(" and {} more", self.saving.len() - 1) } else { String::new() };
+            ui.label(RichText::new(format!("Saving {}{more}", s.name)).size(12.0).color(theme::text()));
+            if let Some(f) = s.progress() {
+                ui.label(RichText::new(format!("{:>3.0} %", f * 100.0)).size(12.0).monospace().color(theme::text()));
+            }
+            ui.ctx().request_repaint_after(Duration::from_millis(250));
+        }
+        if let Some(st) = &self.status
+            && st.at.elapsed() < Duration::from_secs(8)
+        {
+            ui.add_space(12.0);
+            let color = if st.error { theme::error() } else { theme::success() };
+            ui.add(egui::Label::new(RichText::new(&st.text).size(12.0).color(color)).truncate());
+            ui.ctx().request_repaint_after(Duration::from_secs(1));
+        }
+    }
+
+    /// Texts about the stack and what is shown with their colors.
+    fn status_info(&self) -> Vec<(String, egui::Color32)> {
+        let dim = theme::text_dim();
         let Some(s) = &self.session else {
-            return if crate::canvas::drops_work() {
+            let text = if crate::canvas::drops_work() {
                 "Open a folder or drop a focus bracket on the window"
             } else {
                 "Open a folder with a focus bracket"
-            }
-            .into();
+            };
+            return vec![(text.into(), dim)];
         };
         let mut parts = Vec::new();
-        if s.is_loading() {
-            parts.push(format!("Loading {} of {}", s.loaded(), s.sources.len()));
+        if let Some(f) = s.converting {
+            parts.push((format!("Converting raws {:.0} %", f * 100.0), dim));
+        } else if s.is_loading() {
+            parts.push((format!("Loading {} of {}", s.loaded(), s.sources.len()), dim));
         } else {
             let n = s.sources.len();
-            parts.push(format!("{}/{n} {}", s.enabled().len(), if n == 1 { "source" } else { "sources" }));
+            parts.push((format!("{}/{n} {}", s.enabled().len(), if n == 1 { "source" } else { "sources" }), dim));
         }
         let failed = s.sources.iter().filter(|x| matches!(x.state, SourceState::Failed(_))).count();
         if failed > 0 {
-            parts.push(format!("{failed} can't be read"));
+            parts.push((format!("{failed} unreadable"), theme::error()));
         }
         if let Some((w, h)) = s.full_size() {
-            parts.push(format!("{w} \u{d7} {h}"));
+            parts.push((format!("{w} \u{d7} {h}"), dim));
         }
         if s.raw {
-            parts.push("raw".into());
+            parts.push(("raw".into(), dim));
         }
         match self.shown {
             Shown::Live => {
                 if let Some(l) = &self.live.result {
-                    parts.push(format!("preview {} in {:.2} s", self.prefs.stack.label(), l.result.elapsed.as_secs_f64()));
+                    parts.push((format!("preview {} in {:.2} s", self.prefs.stack.label(), l.result.elapsed.as_secs_f64()), dim));
                 }
             }
             Shown::Output(_) => {
                 if let Some(d) = self.shown_output().and_then(Output::done) {
-                    parts.push(format!("output {} \u{d7} {} in {:.1} s", d.result.image.w, d.result.image.h, d.elapsed.as_secs_f64()));
+                    parts.push((format!("output {} \u{d7} {} in {:.1} s", d.result.image.w, d.result.image.h, d.elapsed.as_secs_f64()), dim));
                 }
             }
         }
-        parts.join("  |  ")
+        parts
     }
 
     fn outputs_strip(&mut self, ui: &mut Ui) {
@@ -1154,7 +1241,7 @@ impl App {
         }
         let about = |s: &Session| {
             let n = s.sources.len();
-            let checked = s.sources.iter().filter(|x| x.enabled).count();
+            let checked = s.sources.iter().filter(|x| x.checked()).count();
             format!("{}\n{checked}/{n} {}", s.folder(), if n == 1 { "source" } else { "sources" })
         };
         let mut stacks: Vec<StackCard> = self
@@ -1572,6 +1659,10 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
+    }
+
+    fn on_exit(&mut self) {
+        self.jobs.decoder.close();
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {

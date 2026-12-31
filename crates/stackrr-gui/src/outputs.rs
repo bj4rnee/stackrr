@@ -147,6 +147,7 @@ impl Done {
 
 pub fn stage_label(stage: Stage) -> &'static str {
     match stage {
+        Stage::Convert => "Converting",
         Stage::Analyze => "Analyzing",
         Stage::Merge => "Merging",
         Stage::Finish => "Finishing",

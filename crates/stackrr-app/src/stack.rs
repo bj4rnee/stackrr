@@ -16,7 +16,7 @@ use rayon::prelude::*;
 use stackrr_core::metrics::{Reference, Scores, luma};
 use stackrr_core::resample::Kernel;
 use stackrr_core::{Alignment, Image, Limits, Plane16, Prefetch, Progress, Rect, Stage, Transform, Warning, align_frames, stack};
-use stackrr_raw::{FileSource, Look};
+use stackrr_raw::{Decoder, FileSource, Look};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -58,6 +58,8 @@ pub struct Stack {
     pub previews: Vec<Arc<Compact>>,
     /// Preview pixels per canvas pixel.
     pub scale: f32,
+    /// Reads the raws.
+    pub decoder: Decoder,
     preview_align: Option<(AlignKey, Alignment)>,
     full_align: Option<(AlignKey, Vec<Transform>)>,
     reference: Option<(Vec<usize>, AlignKey, Option<Rect>, Reference)>,
@@ -80,7 +82,14 @@ impl Stack {
     /// Load previews of `files` fitted within `side` pixels and align them. `Embedded` takes the
     /// camera's JPEGs if every file has one that large, else all frames are developed: a stack
     /// never mixes the two.
-    pub fn open(files: Vec<PathBuf>, side: usize, kind: PreviewKind, settings: &StackSettings, progress: &dyn Progress) -> Result<Self> {
+    pub fn open(
+        files: Vec<PathBuf>,
+        side: usize,
+        kind: PreviewKind,
+        settings: &StackSettings,
+        decoder: &Decoder,
+        progress: &dyn Progress,
+    ) -> Result<Self> {
         if files.len() < 2 {
             bail!("a stack needs at least two frames");
         }
@@ -112,9 +121,10 @@ impl Stack {
         let (kind, look, loaded) = match embedded {
             Some(l) => (PreviewKind::Embedded, None, l),
             None => {
+                decoder.prepare(&files, progress)?;
                 let look =
-                    if raws > 0 { stackrr_raw::decode(&files[0]).map(|r| stackrr_raw::camera_look(&r)).unwrap_or_default() } else { Look::default() };
-                let l = load_all(&|f| load_preview(f, side, &look).map(Some))?;
+                    if raws > 0 { decoder.decode(&files[0]).map(|r| stackrr_raw::camera_look(&r)).unwrap_or_default() } else { Look::default() };
+                let l = load_all(&|f| load_preview(f, side, &look, decoder).map(Some))?;
                 (PreviewKind::Developed, Some(look), l.into_iter().flatten().collect())
             }
         };
@@ -129,7 +139,9 @@ impl Stack {
             previews.push(Arc::new(Compact::of(&p.frame)));
         }
         let scale = previews[0].size().0 as f32 / size.0 as f32;
-        let mut stack = Self { files, raw, kind, look, icc, captured, size, previews, scale, preview_align: None, full_align: None, reference: None };
+        let decoder = decoder.clone();
+        let mut stack =
+            Self { files, raw, kind, look, icc, captured, size, previews, scale, decoder, preview_align: None, full_align: None, reference: None };
         stack.preview_alignment(settings, progress)?;
         Ok(stack)
     }
@@ -142,7 +154,7 @@ impl Stack {
         let first = &self.files[0];
         *self.look.get_or_insert_with(|| {
             if stackrr_io::is_raw_path(first) {
-                stackrr_raw::decode(first).map(|r| stackrr_raw::camera_look(&r)).unwrap_or_default()
+                self.decoder.decode(first).map(|r| stackrr_raw::camera_look(&r)).unwrap_or_default()
             } else {
                 Look::default()
             }
@@ -319,6 +331,7 @@ impl Stack {
             params,
             hot_pixels: settings.hot_pixels,
             raw_merge: settings.raw_merge(),
+            decoder: self.decoder.clone(),
         };
         let result = render(&job, progress)?;
         if known.is_none() && !given && settings.align && !result.transforms.is_empty() {
@@ -331,10 +344,11 @@ impl Stack {
     fn align_full(&mut self, settings: &StackSettings, progress: &dyn Progress) -> Result<Vec<Transform>> {
         let mut params = settings.params();
         params.depth_map = false;
+        self.decoder.prepare(&self.files, progress)?;
         let t = if self.raw {
-            stackrr_raw::align_raw(self.files.clone(), &params, settings.hot_pixels, settings.raw_merge(), progress)?.0
+            stackrr_raw::align_raw(self.files.clone(), &params, settings.hot_pixels, settings.raw_merge(), &self.decoder, progress)?.0
         } else {
-            let source = FileSource::new(self.files.clone(), self.look());
+            let source = FileSource::new(self.files.clone(), self.look(), self.decoder.clone());
             align_frames(&Prefetch::new(source, 3), &params, progress)?.transforms
         };
         self.full_align = Some((AlignKey::of(settings), t.clone()));

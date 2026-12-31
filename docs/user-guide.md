@@ -44,6 +44,11 @@ stackrr reads JPEG, PNG and TIFF in 8 or 16 bit, HEIC from phones, and raw files
 a 2x2 Bayer sensor. Linear DNGs, such as Apple ProRAW, are developed like the embedded
 preview and stack as 16-bit images. Unfortunately, Linear DNGs *do not support* raw export. stackrr's raw pipeline is built and optimized for [supported raw formats](https://github.com/dnglab/dnglab#supported-cameras-and-file-formats) only.
 
+If you have the *Adobe DNG Converter*
+installed, stackrr can use it for raws that are unsupported otherwise. Turn it on under
+**Settings** (<kbd>⌘,</kbd>) with **Use Adobe DNG Converter** on macOS and Windows. Linux does not support this feature. stackrr then creates
+temporary DNGs for the stacking process and deletes them when you quit.
+
 If a directory holds raw files plus JPEGs or TIFFs with the same names, stackrr takes the raw
 files and leaves the others out. Raw and non-raw files you pick by hand can't go into the same
 stack.
@@ -292,6 +297,7 @@ Inputs are images or folders, stacked in file name order. The output's extension
 | `--glb-out <file>` | | Write the relief with result image baken on it as a 3D model, `.glb` |
 | `--glb-depth` | 30 | Height of the model's relief in % of the image width, 0 to 100 |
 | `--glb-near` | `auto` | The end of the stack focused nearest: `first`, `last`, or `auto` to read it from the focus distance in the files, else guess it from the magnification change |
+| `--adobe-dng-converter[=<path>]` | | Use the installed Adobe DNG Converter for raws stackrr can't read, on macOS and Windows. Add the path if it is not in its standard location |
 | `--threads` | all cores | Worker threads |
 
 `--preset reference` turns off stackrr's corrections and rotation, for regression tests. You
@@ -336,6 +342,7 @@ paths there, `~` is not expanded:
 | `--allow <dir>` | | Lets the agent read this directory. Repeat for more |
 | `--out <dir>` | `Pictures/stackrr` in your home | Where results go unless the agent names a directory |
 | `--write <dir>` | | Also lets the agent write here, for example into your archive. Repeat for more |
+| `--adobe-dng-converter[=<path>]` | | Use the installed Adobe DNG Converter for raws stackrr can't read, on macOS and Windows. The app's setting has no effect here, and an agent can't turn it on |
 | `--threads` | all cores | Worker threads |
 
 The agent reads only camera cards and the `--allow`, `--out` and `--write` dirs. It writes only
@@ -412,7 +419,9 @@ stackrr does not check for updates on its own. It only goes online when you choo
 
 **A raw file isn't supported.** stackrr stacks raws from cameras with a 2x2 Bayer sensor that
 [rawler](https://github.com/dnglab/dnglab) can read. Fujifilm X-Trans, Sigma Foveon and monochrome
-sensors aren't supported yet. Please send a
+sensors aren't supported yet. Nikon High Efficiency raws need
+[Adobe DNG Converter](https://helpx.adobe.com/camera-raw/using/adobe-dng-converter.html) and its setting
+turned on, or convert them to DNG yourself. Please send a
 [camera report](https://github.com/bj4rnee/stackrr/issues/new?template=camera_report.yml) if your
 camera should work but doesn't.
 
