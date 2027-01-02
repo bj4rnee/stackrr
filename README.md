@@ -11,6 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/bj4rnee/stackrr/releases/latest"><img src="https://img.shields.io/github/v/release/bj4rnee/stackrr?include_prereleases&label=release" alt="Latest release"></a>
+  <a href="https://github.com/bj4rnee/stackrr/releases"><img src="https://img.shields.io/github/downloads/bj4rnee/stackrr/total?style=flat" alt="GitHub downloads, all releases"></a>
   <img src="https://img.shields.io/badge/macOS-11%2B-000000?logo=apple&logoColor=white" alt="macOS 11 or newer">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue" alt="License GPL-3.0-or-later"></a>
   <img src="https://img.shields.io/badge/Rust-1.95%2B-orange?logo=rust" alt="Rust 1.95 or newer">
